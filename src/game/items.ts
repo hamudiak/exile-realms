@@ -54,7 +54,7 @@ export const SUPPORT_GEMS: Record<SupportGemId, SupportGemDef> = {
     color: '#4de8a4',
     description: '+2 extra projectiles fired per attack/volley.',
     manaMult: 1.2,
-    appliesTo: ['split_arrow', 'rain_of_arrows', 'vaal_tempest']
+    appliesTo: 'all'
   },
   fork: {
     id: 'fork',
@@ -63,7 +63,7 @@ export const SUPPORT_GEMS: Record<SupportGemId, SupportGemDef> = {
     color: '#5ce6d0',
     description: 'Arrows split into 2 angled projectiles on hit.',
     manaMult: 1.15,
-    appliesTo: ['split_arrow', 'vaal_tempest']
+    appliesTo: 'all'
   },
   chain: {
     id: 'chain',
@@ -72,7 +72,7 @@ export const SUPPORT_GEMS: Record<SupportGemId, SupportGemDef> = {
     color: '#6ec0ff',
     description: 'Projectiles & arcs bounce +2 times to nearby foes.',
     manaMult: 1.18,
-    appliesTo: ['split_arrow', 'arc_shot', 'vaal_tempest']
+    appliesTo: 'all'
   },
   added_fire: {
     id: 'added_fire',
@@ -81,7 +81,7 @@ export const SUPPORT_GEMS: Record<SupportGemId, SupportGemDef> = {
     color: '#ff8a42',
     description: '+35% Fire damage & chance to ignite enemies.',
     manaMult: 1.12,
-    appliesTo: ['split_arrow', 'arc_shot', 'rain_of_arrows', 'vaal_tempest']
+    appliesTo: 'all'
   },
   hypothermia: {
     id: 'hypothermia',
@@ -90,7 +90,7 @@ export const SUPPORT_GEMS: Record<SupportGemId, SupportGemDef> = {
     color: '#88ddff',
     description: 'Hits chill enemies (-35% speed) for 2.5s.',
     manaMult: 1.12,
-    appliesTo: ['split_arrow', 'arc_shot', 'rain_of_arrows', 'vaal_tempest', 'whirling_dash']
+    appliesTo: 'all'
   },
   life_leech: {
     id: 'life_leech',
@@ -99,7 +99,7 @@ export const SUPPORT_GEMS: Record<SupportGemId, SupportGemDef> = {
     color: '#ff6470',
     description: 'Leeches 5% of damage dealt as Life.',
     manaMult: 1.1,
-    appliesTo: ['split_arrow', 'arc_shot', 'rain_of_arrows', 'vaal_tempest', 'whirling_dash']
+    appliesTo: 'all'
   },
   faster_attacks: {
     id: 'faster_attacks',
@@ -108,7 +108,7 @@ export const SUPPORT_GEMS: Record<SupportGemId, SupportGemDef> = {
     color: '#f5dc6e',
     description: '-22% cooldown & faster firing speed.',
     manaMult: 1.15,
-    appliesTo: ['split_arrow', 'arc_shot', 'whirling_dash', 'rain_of_arrows']
+    appliesTo: 'all'
   },
   conc_area: {
     id: 'conc_area',
@@ -117,7 +117,7 @@ export const SUPPORT_GEMS: Record<SupportGemId, SupportGemDef> = {
     color: '#d482ff',
     description: '+40% skill damage & larger impact burst.',
     manaMult: 1.18,
-    appliesTo: ['rain_of_arrows', 'arc_shot', 'whirling_dash', 'vaal_tempest']
+    appliesTo: 'all'
   }
 };
 

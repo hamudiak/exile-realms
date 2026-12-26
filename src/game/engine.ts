@@ -12,7 +12,7 @@ import {
 import { NetManager } from './net';
 import { PASSIVE_MAP, canAllocateNode } from './passives';
 import { QUESTS } from './quests';
-import { SKILLS, SKILL_ORDER } from './skills';
+import { DEFAULT_EQUIPPED_SKILLS, SKILLS, SKILL_ORDER, SKILL_SLOT_KEYS } from './skills';
 import { SpriteBank } from './sprites';
 import { SUMMON_ORDER, SUMMON_SKILLS, getSummonStats } from './summons';
 import {
@@ -39,6 +39,7 @@ import {
   EquipmentItem,
   FloatingText,
   GroundLoot,
+  GroundZone,
   LightningArc,
   MapId,
   MapModifier,
@@ -103,7 +104,7 @@ export interface HudSnapshot {
   mapName: string;
   buffs: ActiveBuff[];
   flasks: { charges: number; max: number }[];
-  skills: { id: SkillId; cd: number; maxCd: number; gems: SupportGemId[]; vaalReady: boolean }[];
+  skills: { slotIndex: number; keyLabel: string; id: SkillId; cd: number; maxCd: number; gems: SupportGemId[]; vaalReady: boolean; isVaal: boolean }[];
   summonSlots: { id: SummonSkillId | null; level: number; cd: number; activeCount: number }[];
   boss: { name: string; level: number; hp: number; maxHp: number; isElite: boolean } | null;
   interactPrompt: string | null;
@@ -174,21 +175,28 @@ export class GameEngine {
   inventory: EquipmentItem[] = [];
   currency: Record<CurrencyType, number> = { transmutation: 3, alchemy: 1, chaos: 2, void_shard: 0 };
   gemStash: SupportGemId[] = ['gmp', 'added_fire', 'fork'];
-  skillSlots: Record<SkillId, SkillSlotState> = {
-    split_arrow: { id: 'split_arrow', cooldown: 0, gems: ['gmp'] },
-    arc_shot: { id: 'arc_shot', cooldown: 0, gems: ['chain'] },
-    whirling_dash: { id: 'whirling_dash', cooldown: 0, gems: [] },
-    rain_of_arrows: { id: 'rain_of_arrows', cooldown: 0, gems: ['added_fire'] },
-    vaal_tempest: { id: 'vaal_tempest', cooldown: 0, gems: [] }
-  };
+  equippedSkills: SkillId[] = [...DEFAULT_EQUIPPED_SKILLS];
+  skillSlots: Record<SkillId, SkillSlotState> = Object.fromEntries(
+    SKILL_ORDER.map((id) => [
+      id,
+      {
+        id,
+        cooldown: 0,
+        gems:
+          id === 'split_arrow' ? ['gmp']
+          : id === 'arc_shot' ? ['chain']
+          : id === 'rain_of_arrows' ? ['added_fire']
+          : []
+      }
+    ])
+  );
 
   // Summoning skills & autonomous units
   summonLevels: Partial<Record<SummonSkillId, number>> = {};
   equippedSummons: (SummonSkillId | null)[] = [null, null, null, null];
-  summonCooldowns: Record<SummonSkillId, number> = {
-    necrosouls: 0, solar_seraphim: 0, ironforge_automata: 0, sylvan_dryads: 0,
-    frostbound_valkyries: 0, pyre_drakelings: 0, void_stalkers: 0, storm_djinn: 0
-  };
+  summonCooldowns: Record<SummonSkillId, number> = Object.fromEntries(
+    SUMMON_ORDER.map((id) => [id, 0])
+  ) as Record<SummonSkillId, number>;
   summonUnits: SummonUnit[] = [];
 
   // Quests & exploration
@@ -257,6 +265,7 @@ export class GameEngine {
 
   projectiles: Projectile[] = [];
   telegraphs: Telegraph[] = [];
+  groundZones: GroundZone[] = [];
   lightningArcs: LightningArc[] = [];
   particles: Particle[] = [];
   floatingTexts: FloatingText[] = [];
@@ -629,11 +638,14 @@ export class GameEngine {
 
   private buildSaveObject(): SaveData {
     const skillGems = {} as Record<SkillId, SupportGemId[]>;
-    for (const s of SKILL_ORDER) skillGems[s] = [...this.skillSlots[s].gems];
+    for (const s of SKILL_ORDER) {
+      if (this.skillSlots[s]?.gems?.length) skillGems[s] = [...this.skillSlots[s].gems];
+    }
     return {
       level: this.level, xp: this.xp, unspentPassives: this.unspentPassives,
       allocatedPassives: Array.from(this.allocatedPassives), equipped: this.equipped,
       inventory: this.inventory, currency: this.currency, gemStash: this.gemStash, skillGems,
+      equippedSkills: [...this.equippedSkills],
       summonLevels: this.summonLevels, equippedSummons: this.equippedSummons,
       quests: this.quests, discoveredTerritories: Array.from(this.discoveredTerritories),
       unlockedMaps: Array.from(this.unlockedMaps), defeatedBosses: Array.from(this.defeatedBosses),
@@ -656,7 +668,14 @@ export class GameEngine {
       void_shard: d.currency?.void_shard ?? 0
     };
     this.gemStash = d.gemStash || [];
-    for (const s of SKILL_ORDER) this.skillSlots[s].gems = d.skillGems?.[s] ? [...d.skillGems[s]] : [];
+    for (const s of SKILL_ORDER) {
+      this.skillSlots[s] = { id: s, cooldown: 0, gems: d.skillGems?.[s] ? [...d.skillGems[s]] : [] };
+    }
+    if (d.equippedSkills?.length === 5 && d.equippedSkills.every((sid) => !!SKILLS[sid])) {
+      this.equippedSkills = [...d.equippedSkills];
+    } else {
+      this.equippedSkills = [...DEFAULT_EQUIPPED_SKILLS];
+    }
     this.summonLevels = d.summonLevels || {};
     this.equippedSummons = d.equippedSummons?.length === 4 ? [...d.equippedSummons] : [null, null, null, null];
     this.quests = d.quests || {};
@@ -702,13 +721,22 @@ export class GameEngine {
     this.inventory = [];
     this.currency = { transmutation: 3, alchemy: 1, chaos: 2, void_shard: 0 };
     this.gemStash = ['gmp', 'added_fire', 'fork'];
-    this.skillSlots = {
-      split_arrow: { id: 'split_arrow', cooldown: 0, gems: ['gmp'] },
-      arc_shot: { id: 'arc_shot', cooldown: 0, gems: ['chain'] },
-      whirling_dash: { id: 'whirling_dash', cooldown: 0, gems: [] },
-      rain_of_arrows: { id: 'rain_of_arrows', cooldown: 0, gems: ['added_fire'] },
-      vaal_tempest: { id: 'vaal_tempest', cooldown: 0, gems: [] }
-    };
+    this.equippedSkills = [...DEFAULT_EQUIPPED_SKILLS];
+    this.skillSlots = Object.fromEntries(
+      SKILL_ORDER.map((id) => [
+        id,
+        {
+          id,
+          cooldown: 0,
+          gems:
+            id === 'split_arrow' ? ['gmp']
+            : id === 'arc_shot' ? ['chain']
+            : id === 'rain_of_arrows' ? ['added_fire']
+            : []
+        }
+      ])
+    );
+    this.groundZones = [];
     this.summonLevels = {};
     this.equippedSummons = [null, null, null, null];
     this.summonUnits = [];
@@ -1065,6 +1093,7 @@ export class GameEngine {
     this.world = generateVoidSanctum(getFixedMapSeed('void_sanctum'), mod, this.level, sourceMapId);
     this.projectiles = [];
     this.telegraphs = [];
+    this.groundZones = [];
     this.lightningArcs = [];
     this.groundLoot = [];
     this.afterimages = [];
@@ -1077,12 +1106,17 @@ export class GameEngine {
     this.pvpProtectTimer = 5.0;
     this.net.joinMap('void_sanctum', this.serverShard, false);
     this.announceTerritory('void_sanctum_arena');
-    this.onToast(`PULLED INTO VOID SANCTUM (Map Lv.${sourceBossLv} Scaled)! Defeat Azathul to return!`, 'void');
+    this.onToast(`PULLED INTO VOID SANCTUM (Map Lv.${sourceBossLv} Scaled)! Defeat Azathul — or use the Cyan Escape Portal behind you to leave.`, 'void');
     this.onStateChange();
   }
 
-  private returnFromVoidSanctum() {
-    if (!this.returnSnapshot) return;
+  private returnFromVoidSanctum(escaped = false) {
+    if (!this.returnSnapshot) {
+      this.voidState.inVoidRealm = false;
+      this.voidState.voidReturnTimer = 0;
+      this.travelToMap('verdant_expanse', true, { forceReload: true });
+      return;
+    }
     const snap = this.returnSnapshot;
     this.returnSnapshot = null;
     this.voidState.inVoidRealm = false;
@@ -1095,6 +1129,7 @@ export class GameEngine {
     this.resetAfkState();
     this.projectiles = [];
     this.telegraphs = [];
+    this.groundZones = [];
     this.lightningArcs = [];
     this.groundLoot = [];
     this.afterimages = [];
@@ -1106,9 +1141,12 @@ export class GameEngine {
     this.audio.playVoidRift();
     this.net.joinMap(this.world.id, this.serverShard, false);
     this.loadMapWorldDrops(this.world.id);
-    this.burstParticles(this.player.x, this.player.y - 8, '#c96bff', 24);
+    this.burstParticles(this.player.x, this.player.y - 8, escaped ? '#38bdf8' : '#c96bff', 24);
     this.announceTerritory(getTerritoryAt(this.world, this.player.x, this.player.y));
-    this.onToast('Returned safely from the Void Sanctum!', 'unique');
+    this.onToast(
+      escaped ? 'Escaped through the Void Exit Portal — returned safely!' : 'Returned safely from the Void Sanctum!',
+      escaped ? 'level' : 'unique'
+    );
     this.saveGame();
     this.onStateChange();
   }
@@ -1123,7 +1161,7 @@ export class GameEngine {
 
   travelToMap(mapId: MapId, announce = true, opts?: { forceReload?: boolean; isRelogin?: boolean }) {
     if (this.voidState.inVoidRealm) {
-      this.onToast('Cannot leave the Void Sanctum until Azathul is defeated!', 'void');
+      this.onToast('Use the Cyan Escape Portal at Sanctum Entry (or defeat Azathul) to leave the Void Sanctum.', 'void');
       return;
     }
     if (mapId === this.world.id && !opts?.forceReload) {
@@ -1141,6 +1179,7 @@ export class GameEngine {
     this.voidState.activePortal = null;
     this.projectiles = [];
     this.telegraphs = [];
+    this.groundZones = [];
     this.lightningArcs = [];
     this.groundLoot = [];
     this.floatingTexts = [];
@@ -1194,7 +1233,12 @@ export class GameEngine {
     this.player.iFrames = 1.6;
     this.pvpProtectTimer = 5.0;
     this.flasks.forEach((f) => (f.charges = f.max));
-    this.onToast(this.voidState.inVoidRealm ? 'Revived at Sanctum Entry — defeat Azathul!' : 'Revived at Waystone', 'level');
+    this.onToast(
+      this.voidState.inVoidRealm
+        ? 'Revived at Sanctum Entry — defeat Azathul or use the Cyan Escape Portal to leave.'
+        : 'Revived at Waystone',
+      'level'
+    );
   }
 
   private recordTerritoryDiscovery(tid: TerritoryId) {
@@ -1282,10 +1326,10 @@ export class GameEngine {
       else if (k === '5') this.castSummonSlot(1);
       else if (k === '6') this.castSummonSlot(2);
       else if (k === '7') this.castSummonSlot(3);
-      else if (k === 'shift' || k === ' ') this.castSkill('whirling_dash');
-      else if (k === 'q') this.castSkill('arc_shot');
-      else if (k === 'e') this.castSkill('rain_of_arrows');
-      else if (k === 'r') this.castSkill('vaal_tempest');
+      else if (k === 'shift' || k === ' ') this.castSkillSlot(2);
+      else if (k === 'q') this.castSkillSlot(1);
+      else if (k === 'e') this.castSkillSlot(3);
+      else if (k === 'r') this.castSkillSlot(4);
       else if (k === 'f') this.interactNearest();
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
@@ -1713,22 +1757,47 @@ export class GameEngine {
   private rollPlayerDamage(mult = 1): { damage: number; crit: boolean; fire: number; cold: boolean; light: number } {
     const base = this.stats.physDmg + this.stats.fireDmg + this.stats.coldDmg + this.stats.lightDmg;
     const spread = 0.88 + Math.random() * 0.24;
-    const crit = Math.random() * 100 < this.stats.critChance;
-    const dmg = Math.max(1, Math.round(base * mult * spread * (crit ? 1.75 : 1)));
+    const furyDmg = this.hasBuff('fury') ? 1.35 : 1;
+    const runeDmg = this.hasBuff('runic_overdrive') ? 1.3 : 1;
+    const critBonus = this.hasBuff('fury') ? 20 : 0;
+    const crit = Math.random() * 100 < (this.stats.critChance + critBonus);
+    const dmg = Math.max(1, Math.round(base * mult * furyDmg * runeDmg * spread * (crit ? 1.75 : 1)));
     return { damage: dmg, crit, fire: this.stats.fireDmg, cold: this.stats.coldDmg > 0, light: this.stats.lightDmg };
+  }
+
+  equipActiveSkill(skillId: SkillId, slotIndex: number) {
+    if (!SKILLS[skillId] || slotIndex < 0 || slotIndex > 4) return;
+    const prevIdx = this.equippedSkills.indexOf(skillId);
+    if (prevIdx !== -1 && prevIdx !== slotIndex) {
+      const displaced = this.equippedSkills[slotIndex];
+      this.equippedSkills[prevIdx] = displaced;
+    }
+    this.equippedSkills[slotIndex] = skillId;
+    this.audio.playClick();
+    this.onToast(`Equipped ${SKILLS[skillId].name} → [${SKILL_SLOT_KEYS[slotIndex]}]`, 'level');
+    this.saveGame();
+    this.onStateChange();
+  }
+
+  castSkillSlot(slotIdx: number) {
+    const sid = this.equippedSkills[slotIdx];
+    if (sid && SKILLS[sid]) this.castSkill(sid);
   }
 
   castSkill(skillId: SkillId) {
     if (this.dead || !this.started) return;
-    if (this.playerDebuffs.silenced > 0) {
+    const def = SKILLS[skillId];
+    if (!def) return;
+    // Purify Cleanse can be used even while SILENCED!
+    if (this.playerDebuffs.silenced > 0 && skillId !== 'purify_cleanse') {
       if (this.silenceWarnCooldown <= 0) {
         this.silenceWarnCooldown = 0.55;
         this.spawnFloat(this.player.x, this.player.y - 24, 'SILENCED!', '#e879f9', 1.0);
       }
       return;
     }
+    if (!this.skillSlots[skillId]) this.skillSlots[skillId] = { id: skillId, cooldown: 0, gems: [] };
     const slot = this.skillSlots[skillId];
-    const def = SKILLS[skillId];
     if (slot.cooldown > 0) return;
 
     const gems = slot.gems;
@@ -1746,8 +1815,10 @@ export class GameEngine {
     else this.player.mana -= manaCost;
 
     const haste = gems.includes('faster_attacks') ? 0.78 : 1;
-    const cdr = Math.max(0.55, 1 - this.stats.cooldownRed / 100);
-    const aspd = Math.max(0.45, 1 / (1 + this.stats.attackSpeed / 100 + (this.hasBuff('haste') ? 0.25 : 0)));
+    const clarityCd = this.hasBuff('clarity') ? 0.65 : 1;
+    const cdr = Math.max(0.42, (1 - this.stats.cooldownRed / 100) * clarityCd);
+    const aspdBuff = (this.hasBuff('haste') ? 0.25 : 0) + (this.hasBuff('fury') ? 0.25 : 0) + (this.hasBuff('chrono') ? 0.35 : 0);
+    const aspd = Math.max(0.4, 1 / (1 + this.stats.attackSpeed / 100 + aspdBuff));
     slot.cooldown = (skillId === 'split_arrow' ? def.baseCooldown * aspd : def.baseCooldown * cdr) * haste;
 
     const dx = this.mouse.wx - this.player.x;
@@ -1759,88 +1830,551 @@ export class GameEngine {
 
     const addFire = gems.includes('added_fire') ? 1 : 0;
     const addCold = gems.includes('hypothermia');
-    const lifeLeech = gems.includes('life_leech') ? 0.05 : this.stats.lifeLeech / 100;
+    const vampBonus = this.hasBuff('vampiric') ? 0.16 : 0;
+    const lifeLeech = (gems.includes('life_leech') ? 0.05 : this.stats.lifeLeech / 100) + vampBonus;
     const conc = gems.includes('conc_area') ? 1.4 : 1;
+    const aoeMult = 1 + this.stats.aoeScale / 100;
     const extraProj = (gems.includes('gmp') ? 2 : 0) + Math.floor(this.stats.extraProj);
+    const txCur = this.player.x + Math.cos(angle) * Math.min(155, Math.hypot(dx, dy));
+    const tyCur = this.player.y + Math.sin(angle) * Math.min(155, Math.hypot(dx, dy));
+    const dmgM = (def.dmgMult ?? 1.5) * conc + (addFire ? 0.35 : 0);
+    const elemFire = def.element === 'fire' || addFire > 0;
+    const elemCold = def.element === 'cold' || addCold;
+    const elemPoison = def.element === 'poison';
+    const elemShock = def.element === 'light';
 
-    if (skillId === 'split_arrow') {
-      this.player.attackRecoil = 0.12;
-      const count = 1 + extraProj;
-      const spreadStep = count > 1 ? 0.14 : 0;
-      for (let i = 0; i < count; i++) {
-        const a = angle + (i - (count - 1) / 2) * spreadStep;
-        const r = this.rollPlayerDamage(1 + (addFire ? 0.35 : 0));
-        this.projectiles.push({
-          id: this.nextEntityId++, fromPlayer: true, kind: addFire ? 'fire_arrow' : 'arrow',
-          x: this.player.x + Math.cos(a) * 8, y: this.player.y - 6 + Math.sin(a) * 8,
-          vx: Math.cos(a) * 245, vy: Math.sin(a) * 245,
-          damage: r.damage, crit: r.crit, life: 0.72, maxLife: 0.72, radius: 4,
-          color: addFire ? '#ff9944' : addCold || r.cold ? '#88ddff' : '#fff0b3',
-          hitIds: new Set(), forkLeft: gems.includes('fork') ? 1 : 0, chainLeft: gems.includes('chain') ? 2 : 0,
-          addFire: addFire + (r.fire > 0 ? 0.5 : 0), addCold: addCold || r.cold, lifeLeech, pierce: 0
-        });
+    switch (def.mechanism) {
+      case 'arrow_volley': {
+        this.player.attackRecoil = 0.12;
+        const count = 1 + extraProj;
+        const spreadStep = count > 1 ? 0.14 : 0;
+        for (let i = 0; i < count; i++) {
+          const a = angle + (i - (count - 1) / 2) * spreadStep;
+          const r = this.rollPlayerDamage(1 + (addFire ? 0.35 : 0));
+          this.projectiles.push({
+            id: this.nextEntityId++, fromPlayer: true, kind: addFire ? 'fire_arrow' : 'arrow',
+            x: this.player.x + Math.cos(a) * 8, y: this.player.y - 6 + Math.sin(a) * 8,
+            vx: Math.cos(a) * 245, vy: Math.sin(a) * 245,
+            damage: r.damage, crit: r.crit, life: 0.72, maxLife: 0.72, radius: 4,
+            color: addFire ? '#ff9944' : addCold || r.cold ? '#88ddff' : '#fff0b3',
+            hitIds: new Set(), forkLeft: gems.includes('fork') ? 1 : 0, chainLeft: gems.includes('chain') ? 2 : 0,
+            addFire: addFire + (r.fire > 0 ? 0.5 : 0), addCold: addCold || r.cold, lifeLeech, pierce: 0
+          });
+        }
+        this.audio.playBow();
+        break;
       }
-      this.audio.playBow();
-    } else if (skillId === 'arc_shot') {
-      const jumps = 3 + (gems.includes('chain') ? 2 : 0);
-      const hitSet = new Set<number>();
-      let ox = this.player.x, oy = this.player.y - 8, hitAny = false;
-      for (let j = 0; j < jumps; j++) {
-        let best: Enemy | null = null, bestD = 165;
+      case 'chain_lightning':
+      case 'spell_beam': {
+        const jumps = (def.mechanism === 'spell_beam' ? 6 : 3) + (gems.includes('chain') ? 2 : 0);
+        const hitSet = new Set<number>();
+        let ox = this.player.x, oy = this.player.y - 8, hitAny = false;
+        for (let j = 0; j < jumps; j++) {
+          let best: Enemy | null = null, bestD = 175;
+          for (const e of this.world.enemies) {
+            if (e.dead || hitSet.has(e.id)) continue;
+            const d = Math.hypot(e.x - ox, e.y - oy);
+            if (d < bestD) { bestD = d; best = e; }
+          }
+          if (!best) {
+            if (j === 0) this.spawnLightningArc(ox, oy, ox + Math.cos(angle) * 100, oy + Math.sin(angle) * 100, def.color);
+            break;
+          }
+          hitAny = true; hitSet.add(best.id);
+          this.spawnLightningArc(ox, oy, best.x, best.y - 6, addFire ? '#ffaa55' : def.color);
+          const r = this.rollPlayerDamage(def.mechanism === 'spell_beam' ? dmgM : 1.35 * conc + (addFire ? 0.35 : 0));
+          this.damageEnemy(best, r.damage, r.crit, elemFire, elemCold, lifeLeech, true, elemPoison);
+          ox = best.x; oy = best.y - 6;
+        }
+        this.audio.playArc();
+        if (hitAny) this.addShake(0.09, 1.8);
+        break;
+      }
+      case 'dash_shock': {
+        let mx = this.touchMoveVec.x, my = this.touchMoveVec.y;
+        if (this.keys.has('w') || this.keys.has('arrowup')) my -= 1;
+        if (this.keys.has('s') || this.keys.has('arrowdown')) my += 1;
+        if (this.keys.has('a') || this.keys.has('arrowleft')) mx -= 1;
+        if (this.keys.has('d') || this.keys.has('arrowright')) mx += 1;
+        const dAng = mx !== 0 || my !== 0 ? Math.atan2(my, mx) : angle;
+        this.player.dashTimer = 0.2; this.player.dashVx = Math.cos(dAng) * 285; this.player.dashVy = Math.sin(dAng) * 285;
+        this.player.iFrames = 0.32; this.audio.playDash();
+        const shockR = 42 * aoeMult;
         for (const e of this.world.enemies) {
-          if (e.dead || hitSet.has(e.id)) continue;
-          const d = Math.hypot(e.x - ox, e.y - oy);
-          if (d < bestD) { bestD = d; best = e; }
+          if (!e.dead && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= shockR) {
+            const r = this.rollPlayerDamage(0.95 * conc);
+            this.damageEnemy(e, r.damage, r.crit, elemFire, elemCold, lifeLeech, elemShock, elemPoison);
+          }
         }
-        if (!best) {
-          if (j === 0) this.spawnLightningArc(ox, oy, ox + Math.cos(angle) * 90, oy + Math.sin(angle) * 90, '#78dbff');
-          break;
-        }
-        hitAny = true; hitSet.add(best.id);
-        this.spawnLightningArc(ox, oy, best.x, best.y - 6, addFire ? '#ffaa55' : addCold ? '#9eeeff' : '#78dbff');
-        const r = this.rollPlayerDamage(1.35 * conc + (addFire ? 0.35 : 0));
-        this.damageEnemy(best, r.damage, r.crit, addFire > 0, addCold, lifeLeech, true);
-        ox = best.x; oy = best.y - 6;
+        this.burstParticles(this.player.x, this.player.y - 4, '#a3e4ff', 10);
+        break;
       }
-      this.audio.playArc();
-      if (hitAny) this.addShake(0.08, 1.5);
-    } else if (skillId === 'whirling_dash') {
-      let mx = this.touchMoveVec.x, my = this.touchMoveVec.y;
-      if (this.keys.has('w') || this.keys.has('arrowup')) my -= 1;
-      if (this.keys.has('s') || this.keys.has('arrowdown')) my += 1;
-      if (this.keys.has('a') || this.keys.has('arrowleft')) mx -= 1;
-      if (this.keys.has('d') || this.keys.has('arrowright')) mx += 1;
-      const dAng = mx !== 0 || my !== 0 ? Math.atan2(my, mx) : angle;
-      this.player.dashTimer = 0.2;
-      this.player.dashVx = Math.cos(dAng) * 285;
-      this.player.dashVy = Math.sin(dAng) * 285;
-      this.player.iFrames = 0.32;
-      this.audio.playDash();
-      const shockR = 42 * (1 + this.stats.aoeScale / 100);
-      for (const e of this.world.enemies) {
-        if (e.dead) continue;
-        if (Math.hypot(e.x - this.player.x, e.y - this.player.y) <= shockR) {
-          const r = this.rollPlayerDamage(0.95 * conc);
-          this.damageEnemy(e, r.damage, r.crit, false, addCold, lifeLeech, false);
-        }
+      case 'rain_telegraph': {
+        const rad = (44 + (gems.includes('conc_area') ? 14 : 0)) * aoeMult;
+        const r = this.rollPlayerDamage(1.85 * conc + (addFire ? 0.45 : 0));
+        this.telegraphs.push({
+          id: this.nextEntityId++, kind: 'rain_arrows', x: txCur, y: tyCur, radius: rad,
+          timer: 0, duration: 0.42, color: addFire ? '#ff8b3d' : '#f5d76e', damage: r.damage, fromPlayer: true
+        });
+        this.audio.playRain();
+        break;
       }
-      this.burstParticles(this.player.x, this.player.y - 4, '#a3e4ff', 10);
-    } else if (skillId === 'rain_of_arrows') {
-      const tx = this.player.x + Math.cos(angle) * Math.min(130, Math.hypot(dx, dy));
-      const ty = this.player.y + Math.sin(angle) * Math.min(130, Math.hypot(dx, dy));
-      const rad = (44 + (gems.includes('conc_area') ? 14 : 0)) * (1 + this.stats.aoeScale / 100);
-      const r = this.rollPlayerDamage(1.85 * conc + (addFire ? 0.45 : 0));
-      this.telegraphs.push({
-        id: this.nextEntityId++, kind: 'rain_arrows', x: tx, y: ty, radius: rad,
-        timer: 0, duration: 0.42, color: addFire ? '#ff8b3d' : '#f5d76e', damage: r.damage, fromPlayer: true
-      });
-      this.audio.playRain();
-    } else if (skillId === 'vaal_tempest') {
-      this.tempestTimer = 5.2; this.tempestFireTimer = 0;
-      this.addBuff('tempest', 'Vaal Tempest', 5.2, '#ff8e42');
-      this.addShake(0.22, 3); this.audio.playVaal();
-      this.burstParticles(this.player.x, this.player.y - 8, '#ffb85c', 22);
-      this.onToast('VAAL TEMPEST UNLEASHED!', 'unique');
+      case 'vaal_tempest': {
+        this.tempestTimer = 5.2; this.tempestFireTimer = 0;
+        this.addBuff('tempest', 'Vaal Tempest', 5.2, '#ff8e42');
+        this.addShake(0.22, 3); this.audio.playVaal();
+        this.burstParticles(this.player.x, this.player.y - 8, '#ffb85c', 22);
+        this.onToast('VAAL TEMPEST UNLEASHED!', 'unique');
+        break;
+      }
+      case 'aoe_nova': {
+        const rad = (def.radius ?? 90) * aoeMult;
+        const novaLeech = def.id === 'blood_maelstrom' ? lifeLeech + 0.14 : lifeLeech;
+        this.telegraphs.push({ id: this.nextEntityId++, kind: 'shrine_ring', x: this.player.x, y: this.player.y, radius: rad, timer: 0, duration: 0.25, color: def.color, damage: 0, fromPlayer: true });
+        this.burstParticles(this.player.x, this.player.y - 6, def.color, 26);
+        this.addShake(0.18, 2.6); this.audio.playVaal();
+        for (const e of this.world.enemies) {
+          if (!e.dead && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= rad) {
+            const r = this.rollPlayerDamage(dmgM);
+            this.damageEnemy(e, r.damage, r.crit, elemFire, elemCold, novaLeech, elemShock, elemPoison);
+          }
+        }
+        break;
+      }
+      case 'aoe_meteor': {
+        const rad = (def.radius ?? 64) * aoeMult;
+        const r = this.rollPlayerDamage(dmgM);
+        this.telegraphs.push({
+          id: this.nextEntityId++, kind: 'rain_arrows', x: txCur, y: tyCur, radius: rad,
+          timer: 0, duration: 0.55, color: def.color, damage: r.damage, fromPlayer: true
+        });
+        this.audio.playBossRoar(); this.burstParticles(txCur, tyCur - 20, '#fde047', 12);
+        break;
+      }
+      case 'aoe_waves': {
+        const rad = (def.radius ?? 105) * aoeMult;
+        for (let w = 0; w < 3; w++) {
+          const r = this.rollPlayerDamage(dmgM);
+          this.telegraphs.push({
+            id: this.nextEntityId++, kind: 'rain_arrows', x: this.player.x, y: this.player.y,
+            radius: rad * (0.48 + w * 0.28), timer: 0, duration: 0.18 + w * 0.22,
+            color: def.color, damage: r.damage, fromPlayer: true
+          });
+        }
+        this.addShake(0.24, 3.2); this.audio.playBossRoar();
+        break;
+      }
+      case 'aoe_vortex': {
+        const rad = (def.radius ?? 100) * aoeMult;
+        this.burstParticles(txCur, tyCur, def.color, 24);
+        for (const e of this.world.enemies) {
+          if (e.dead) continue;
+          const dist = Math.hypot(e.x - txCur, e.y - tyCur);
+          if (dist <= rad && dist > 6) {
+            const pa = Math.atan2(tyCur - e.y, txCur - e.x);
+            e.x += Math.cos(pa) * Math.min(dist * 0.65, 55);
+            e.y += Math.sin(pa) * Math.min(dist * 0.65, 55);
+          }
+        }
+        const r = this.rollPlayerDamage(dmgM);
+        this.telegraphs.push({ id: this.nextEntityId++, kind: 'rain_arrows', x: txCur, y: tyCur, radius: rad * 0.72, timer: 0, duration: 0.48, color: def.color, damage: r.damage, fromPlayer: true });
+        this.audio.playVoidRift();
+        break;
+      }
+      case 'pos_backstab': {
+        let target: Enemy | null = null, bestD = 150;
+        for (const e of this.world.enemies) {
+          if (e.dead) continue;
+          const d = Math.hypot(e.x - txCur, e.y - tyCur);
+          if (d < bestD) { bestD = d; target = e; }
+        }
+        if (target) {
+          const behindX = target.x - target.facing * 20;
+          const behindY = target.y;
+          this.burstParticles(this.player.x, this.player.y - 6, '#c084fc', 10);
+          if (isTileWalkable(this.world, Math.floor(behindX / 16), Math.floor(behindY / 16))) {
+            this.player.x = behindX; this.player.y = behindY;
+          }
+          this.player.iFrames = Math.max(this.player.iFrames, 0.3);
+          const isBehind = (this.player.x - target.x) * target.facing < 0;
+          const r = this.rollPlayerDamage(dmgM * (isBehind ? 2.1 : 1.0));
+          this.damageEnemy(target, r.damage, true, elemFire, elemCold, lifeLeech, elemShock, elemPoison);
+          this.spawnFloat(target.x, target.y - 26, isBehind ? 'BACKSTAB +110%!' : 'STRIKE!', '#e879f9', 1.2);
+          this.burstParticles(target.x, target.y - 6, '#fae8ff', 14);
+        } else {
+          this.onToast('No enemy near cursor to backstab!');
+        }
+        this.audio.playDash();
+        break;
+      }
+      case 'pos_longshot': {
+        const r = this.rollPlayerDamage(dmgM);
+        this.projectiles.push({
+          id: this.nextEntityId++, fromPlayer: true, kind: 'spirit_arrow',
+          x: this.player.x + Math.cos(angle) * 8, y: this.player.y - 6 + Math.sin(angle) * 8,
+          startX: this.player.x, startY: this.player.y, bonusRangeScale: true,
+          vx: Math.cos(angle) * 320, vy: Math.sin(angle) * 320,
+          damage: r.damage, crit: r.crit, life: 0.95, maxLife: 0.95, radius: 5,
+          color: def.color, hitIds: new Set(), forkLeft: gems.includes('fork') ? 1 : 0, chainLeft: gems.includes('chain') ? 2 : 0,
+          addFire, addCold: elemCold, addShock: elemShock, addPoison: elemPoison, lifeLeech, pierce: 3
+        });
+        this.audio.playBow();
+        break;
+      }
+      case 'pos_pointblank': {
+        const count = 5 + extraProj;
+        for (let i = 0; i < count; i++) {
+          const a = angle + (i - (count - 1) / 2) * 0.16;
+          const r = this.rollPlayerDamage(dmgM);
+          this.projectiles.push({
+            id: this.nextEntityId++, fromPlayer: true, kind: 'fire_arrow',
+            x: this.player.x + Math.cos(a) * 8, y: this.player.y - 6 + Math.sin(a) * 8,
+            vx: Math.cos(a) * 235, vy: Math.sin(a) * 235,
+            damage: r.damage, crit: r.crit, life: 0.34, maxLife: 0.34, radius: 4,
+            color: def.color, hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 1, addCold: elemCold, lifeLeech, pierce: 0,
+            startX: this.player.x, startY: this.player.y
+          });
+        }
+        // Instant close-range +90% shockwave!
+        for (const e of this.world.enemies) {
+          if (e.dead) continue;
+          const d = Math.hypot(e.x - this.player.x, e.y - this.player.y);
+          if (d <= 70) {
+            const ea = Math.atan2(e.y - this.player.y, e.x - this.player.x);
+            if (Math.abs(Math.atan2(Math.sin(ea - angle), Math.cos(ea - angle))) <= 0.72) {
+              const r = this.rollPlayerDamage(dmgM * 1.9);
+              this.damageEnemy(e, r.damage, true, true, elemCold, lifeLeech, elemShock, elemPoison);
+              this.spawnFloat(e.x, e.y - 24, 'POINT-BLANK!', '#fb7185', 1.15);
+            }
+          }
+        }
+        this.audio.playRain(); this.addShake(0.14, 2.2);
+        break;
+      }
+      case 'pos_flank': {
+        const rad = (def.radius ?? 72) * aoeMult;
+        this.burstParticles(this.player.x + Math.cos(angle) * 28, this.player.y - 6 + Math.sin(angle) * 28, def.color, 18);
+        for (const e of this.world.enemies) {
+          if (e.dead) continue;
+          const d = Math.hypot(e.x - this.player.x, e.y - this.player.y);
+          if (d <= rad) {
+            const ea = Math.atan2(e.y - this.player.y, e.x - this.player.x);
+            if (Math.abs(Math.atan2(Math.sin(ea - angle), Math.cos(ea - angle))) <= 1.25) {
+              const flank = Math.abs(this.player.x - e.x) > Math.abs(this.player.y - e.y) * 0.45;
+              const r = this.rollPlayerDamage(dmgM * (flank ? 1.75 : 1.0));
+              this.damageEnemy(e, r.damage, flank ? true : r.crit, elemFire, elemCold, lifeLeech, elemShock, elemPoison);
+              if (flank) this.spawnFloat(e.x, e.y - 22, 'FLANK CRIT!', '#2dd4bf', 1.1);
+            }
+          }
+        }
+        this.audio.playDash();
+        break;
+      }
+      case 'pos_lunge': {
+        const startX = this.player.x, startY = this.player.y;
+        const endX = startX + Math.cos(angle) * 110;
+        const endY = startY + Math.sin(angle) * 110;
+        this.player.dashTimer = 0.16; this.player.dashVx = Math.cos(angle) * 340; this.player.dashVy = Math.sin(angle) * 340;
+        this.player.iFrames = 0.3;
+        for (const e of this.world.enemies) {
+          if (e.dead) continue;
+          const t = Math.max(0, Math.min(1, ((e.x - startX) * (endX - startX) + (e.y - startY) * (endY - startY)) / (110 * 110)));
+          const px = startX + (endX - startX) * t, py = startY + (endY - startY) * t;
+          if (Math.hypot(e.x - px, e.y - py) <= 24) {
+            const exec = e.hp < e.maxHp * 0.5;
+            const r = this.rollPlayerDamage(dmgM * (exec ? 1.85 : 1.0));
+            this.damageEnemy(e, r.damage, exec ? true : r.crit, elemFire, elemCold, lifeLeech, elemShock, elemPoison);
+            if (exec) this.spawnFloat(e.x, e.y - 24, 'EXECUTE +85%!', '#ef4444', 1.2);
+          }
+        }
+        this.audio.playDash();
+        break;
+      }
+      case 'pos_orbital': {
+        for (let k = 0; k < 4 + extraProj; k++) {
+          const a = angle + (k * Math.PI * 2) / (4 + extraProj);
+          const r = this.rollPlayerDamage(dmgM);
+          this.projectiles.push({
+            id: this.nextEntityId++, fromPlayer: true, kind: 'frost_shard',
+            x: this.player.x + Math.cos(a) * 16, y: this.player.y - 6 + Math.sin(a) * 16,
+            vx: Math.cos(a) * 185, vy: Math.sin(a) * 185,
+            damage: r.damage, crit: r.crit, life: 0.72, maxLife: 0.72, radius: 5,
+            color: def.color, hitIds: new Set(), forkLeft: 0, chainLeft: 2, addFire, addCold: elemCold, lifeLeech, pierce: 2,
+            startX: this.player.x, startY: this.player.y
+          });
+        }
+        // Sweet-spot ring bonus (60-115px)
+        for (const e of this.world.enemies) {
+          if (e.dead) continue;
+          const d = Math.hypot(e.x - this.player.x, e.y - this.player.y);
+          if (d >= 58 && d <= 118) {
+            const r = this.rollPlayerDamage(dmgM * 1.7);
+            this.damageEnemy(e, r.damage, true, elemFire, elemCold, lifeLeech, elemShock, elemPoison);
+            this.spawnFloat(e.x, e.y - 22, 'SWEET SPOT!', '#67e8f9', 1.1);
+          }
+        }
+        this.audio.playArc();
+        break;
+      }
+      case 'pos_ricochet': {
+        const count = 3 + extraProj;
+        for (let i = 0; i < count; i++) {
+          const a = angle + (i - (count - 1) / 2) * 0.22;
+          const r = this.rollPlayerDamage(dmgM);
+          this.projectiles.push({
+            id: this.nextEntityId++, fromPlayer: true, kind: 'arrow',
+            x: this.player.x + Math.cos(a) * 8, y: this.player.y - 6 + Math.sin(a) * 8,
+            vx: Math.cos(a) * 240, vy: Math.sin(a) * 240,
+            damage: r.damage, crit: r.crit, life: 0.85, maxLife: 0.85, radius: 4,
+            color: def.color, hitIds: new Set(), forkLeft: 0, chainLeft: 4 + (gems.includes('chain') ? 2 : 0),
+            addFire, addCold: elemCold, lifeLeech, pierce: 0
+          });
+        }
+        this.audio.playBow();
+        break;
+      }
+      case 'pos_impale': {
+        const hits: { e: Enemy; d: number }[] = [];
+        for (const e of this.world.enemies) {
+          if (e.dead) continue;
+          const proj = (e.x - this.player.x) * Math.cos(angle) + (e.y - this.player.y) * Math.sin(angle);
+          if (proj < 0 || proj > 210) continue;
+          const perp = Math.abs((e.x - this.player.x) * -Math.sin(angle) + (e.y - this.player.y) * Math.cos(angle));
+          if (perp <= 20) hits.push({ e, d: proj });
+        }
+        hits.sort((a, b) => a.d - b.d);
+        this.spawnLightningArc(this.player.x, this.player.y - 8, this.player.x + Math.cos(angle) * 205, this.player.y - 8 + Math.sin(angle) * 205, def.color);
+        hits.forEach((h, i) => {
+          const isFar = i === hits.length - 1 && hits.length >= 2;
+          const r = this.rollPlayerDamage(dmgM * (isFar ? 1.7 : 1.0));
+          this.damageEnemy(h.e, r.damage, isFar ? true : r.crit, elemFire, elemCold, lifeLeech, elemShock, elemPoison);
+          if (isFar) this.spawnFloat(h.e.x, h.e.y - 24, 'IMPALE +70%!', '#f43f5e', 1.15);
+        });
+        this.audio.playBow(); this.addShake(0.1, 1.8);
+        break;
+      }
+      case 'spell_fireball':
+      case 'spell_frost':
+      case 'spell_chaos':
+      case 'spell_venom': {
+        const cnt = def.mechanism === 'spell_chaos' ? 1 + (extraProj > 0 ? 1 : 0) : def.mechanism === 'spell_venom' ? 7 + extraProj : def.mechanism === 'spell_frost' ? 5 + extraProj : 3 + extraProj;
+        const spread = def.mechanism === 'spell_venom' ? 0.14 : def.mechanism === 'spell_frost' ? 0.16 : 0.22;
+        const kind = def.mechanism === 'spell_fireball' ? 'fireball' : def.mechanism === 'spell_frost' ? 'frost_shard' : def.mechanism === 'spell_chaos' ? 'void_orb' : 'thorn_dart';
+        for (let i = 0; i < cnt; i++) {
+          const a = angle + (i - (cnt - 1) / 2) * spread;
+          const r = this.rollPlayerDamage(dmgM);
+          this.projectiles.push({
+            id: this.nextEntityId++, fromPlayer: true, kind,
+            x: this.player.x + Math.cos(a) * 10, y: this.player.y - 6 + Math.sin(a) * 10,
+            vx: Math.cos(a) * (def.mechanism === 'spell_chaos' ? 195 : 225),
+            vy: Math.sin(a) * (def.mechanism === 'spell_chaos' ? 195 : 225),
+            damage: r.damage, crit: r.crit, life: 0.9, maxLife: 0.9,
+            radius: def.mechanism === 'spell_chaos' ? 7 : 5,
+            color: def.color, hitIds: new Set(),
+            forkLeft: gems.includes('fork') ? 1 : 0, chainLeft: gems.includes('chain') ? 2 : 0,
+            addFire: elemFire ? 1 : 0, addCold: elemCold, addPoison: elemPoison, addShock: elemShock,
+            splashRadius: def.mechanism === 'spell_chaos' ? 48 : def.mechanism === 'spell_fireball' ? 32 : undefined,
+            lifeLeech, pierce: 0
+          });
+        }
+        this.audio.playArc();
+        break;
+      }
+      case 'spell_homing': {
+        const cnt = 5 + extraProj;
+        for (let i = 0; i < cnt; i++) {
+          const a = angle + (i - (cnt - 1) / 2) * 0.35;
+          const r = this.rollPlayerDamage(dmgM);
+          this.projectiles.push({
+            id: this.nextEntityId++, fromPlayer: true, kind: 'light_bolt', homing: true,
+            x: this.player.x + Math.cos(a) * 10, y: this.player.y - 6 + Math.sin(a) * 10,
+            vx: Math.cos(a) * 200, vy: Math.sin(a) * 200,
+            damage: r.damage, crit: r.crit, life: 1.4, maxLife: 1.4, radius: 4,
+            color: def.color, hitIds: new Set(), forkLeft: 0, chainLeft: gems.includes('chain') ? 2 : 0,
+            addFire, addCold: elemCold, addShock: elemShock, addPoison: elemPoison, lifeLeech, pierce: 0
+          });
+        }
+        this.audio.playSummon();
+        break;
+      }
+      case 'spell_drain': {
+        this.spawnLightningArc(this.player.x, this.player.y - 8, this.player.x + Math.cos(angle) * 185, this.player.y - 8 + Math.sin(angle) * 185, def.color);
+        for (const e of this.world.enemies) {
+          if (e.dead) continue;
+          const proj = (e.x - this.player.x) * Math.cos(angle) + (e.y - this.player.y) * Math.sin(angle);
+          if (proj < 0 || proj > 190) continue;
+          const perp = Math.abs((e.x - this.player.x) * -Math.sin(angle) + (e.y - this.player.y) * Math.cos(angle));
+          if (perp <= 22) {
+            const r = this.rollPlayerDamage(dmgM);
+            this.damageEnemy(e, r.damage, r.crit, elemFire, elemCold, lifeLeech + 0.18, elemShock, elemPoison);
+          }
+        }
+        this.audio.playArc();
+        break;
+      }
+      case 'spell_starfall': {
+        const rad = (def.radius ?? 42) * aoeMult;
+        for (let s = 0; s < 4; s++) {
+          const r = this.rollPlayerDamage(dmgM);
+          this.telegraphs.push({
+            id: this.nextEntityId++, kind: 'rain_arrows',
+            x: txCur + (Math.random() - 0.5) * 65, y: tyCur + (Math.random() - 0.5) * 55,
+            radius: rad, timer: 0, duration: 0.25 + s * 0.16, color: def.color, damage: r.damage, fromPlayer: true
+          });
+        }
+        this.audio.playRain();
+        break;
+      }
+      case 'area_zone': {
+        const zKind = def.zoneKind ?? 'consecrated';
+        const isSelf = zKind === 'consecrated' || zKind === 'runic';
+        const zx = isSelf ? this.player.x : txCur;
+        const zy = isSelf ? this.player.y : tyCur;
+        const r = this.rollPlayerDamage(dmgM);
+        this.groundZones.push({
+          id: this.nextEntityId++, kind: zKind, x: zx, y: zy,
+          radius: (def.radius ?? 80) * aoeMult,
+          life: def.duration ?? 6.5, maxLife: def.duration ?? 6.5, tickTimer: 0.1,
+          color: def.color, accent: def.accentColor, damage: r.damage,
+          healPlayerPct: zKind === 'consecrated' ? 0.06 : undefined,
+          pullStrength: zKind === 'gravity' ? 48 : undefined,
+          chill: zKind === 'blizzard' || zKind === 'bramble',
+          ignite: zKind === 'magma',
+          poison: zKind === 'miasma' || zKind === 'bramble',
+          shock: zKind === 'storm',
+          overdrive: zKind === 'runic'
+        });
+        this.burstParticles(zx, zy, def.color, 18);
+        this.audio.playSummon();
+        break;
+      }
+      case 'support_buff': {
+        const dur = def.duration ?? 6;
+        if (def.buffKind === 'aegis') {
+          this.addBuff('aegis', 'Divine Aegis (-45% Dmg)', dur, def.color);
+          this.playerDebuffs.poison = 0; this.playerDebuffs.no_healing = 0;
+          this.onToast('DIVINE AEGIS: -45% Damage Taken!', 'level');
+        } else if (def.buffKind === 'fury') {
+          this.addBuff('fury', 'Fury (+35% Dmg/Crit)', dur, def.color);
+          this.onToast('BATTLE CRY: +35% Damage, +25% ASPD, +20% Crit!', 'unique');
+        } else if (def.buffKind === 'clarity') {
+          this.player.mana = Math.min(this.player.maxMana, this.player.mana + Math.round(this.player.maxMana * 0.75));
+          this.addBuff('clarity', 'Arcane Clarity (-35% CD)', dur, def.color);
+          this.onToast('ARCANE CLARITY: +75% Mana & -35% Cooldowns!', 'level');
+        } else if (def.buffKind === 'vampiric') {
+          this.addBuff('vampiric', 'Vampiric Pact (+16% Leech)', dur, def.color);
+          this.onToast('VAMPIRIC PACT: +16% Leech & +30% Summon Dmg!', 'void');
+        }
+        this.burstParticles(this.player.x, this.player.y - 8, def.color, 20);
+        this.audio.playLevelUp();
+        break;
+      }
+      case 'support_heal': {
+        const heal = Math.round(this.player.maxHp * 0.38);
+        const gained = this.healPlayer(heal);
+        for (const u of this.summonUnits) if (!u.dead) u.hp = u.maxHp;
+        this.addBuff('regen', 'Healing Wave', def.duration ?? 6, def.color);
+        this.spawnFloat(this.player.x, this.player.y - 24, gained > 0 ? `+${heal} HP` : 'HEAL BLOCKED', gained > 0 ? '#4ade80' : '#fb7185', 1.2);
+        this.burstParticles(this.player.x, this.player.y - 6, '#4ade80', 22);
+        this.audio.playFlask();
+        break;
+      }
+      case 'support_cleanse': {
+        this.clearPlayerDebuffs();
+        const heal = Math.round(this.player.maxHp * 0.2);
+        this.healPlayer(heal);
+        this.addBuff('haste', 'Purified Haste', def.duration ?? 4, '#38bdf8');
+        this.spawnFloat(this.player.x, this.player.y - 26, 'PURIFIED!', '#e0f2fe', 1.25);
+        this.burstParticles(this.player.x, this.player.y - 8, '#38bdf8', 24);
+        this.audio.playLevelUp();
+        break;
+      }
+      case 'support_blink': {
+        this.burstParticles(this.player.x, this.player.y - 6, def.color, 12);
+        if (isTileWalkable(this.world, Math.floor(txCur / 16), Math.floor(tyCur / 16))) {
+          this.player.x = txCur; this.player.y = tyCur;
+        }
+        this.player.iFrames = Math.max(this.player.iFrames, 0.45);
+        this.burstParticles(this.player.x, this.player.y - 6, def.accentColor, 16);
+        this.audio.playDash();
+        break;
+      }
+      case 'support_chrono': {
+        const rad = (def.radius ?? 135) * aoeMult;
+        this.addBuff('chrono', 'Time Dilation (+35% Spd)', def.duration ?? 5, def.color);
+        for (const e of this.world.enemies) {
+          if (!e.dead && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= rad) {
+            e.chillTimer = 5.0;
+          }
+        }
+        this.burstParticles(this.player.x, this.player.y - 6, def.color, 22);
+        this.audio.playVoidRift();
+        this.onToast('TIME DILATION: Nearby foes chilled & +35% Speed!', 'level');
+        break;
+      }
+      case 'vaal_supernova': {
+        const rad = (def.radius ?? 155) * aoeMult;
+        for (let k = 0; k < 16; k++) {
+          const a = (k / 16) * Math.PI * 2;
+          const r = this.rollPlayerDamage(2.2);
+          this.projectiles.push({
+            id: this.nextEntityId++, fromPlayer: true, kind: 'fireball',
+            x: this.player.x, y: this.player.y - 6, vx: Math.cos(a) * 235, vy: Math.sin(a) * 235,
+            damage: r.damage, crit: true, life: 0.9, maxLife: 0.9, radius: 6, color: '#fb923c',
+            hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 1, addCold: false, splashRadius: 36, lifeLeech: 0.08, pierce: 0
+          });
+        }
+        for (const e of this.world.enemies) {
+          if (!e.dead && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= rad) {
+            const r = this.rollPlayerDamage(dmgM);
+            this.damageEnemy(e, r.damage, true, true, false, 0.08, false);
+          }
+        }
+        this.addShake(0.38, 4.2); this.audio.playVaal(); this.audio.playBossRoar();
+        this.onToast('★ VAAL SUPERNOVA UNLEASHED!', 'unique');
+        break;
+      }
+      case 'vaal_winter': {
+        const rad = (def.radius ?? 150) * aoeMult;
+        for (const e of this.world.enemies) {
+          if (!e.dead && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= rad) {
+            const r = this.rollPlayerDamage(dmgM);
+            this.damageEnemy(e, r.damage, true, false, true, 0, false);
+            e.chillTimer = 6.0;
+          }
+        }
+        this.groundZones.push({
+          id: this.nextEntityId++, kind: 'blizzard', x: this.player.x, y: this.player.y,
+          radius: rad, life: 8, maxLife: 8, tickTimer: 0.1, color: '#38bdf8', accent: '#ffffff',
+          damage: this.rollPlayerDamage(1.1).damage, chill: true
+        });
+        this.addShake(0.35, 3.8); this.audio.playVaal();
+        this.onToast('★ VAAL FROST EPOCH!', 'level');
+        break;
+      }
+      case 'vaal_eclipse': {
+        const rad = (def.radius ?? 145) * aoeMult;
+        for (const e of this.world.enemies) {
+          if (!e.dead && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= rad) {
+            const r = this.rollPlayerDamage(dmgM);
+            this.damageEnemy(e, r.damage, true, false, false, 1.0, false, true);
+          }
+        }
+        this.burstParticles(this.player.x, this.player.y - 8, '#e11d48', 32);
+        this.addShake(0.35, 4.0); this.audio.playVaal();
+        this.onToast('★ VAAL BLOOD ECLIPSE!', 'void');
+        break;
+      }
+      case 'vaal_legion': {
+        this.addBuff('fury', 'Legion Fury', 8, '#ef4444');
+        this.addBuff('aegis', 'Legion Aegis', 8, '#fbbf24');
+        for (const u of this.summonUnits) if (!u.dead) u.hp = u.maxHp;
+        this.tempestTimer = 4.0;
+        this.burstParticles(this.player.x, this.player.y - 8, '#fde047', 30);
+        this.addShake(0.3, 3.5); this.audio.playLevelUp();
+        this.onToast('★ VAAL LEGION CALL!', 'unique');
+        break;
+      }
     }
   }
 
@@ -1866,6 +2400,7 @@ export class GameEngine {
       const d = Math.hypot(p.x - this.player.x, p.y - this.player.y);
       if (d > 38) continue;
       if (p.type === 'void_breach_portal') { this.enterVoidSanctum(); return; }
+      if (p.type === 'void_exit_portal') { this.returnFromVoidSanctum(true); return; }
       if (p.type === 'map_portal') { this.onOpenPortalModal(); return; }
       if (p.type === 'chest' && !p.used) {
         p.used = true;
@@ -2285,7 +2820,8 @@ export class GameEngine {
     if (this.player.iFrames > 0 || this.pvpProtectTimer > 0 || this.dead) return;
     const armorMit = this.stats.armor / (this.stats.armor + 110);
     const resMit = Math.min(0.65, this.stats.eleResist / 100);
-    const mitigated = Math.max(1, Math.round(raw * (1 - armorMit * 0.65 - resMit * 0.25)));
+    const aegisMult = this.hasBuff('aegis') ? 0.55 : 1;
+    const mitigated = Math.max(1, Math.round(raw * (1 - armorMit * 0.65 - resMit * 0.25) * aegisMult));
     this.player.hp -= mitigated;
     this.player.hitFlash = 0.16;
     this.player.iFrames = 0.42;
@@ -2594,7 +3130,8 @@ export class GameEngine {
 
     const regenMult = this.hasBuff('regen') ? 4.5 : 1;
     this.healPlayer(this.stats.lifeRegen * regenMult * dt);
-    this.player.mana = Math.min(this.player.maxMana, this.player.mana + this.stats.manaRegen * dt);
+    const manaMultRegen = this.hasBuff('clarity') ? 3.0 : 1;
+    this.player.mana = Math.min(this.player.maxMana, this.player.mana + this.stats.manaRegen * manaMultRegen * dt);
 
     // Player movement with dust & smooth directional facing
     if (this.player.dashTimer > 0) {
@@ -2612,7 +3149,7 @@ export class GameEngine {
       if (mx !== 0 || my !== 0) {
         const len = Math.hypot(mx, my); mx /= len; my /= len;
         const slowMult = this.playerDebuffs.slowness > 0 ? 0.5 : 1;
-        const speed = 84 * slowMult * (1 + this.stats.moveSpeed / 100 + (this.hasBuff('quicksilver') ? 0.38 : 0) + (this.hasBuff('haste') ? 0.25 : 0));
+        const speed = 84 * slowMult * (1 + this.stats.moveSpeed / 100 + (this.hasBuff('quicksilver') ? 0.38 : 0) + (this.hasBuff('haste') ? 0.25 : 0) + (this.hasBuff('chrono') ? 0.35 : 0) + (this.hasBuff('runic_overdrive') ? 0.25 : 0));
         this.player.vx = mx * speed; this.player.vy = my * speed;
         const res = this.resolveSolidMove(this.player.x, this.player.y, this.player.vx * dt, this.player.vy * dt, 5);
         this.player.x = res.x; this.player.y = res.y;
@@ -2637,8 +3174,8 @@ export class GameEngine {
       this.announceTerritory(curTid);
     }
 
-    if (this.mouse.downL) this.castSkill('split_arrow');
-    if (this.mouse.downR && !this.getRemotePlayerAtWorld(this.mouse.wx, this.mouse.wy)) this.castSkill('arc_shot');
+    if (this.mouse.downL) this.castSkillSlot(0);
+    if (this.mouse.downR && !this.getRemotePlayerAtWorld(this.mouse.wx, this.mouse.wy)) this.castSkillSlot(1);
 
     // Vaal Tempest
     if (this.tempestTimer > 0) {
@@ -2666,12 +3203,30 @@ export class GameEngine {
 
     // Autonomous Summon Units AI (attacks ANY nearby enemy even if NOT in aggro mode!)
     this.updateSummons(dt);
+    // Persistent Area Zone Skills
+    this.updateGroundZones(dt);
 
     // Projectiles
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const pr = this.projectiles[i];
       pr.life -= dt;
       if (pr.life <= 0) { this.projectiles.splice(i, 1); continue; }
+      if (pr.homing && pr.fromPlayer) {
+        let best: Enemy | null = null, bd = 180;
+        for (const e of this.world.enemies) {
+          if (e.dead || pr.hitIds.has(e.id)) continue;
+          const d = Math.hypot(e.x - pr.x, e.y - 6 - pr.y);
+          if (d < bd) { bd = d; best = e; }
+        }
+        if (best) {
+          const wantA = Math.atan2(best.y - 6 - pr.y, best.x - pr.x);
+          const curA = Math.atan2(pr.vy, pr.vx);
+          const diff = Math.atan2(Math.sin(wantA - curA), Math.cos(wantA - curA));
+          const na = curA + Math.max(-7.5 * dt, Math.min(7.5 * dt, diff));
+          const spd = Math.hypot(pr.vx, pr.vy);
+          pr.vx = Math.cos(na) * spd; pr.vy = Math.sin(na) * spd;
+        }
+      }
       pr.x += pr.vx * dt; pr.y += pr.vy * dt;
       const ttile = this.world.tiles[Math.floor(pr.y / 16) * this.world.width + Math.floor(pr.x / 16)];
       if (ttile === 'cliff') { this.burstParticles(pr.x, pr.y, pr.color, 3); this.projectiles.splice(i, 1); continue; }
@@ -2683,7 +3238,14 @@ export class GameEngine {
           if (Math.hypot(e.x - pr.x, e.y - 6 - pr.y) <= e.radius + pr.radius) {
             pr.hitIds.add(e.id);
             const srcSummon = pr.fromSummon ? this.summonUnits.find((u) => u.skillId === pr.summonId) : undefined;
-            this.damageEnemy(e, pr.damage, pr.crit, pr.addFire > 0, pr.addCold, pr.lifeLeech, !!pr.addShock, !!pr.addPoison, srcSummon);
+            let hitDmg = pr.damage;
+            if (pr.bonusRangeScale && pr.startX !== undefined && pr.startY !== undefined) {
+              const dist = Math.hypot(e.x - pr.startX, e.y - pr.startY);
+              const bonus = Math.min(1, dist / 190);
+              hitDmg = Math.round(pr.damage * (1 + bonus));
+              if (bonus > 0.45) this.spawnFloat(e.x, e.y - 24, `LONGSHOT +${Math.round(bonus * 100)}%!`, '#facc15', 1.12);
+            }
+            this.damageEnemy(e, hitDmg, pr.crit, pr.addFire > 0, pr.addCold, pr.lifeLeech, !!pr.addShock, !!pr.addPoison, srcSummon);
             if (pr.splashRadius) {
               this.burstParticles(pr.x, pr.y, pr.color, 8);
               for (const o of this.world.enemies) {
@@ -2701,7 +3263,11 @@ export class GameEngine {
                   life: 0.45, maxLife: 0.45, forkLeft: 0, chainLeft: 0, hitIds: new Set([e.id]), damage: Math.round(pr.damage * 0.78)
                 });
               }
-              hitDone = true; break;
+              if (pr.pierce > 0) {
+              pr.pierce -= 1;
+              continue;
+            }
+            hitDone = true; break;
             }
             if (pr.chainLeft > 0) {
               let next: Enemy | null = null, bd = 125;
@@ -2715,6 +3281,10 @@ export class GameEngine {
                 pr.vx = Math.cos(na) * 255; pr.vy = Math.sin(na) * 255; pr.chainLeft -= 1; pr.life = 0.48;
                 break;
               }
+            }
+            if (pr.pierce > 0) {
+              pr.pierce -= 1;
+              continue;
             }
             hitDone = true; break;
           }
@@ -2730,7 +3300,11 @@ export class GameEngine {
               rp.hitFlash = 0.14;
               this.burstParticles(rp.x, rp.y - 6, '#ff4d6d', 6);
               this.audio.playHit(pr.crit);
-              hitDone = true; break;
+              if (pr.pierce > 0) {
+              pr.pierce -= 1;
+              continue;
+            }
+            hitDone = true; break;
             }
           }
         }
@@ -2741,7 +3315,7 @@ export class GameEngine {
         for (const u of this.summonUnits) {
           if (u.dead) continue;
           if (Math.hypot(u.x - pr.x, u.y - 6 - pr.y) <= 8 + pr.radius) {
-            const dr = u.skillId === 'ironforge_automata' ? 0.65 : 1;
+            const dr = u.skillId === 'crystal_golems' ? 0.55 : u.skillId === 'ironforge_automata' ? 0.65 : 1;
             u.hp -= pr.damage * dr; u.hitFlash = 0.1;
             if (u.hp <= 0) u.dead = true;
             hit = true; break;
@@ -2906,7 +3480,7 @@ export class GameEngine {
           const isVoidBoss = this.world.id === 'void_sanctum' || e.archetype === 'boss_azathul';
           const isElite = e.rarity === 'elite_boss';
           const enraged = e.hp < e.maxHp * 0.5;
-          const bossSpd = spd * (enraged ? 1.24 : 1);
+          const bossSpd = spd * (enraged ? 1.21 : 1);
 
           if (d > e.attackRange + 14) {
             const res = this.resolveSolidMove(e.x, e.y, Math.cos(ang) * bossSpd * dt, Math.sin(ang) * bossSpd * dt, e.radius * 0.6);
@@ -2914,23 +3488,23 @@ export class GameEngine {
           } else if (e.attackTimer <= 0) {
             e.attackTimer = e.attackCooldown * (enraged ? 0.8 : 1);
             this.damagePlayer(e.damage);
-            if (Math.random() < 0.55) {
+            if (Math.random() < 0.495) {
               this.applyPlayerAffliction(this.pickBossMeleeAffliction(e));
             }
           }
           e.bossPhaseTimer = (e.bossPhaseTimer ?? 3.5) - dt;
           if (e.bossPhaseTimer <= 0) {
             const maxPatterns = isVoidBoss ? 8 : isElite ? (e.hp < e.maxHp * 0.75 ? 8 : 7) : 6;
-            const baseCd = isVoidBoss ? 2.8 : isElite ? 3.1 : 4.1;
+            const baseCd = isVoidBoss ? 3.08 : isElite ? 3.41 : 4.51;
             e.bossPhaseTimer = baseCd * (enraged ? 0.78 : 1);
             e.bossPattern = ((e.bossPattern ?? 0) + 1) % maxPatterns;
             this.audio.playBossRoar();
             const bCol = e.archetype === 'boss_ignis' ? '#ff6a26' : e.archetype === 'boss_malakor' || e.archetype === 'boss_azathul' ? '#d978ff' : '#7ae868';
-            const poisonDps = Math.max(4, Math.round(e.damage * 0.24));
+            const poisonDps = Math.max(3, Math.round(e.damage * 0.215));
 
             if (e.bossPattern === 0) {
               // 0: Spiral Venom / Frost Barrage (Poison or Slowness)
-              const cnt = isVoidBoss ? 18 : isElite ? 14 : 8;
+              const cnt = isVoidBoss ? 16 : isElite ? 12 : 7;
               const aff: PlayerAfflictionPayload = e.archetype === 'boss_malakor'
                 ? { kind: 'slowness', duration: 4.0 }
                 : { kind: 'poison', duration: 5.5, poisonDps };
@@ -2939,8 +3513,8 @@ export class GameEngine {
                 const a = (k / cnt) * Math.PI * 2 + this.time * 1.3;
                 this.projectiles.push({
                   id: this.nextEntityId++, fromPlayer: false, kind: 'spore',
-                  x: e.x, y: e.y - 8, vx: Math.cos(a) * (enraged ? 120 : 98), vy: Math.sin(a) * (enraged ? 120 : 98),
-                  damage: Math.round(e.damage * 0.85), crit: false, life: 2.3, maxLife: 2.3, radius: 4.5, color: col,
+                  x: e.x, y: e.y - 8, vx: Math.cos(a) * (enraged ? 108 : 88), vy: Math.sin(a) * (enraged ? 108 : 88),
+                  damage: Math.round(e.damage * 0.765), crit: false, life: 2.3, maxLife: 2.3, radius: 4.5, color: col,
                   hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0,
                   affliction: aff
                 });
@@ -2948,19 +3522,19 @@ export class GameEngine {
               this.spawnFloat(e.x, e.y - 24, aff.kind === 'poison' ? 'VENOM SPIRAL!' : 'FROST BARRAGE!', col, 1.05);
             } else if (e.bossPattern === 1) {
               // 1: Shadow-Shroud Blindness Nova
-              const r = isVoidBoss ? 58 : isElite ? 48 : 38;
+              const r = isVoidBoss ? 52 : isElite ? 43 : 34;
               for (const [tx, ty] of [[this.player.x, this.player.y], [e.x, e.y]]) {
                 this.telegraphs.push({
                   id: this.nextEntityId++, kind: 'boss_nova', x: tx, y: ty,
-                  radius: r, timer: 0, duration: enraged ? 0.82 : 0.98, color: '#94a3b8',
-                  damage: Math.round(e.damage * 1.25), fromPlayer: false,
+                  radius: r, timer: 0, duration: enraged ? 0.9 : 1.08, color: '#94a3b8',
+                  damage: Math.round(e.damage * 1.125), fromPlayer: false,
                   affliction: { kind: 'blindness', duration: 3.5 }
                 });
               }
               this.spawnFloat(e.x, e.y - 24, 'SHADOW SHROUD!', '#cbd5e1', 1.05);
             } else if (e.bossPattern === 2) {
               // 2: Toxic Meteor Storm (Nausea / Slowness)
-              const mCount = isVoidBoss ? 7 : isElite ? 5 : 3;
+              const mCount = isVoidBoss ? 6 : isElite ? 4 : 3;
               const leadX = this.player.vx * 0.35;
               const leadY = this.player.vy * 0.35;
               for (let m = 0; m < mCount; m++) {
@@ -2971,8 +3545,8 @@ export class GameEngine {
                   id: this.nextEntityId++, kind: 'meteor',
                   x: this.player.x + leadX + (Math.random() - 0.5) * 110,
                   y: this.player.y + leadY + (Math.random() - 0.5) * 110,
-                  radius: 30, timer: 0, duration: 0.8 + m * 0.16, color: aff.kind === 'nausea' ? '#86efac' : '#7dd3fc',
-                  damage: Math.round(e.damage * 1.22), fromPlayer: false,
+                  radius: 27, timer: 0, duration: 0.88 + m * 0.17, color: aff.kind === 'nausea' ? '#86efac' : '#7dd3fc',
+                  damage: Math.round(e.damage * 1.1), fromPlayer: false,
                   affliction: aff
                 });
               }
@@ -2981,29 +3555,29 @@ export class GameEngine {
               // 3: Arcane Suppression Pulse (2.0s Skill SILENCE!)
               this.telegraphs.push({
                 id: this.nextEntityId++, kind: 'void_beam', x: this.player.x, y: this.player.y,
-                radius: isVoidBoss ? 56 : 44, timer: 0, duration: enraged ? 0.78 : 0.92, color: '#e879f9',
-                damage: Math.round(e.damage * 1.15), fromPlayer: false,
+                radius: isVoidBoss ? 50 : 40, timer: 0, duration: enraged ? 0.86 : 1.01, color: '#e879f9',
+                damage: Math.round(e.damage * 1.035), fromPlayer: false,
                 affliction: { kind: 'silenced', duration: 2.0 }
               });
               this.spawnFloat(e.x, e.y - 24, 'SILENCE PULSE!', '#e879f9', 1.1);
             } else if (e.bossPattern === 4) {
               // 4: Hemomancy Curse Wave (No Healing 5.0s)
-              const cnt = isVoidBoss ? 9 : isElite ? 7 : 5;
+              const cnt = isVoidBoss ? 8 : isElite ? 6 : 4;
               const baseA = Math.atan2(this.player.y - e.y, this.player.x - e.x);
               for (let k = 0; k < cnt; k++) {
                 const a = baseA + (k - (cnt - 1) / 2) * 0.2;
                 this.projectiles.push({
                   id: this.nextEntityId++, fromPlayer: false, kind: 'void_orb',
-                  x: e.x, y: e.y - 8, vx: Math.cos(a) * 145, vy: Math.sin(a) * 145,
-                  damage: Math.round(e.damage * 0.95), crit: false, life: 2.0, maxLife: 2.0, radius: 5, color: '#fb7185',
+                  x: e.x, y: e.y - 8, vx: Math.cos(a) * 130, vy: Math.sin(a) * 130,
+                  damage: Math.round(e.damage * 0.855), crit: false, life: 2.0, maxLife: 2.0, radius: 5, color: '#fb7185',
                   hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0,
                   affliction: { kind: 'no_healing', duration: 5.0 }
                 });
               }
               this.telegraphs.push({
                 id: this.nextEntityId++, kind: 'boss_nova', x: e.x, y: e.y,
-                radius: 48, timer: 0, duration: 0.9, color: '#fb7185',
-                damage: Math.round(e.damage * 1.2), fromPlayer: false,
+                radius: 43, timer: 0, duration: 0.99, color: '#fb7185',
+                damage: Math.round(e.damage * 1.08), fromPlayer: false,
                 affliction: { kind: 'no_healing', duration: 5.0 }
               });
               this.spawnFloat(e.x, e.y - 24, 'CURSE: NO HEAL!', '#fb7185', 1.05);
@@ -3019,8 +3593,8 @@ export class GameEngine {
               this.burstParticles(e.x, e.y - 6, '#fde047', 16);
               this.telegraphs.push({
                 id: this.nextEntityId++, kind: 'boss_nova', x: this.player.x, y: this.player.y,
-                radius: isVoidBoss ? 50 : 40, timer: 0, duration: 0.8, color: '#fde047',
-                damage: Math.round(e.damage * 1.35), fromPlayer: false,
+                radius: isVoidBoss ? 45 : 36, timer: 0, duration: 0.88, color: '#fde047',
+                damage: Math.round(e.damage * 1.215), fromPlayer: false,
                 affliction: { kind: 'dizziness', duration: 3.0 }
               });
               this.spawnFloat(e.x, e.y - 24, 'PHANTOM SLAM!', '#fde047', 1.1);
@@ -3035,8 +3609,8 @@ export class GameEngine {
                   const ry = e.y + Math.sin(a) * step * 36;
                   this.telegraphs.push({
                     id: this.nextEntityId++, kind: 'void_beam', x: rx, y: ry,
-                    radius: 22, timer: 0, duration: 0.65 + step * 0.16, color: '#c084fc',
-                    damage: Math.round(e.damage * 1.28), fromPlayer: false,
+                    radius: 20, timer: 0, duration: 0.72 + step * 0.17, color: '#c084fc',
+                    damage: Math.round(e.damage * 1.15), fromPlayer: false,
                     affliction: step % 2 === 0
                       ? { kind: 'silenced', duration: 2.0 }
                       : { kind: 'blindness', duration: 3.5 }
@@ -3062,8 +3636,8 @@ export class GameEngine {
                     level: Math.max(1, e.level - 1), rarity: 'magic',
                     mods: i === 0 ? ['Nightmare', 'Volatile'] : ['Stalker'],
                     territory: tid, x: sx, y: sy, vx: 0, vy: 0, homeX: sx, homeY: sy,
-                    hp: Math.round(e.maxHp * 0.14), maxHp: Math.round(e.maxHp * 0.14),
-                    damage: Math.round(e.damage * 0.55), speed: 62, radius: 8,
+                    hp: Math.round(e.maxHp * 0.125), maxHp: Math.round(e.maxHp * 0.125),
+                    damage: Math.round(e.damage * 0.495), speed: 62, radius: 8,
                     aggroRange: 260, attackRange: 18, attackCooldown: 1.0, attackTimer: 0.4,
                     behavior: 'charge', animTimer: 0, hitFlash: 0, chillTimer: 0, igniteTimer: 0,
                     igniteDps: 0, shockTimer: 0, facing: 1, aiStateTimer: 0
@@ -3223,6 +3797,7 @@ export class GameEngine {
       for (const p of this.world.props) {
         if (Math.hypot(p.x - this.player.x, p.y - this.player.y) > 38) continue;
         if (p.type === 'void_breach_portal') this.nearestPrompt = '[F] Enter Void Breach Portal!';
+        else if (p.type === 'void_exit_portal') this.nearestPrompt = '[F] Leave Void Sanctum (Escape Portal)';
         else if (p.type === 'map_portal') this.nearestPrompt = '[F] Open Atlas Map Device';
         else if (p.type === 'chest' && !p.used) this.nearestPrompt = '[F] Open Treasure Chest';
         else if (p.type.startsWith('shrine_') && !p.used) this.nearestPrompt = '[F] Activate Shrine';
@@ -3242,12 +3817,14 @@ export class GameEngine {
       u.attackTimer = Math.max(0, u.attackTimer - dt);
       u.specialTimer = Math.max(0, u.specialTimer - dt);
 
-      // Solar Seraphim passive heal aura to player & allies (respects No Healing curse!)
+      // Solar Seraphim passive heal aura / Runic Sentinels passive mana aura!
       if (u.skillId === 'solar_seraphim' && Math.hypot(u.x - this.player.x, u.y - this.player.y) < 130) {
         if (this.playerDebuffs.no_healing <= 0) {
           this.healPlayer(this.player.maxHp * 0.04 * dt);
           seraphHealing = true;
         }
+      } else if (u.skillId === 'runic_sentinels' && Math.hypot(u.x - this.player.x, u.y - this.player.y) < 140) {
+        this.player.mana = Math.min(this.player.maxMana, this.player.mana + this.player.maxMana * 0.045 * dt);
       }
 
       // Autonomous threat acquisition: attacks ANY enemy within 180px of player OR 140px of unit!
@@ -3266,28 +3843,30 @@ export class GameEngine {
         const ang = Math.atan2(target.y - u.y, target.x - u.x);
         u.facing = Math.cos(ang) < 0 ? -1 : 1;
 
-        // Void Stalker blink strike behind target!
-        if (u.skillId === 'void_stalkers' && bestD > 36 && bestD < 150 && u.specialTimer <= 0) {
+        // Void Stalker & Shadow Reaper blink strike behind target!
+        if ((u.skillId === 'void_stalkers' || u.skillId === 'shadow_reapers') && bestD > 36 && bestD < 150 && u.specialTimer <= 0) {
           u.specialTimer = 4.2;
-          this.burstParticles(u.x, u.y - 6, '#c77dff', 8);
+          this.burstParticles(u.x, u.y - 6, u.skillId === 'shadow_reapers' ? '#7e22ce' : '#c77dff', 8);
           u.x = target.x + Math.cos(ang) * 16;
           u.y = target.y + Math.sin(ang) * 16;
           this.burstParticles(u.x, u.y - 6, '#f0b8ff', 8);
           bestD = Math.hypot(target.x - u.x, target.y - u.y);
         }
 
+        const vampSummonMult = this.hasBuff('vampiric') ? 1.3 : 1;
         if (bestD > u.attackRange) {
           u.x += Math.cos(ang) * u.speed * dt;
           u.y += Math.sin(ang) * u.speed * dt;
         } else if (u.attackTimer <= 0) {
           u.attackTimer = u.attackCooldown;
+          const uDmg = Math.round(u.damage * vampSummonMult);
           if (def.ranged) {
-            if (u.skillId === 'storm_djinn') {
-              // 3-target chain lightning + shock
+            if (u.skillId === 'storm_djinn' || u.skillId === 'thunder_titans') {
+              const chainMax = u.skillId === 'thunder_titans' ? 4 : 3;
               const hitSet = new Set<number>();
               let ox = u.x, oy = u.y - 8;
-              for (let j = 0; j < 3; j++) {
-                let next: Enemy | null = null, bd = 135;
+              for (let j = 0; j < chainMax; j++) {
+                let next: Enemy | null = null, bd = 140;
                 for (const e of this.world.enemies) {
                   if (e.dead || hitSet.has(e.id)) continue;
                   const d = Math.hypot(e.x - ox, e.y - oy);
@@ -3295,41 +3874,48 @@ export class GameEngine {
                 }
                 if (!next) break;
                 hitSet.add(next.id);
-                this.spawnLightningArc(ox, oy, next.x, next.y - 6, '#4de8ff');
-                this.damageEnemy(next, u.damage, false, false, false, 0, true, false, u);
+                this.spawnLightningArc(ox, oy, next.x, next.y - 6, def.color);
+                this.damageEnemy(next, uDmg, false, false, false, 0, true, false, u);
                 ox = next.x; oy = next.y - 6;
               }
             } else {
+              const isFireSplash = u.skillId === 'pyre_drakelings' || u.skillId === 'astral_phoenix';
+              const isPoison = u.skillId === 'sylvan_dryads' || u.skillId === 'plague_alchemists';
               this.projectiles.push({
                 id: this.nextEntityId++, fromPlayer: true, fromSummon: true, summonId: u.skillId,
-                kind: u.skillId === 'pyre_drakelings' ? 'fireball' : u.skillId === 'sylvan_dryads' ? 'thorn_dart' : 'light_bolt',
-                x: u.x, y: u.y - 8, vx: Math.cos(ang) * 200, vy: Math.sin(ang) * 200,
-                damage: u.damage, crit: false, life: 0.9, maxLife: 0.9, radius: 4, color: def.color,
+                kind: isFireSplash ? 'fireball' : isPoison ? 'thorn_dart' : u.skillId === 'bone_archers' ? 'arrow' : 'light_bolt',
+                x: u.x, y: u.y - 8, vx: Math.cos(ang) * (u.skillId === 'bone_archers' ? 245 : 200), vy: Math.sin(ang) * (u.skillId === 'bone_archers' ? 245 : 200),
+                damage: uDmg, crit: false, life: 0.9, maxLife: 0.9, radius: 4, color: def.color,
                 hitIds: new Set(), forkLeft: 0, chainLeft: 0,
-                addFire: u.skillId === 'pyre_drakelings' ? 1 : 0,
+                addFire: isFireSplash ? 1 : 0,
                 addCold: false,
-                addPoison: u.skillId === 'sylvan_dryads',
-                splashRadius: u.skillId === 'pyre_drakelings' ? 30 : undefined,
-                lifeLeech: 0, pierce: 0
+                addPoison: isPoison,
+                splashRadius: u.skillId === 'astral_phoenix' ? 42 : u.skillId === 'pyre_drakelings' ? 30 : u.skillId === 'plague_alchemists' ? 32 : undefined,
+                lifeLeech: 0, pierce: u.skillId === 'bone_archers' ? 1 : 0
               });
             }
           } else {
             // Melee attacks with unique racial effects
-            const isCrit = u.skillId === 'void_stalkers' && Math.random() < 0.35;
-            const dmg = isCrit ? Math.round(u.damage * 1.8) : u.damage;
-            const lifesteal = u.skillId === 'necrosouls' ? 0.25 : 0; // Exact 25% Vampire Lifesteal!
-            this.damageEnemy(target, dmg, isCrit, false, u.skillId === 'frostbound_valkyries', lifesteal, false, false, u);
-            if (u.skillId === 'ironforge_automata') {
-              this.burstParticles(target.x, target.y - 4, '#5ec9e6', 8);
+            const isVoidCrit = u.skillId === 'void_stalkers' && Math.random() < 0.35;
+            const isExecCrit = u.skillId === 'shadow_reapers' && target.hp < target.maxHp * 0.5;
+            const isCrit = isVoidCrit || isExecCrit;
+            const dmg = isExecCrit ? Math.round(uDmg * 1.45) : isVoidCrit ? Math.round(uDmg * 1.8) : uDmg;
+            const lifesteal = u.skillId === 'necrosouls' ? 0.25 : u.skillId === 'blood_knights' ? 0.2 : 0;
+            const chill = u.skillId === 'frostbound_valkyries' || u.skillId === 'verdant_treants';
+            const shock = u.skillId === 'abyss_hounds';
+            this.damageEnemy(target, dmg, isCrit, false, chill, lifesteal, shock, false, u);
+            if (u.skillId === 'ironforge_automata' || u.skillId === 'crystal_golems' || u.skillId === 'blood_knights') {
+              this.burstParticles(target.x, target.y - 4, def.color, 8);
+              const clR = u.skillId === 'crystal_golems' ? 40 : 32;
               for (const o of this.world.enemies) {
-                if (!o.dead && o.id !== target.id && Math.hypot(o.x - target.x, o.y - target.y) <= 32) {
-                  this.damageEnemy(o, Math.round(dmg * 0.55), false, false, false, 0, false, false, u);
+                if (!o.dead && o.id !== target.id && Math.hypot(o.x - target.x, o.y - target.y) <= clR) {
+                  this.damageEnemy(o, Math.round(dmg * 0.55), false, false, false, lifesteal, false, false, u);
                 }
               }
-            } else if (u.skillId === 'frostbound_valkyries') {
-              this.burstParticles(target.x, target.y - 4, '#8ee0ff', 7);
+            } else if (u.skillId === 'frostbound_valkyries' || u.skillId === 'verdant_treants') {
+              this.burstParticles(target.x, target.y - 4, def.color, 7);
               for (const o of this.world.enemies) {
-                if (!o.dead && o.id !== target.id && Math.hypot(o.x - target.x, o.y - target.y) <= 30) {
+                if (!o.dead && o.id !== target.id && Math.hypot(o.x - target.x, o.y - target.y) <= 32) {
                   this.damageEnemy(o, Math.round(dmg * 0.5), false, false, true, 0, false, false, u);
                 }
               }
@@ -3352,6 +3938,63 @@ export class GameEngine {
       }
     }
     if (seraphHealing) this.addBuff('seraph_grace', 'Seraph Grace', 0.4, '#f5d26a');
+  }
+
+  private updateGroundZones(dt: number) {
+    for (let i = this.groundZones.length - 1; i >= 0; i--) {
+      const z = this.groundZones[i];
+      z.life -= dt;
+      if (z.life <= 0) { this.groundZones.splice(i, 1); continue; }
+      const pDist = Math.hypot(this.player.x - z.x, this.player.y - z.y);
+      if (pDist <= z.radius) {
+        if (z.healPlayerPct) this.healPlayer(this.player.maxHp * z.healPlayerPct * dt);
+        if (z.overdrive) this.addBuff('runic_overdrive', 'Runic Overdrive (+30% Dmg)', 0.45, '#06b6d4');
+      }
+      if (z.pullStrength) {
+        for (const e of this.world.enemies) {
+          if (e.dead || e.rarity === 'elite_boss') continue;
+          const d = Math.hypot(e.x - z.x, e.y - z.y);
+          if (d <= z.radius && d > 8) {
+            const pa = Math.atan2(z.y - e.y, z.x - e.x);
+            e.x += Math.cos(pa) * z.pullStrength * dt;
+            e.y += Math.sin(pa) * z.pullStrength * dt;
+          }
+        }
+      }
+      z.tickTimer -= dt;
+      if (z.tickTimer <= 0) {
+        z.tickTimer = 0.45;
+        if (Math.random() < 0.7) this.burstParticles(z.x + (Math.random() - 0.5) * z.radius, z.y + (Math.random() - 0.5) * z.radius * 0.65, z.accent, 2);
+        for (const e of this.world.enemies) {
+          if (e.dead) continue;
+          if (Math.hypot(e.x - z.x, e.y - z.y) <= z.radius) {
+            this.damageEnemy(e, z.damage, false, !!z.ignite, !!z.chill, 0, !!z.shock, !!z.poison);
+          }
+        }
+      }
+    }
+  }
+
+  private renderGroundZones(ctx: CanvasRenderingContext2D, cx: number, cy: number) {
+    for (const z of this.groundZones) {
+      if (z.x < cx - z.radius - 20 || z.x > cx + this.logicalW + z.radius + 20) continue;
+      const zx = Math.round(z.x - cx), zy = Math.round(z.y - cy);
+      const fade = Math.min(1, z.life * 0.9);
+      const pulse = 0.85 + Math.sin(this.time * 5 + z.id) * 0.15;
+      ctx.save();
+      ctx.globalAlpha = 0.24 * fade * pulse;
+      ctx.fillStyle = z.color;
+      ctx.beginPath(); ctx.ellipse(zx, zy, z.radius, z.radius * 0.72, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 0.75 * fade;
+      ctx.strokeStyle = z.accent;
+      ctx.lineWidth = z.kind === 'runic' || z.kind === 'consecrated' ? 2 : 1.4;
+      ctx.setLineDash(z.kind === 'gravity' || z.kind === 'storm' ? [6, 5] : []);
+      ctx.beginPath(); ctx.ellipse(zx, zy, z.radius, z.radius * 0.72, 0, 0, Math.PI * 2); ctx.stroke();
+      if (z.kind === 'runic' || z.kind === 'consecrated') {
+        ctx.beginPath(); ctx.ellipse(zx, zy, z.radius * 0.58, z.radius * 0.42, 0, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.restore();
+    }
   }
 
   // ================= Dual-Pass Render (Pixel World + Native HD Text Overlay) =================
@@ -3393,7 +4036,8 @@ export class GameEngine {
       }
     }
 
-    // 3. Telegraphs
+    // 3. Telegraphs & Persistent Ground Area Zones
+    this.renderGroundZones(ctx, cx, cy);
     for (const tg of this.telegraphs) {
       const tx = Math.round(tg.x - cx), ty = Math.round(tg.y - cy);
       const pct = Math.min(1, tg.timer / tg.duration);
@@ -4013,8 +4657,8 @@ export class GameEngine {
   private spawnChestMimicBoss(x: number, y: number) {
     const mapLv = Math.max(this.level, MAPS[this.world.id]?.levelRange[1] ?? 6);
     const hpScale = 1 + Math.max(0, mapLv - 10) * 0.14 + Math.pow(Math.max(0, mapLv - 15), 1.2) * 0.04;
-    const maxHp = Math.round((420 + mapLv * 95) * hpScale * this.world.modifier.monsterHpMult);
-    const damage = Math.round((24 + mapLv * 4.8) * (1 + Math.max(0, mapLv - 12) * 0.06) * this.world.modifier.monsterDmgMult);
+    const maxHp = Math.round((420 + mapLv * 95) * 0.9 * hpScale * this.world.modifier.monsterHpMult);
+    const damage = Math.round((24 + mapLv * 4.8) * 0.9 * (1 + Math.max(0, mapLv - 12) * 0.06) * this.world.modifier.monsterDmgMult);
     this.world.enemies.push({
       id: this.nextEntityId++,
       chestBoss: true,
@@ -4640,6 +5284,12 @@ export class GameEngine {
       if (p.type === 'map_portal') {
         mc.fillStyle = '#5fd4ff';
         mc.fillRect((p.x / 16) * sx - 2.5, (p.y / 16) * sy - 2.5, 5, 5);
+      } else if (p.type === 'void_exit_portal') {
+        const px = (p.x / 16) * sx, py = (p.y / 16) * sy;
+        mc.fillStyle = Math.sin(this.time * 8) > 0 ? '#38bdf8' : '#7dd3fc';
+        mc.beginPath(); mc.arc(px, py, 4, 0, Math.PI * 2); mc.fill();
+        mc.fillStyle = '#ffffff';
+        mc.beginPath(); mc.arc(px, py, 2, 0, Math.PI * 2); mc.fill();
       } else if (p.type.startsWith('shrine_') && !p.used) {
         mc.fillStyle = '#6eff9a';
         mc.fillRect((p.x / 16) * sx - 1.5, (p.y / 16) * sy - 1.5, 3, 3);
@@ -4828,9 +5478,15 @@ export class GameEngine {
       mapName: mDef.name,
       buffs: this.buffs.map((b) => ({ ...b })),
       flasks: this.flasks.map((f) => ({ charges: f.charges, max: f.max })),
-      skills: SKILL_ORDER.map((id) => ({
-        id, cd: this.skillSlots[id].cooldown, maxCd: SKILLS[id].baseCooldown,
-        gems: [...this.skillSlots[id].gems], vaalReady: id === 'vaal_tempest' ? this.vaalSouls >= 100 : false
+      skills: this.equippedSkills.map((id, slotIndex) => ({
+        slotIndex,
+        keyLabel: SKILL_SLOT_KEYS[slotIndex],
+        id,
+        cd: this.skillSlots[id]?.cooldown ?? 0,
+        maxCd: SKILLS[id]?.baseCooldown ?? 1,
+        gems: [...(this.skillSlots[id]?.gems ?? [])],
+        isVaal: !!SKILLS[id]?.isVaal,
+        vaalReady: SKILLS[id]?.isVaal ? this.vaalSouls >= (SKILLS[id].vaalCost ?? 100) : false
       })),
       summonSlots: this.equippedSummons.map((id) => ({
         id, level: id ? this.summonLevels[id] ?? 0 : 0,

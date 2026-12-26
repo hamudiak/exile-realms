@@ -13,7 +13,7 @@ import {
   findShortestPathToNode
 } from './passives';
 import { QUESTS } from './quests';
-import { SKILLS, SKILL_ORDER } from './skills';
+import { DEFAULT_EQUIPPED_SKILLS, SKILLS, SKILL_ORDER, SKILL_SLOT_KEYS } from './skills';
 import { SUMMON_ORDER, SUMMON_SKILLS, getSummonStats } from './summons';
 import {
   sendPasswordResetEmail,
@@ -29,6 +29,7 @@ import {
   ItemRarity,
   MapSaga,
   RemotePlayer,
+  SkillCategory,
   SkillId,
   SocialRequest,
   StatusIconInfo,
@@ -42,6 +43,8 @@ export class GameUI {
   activeModal: ModalId = null;
   selectedCurrency: CurrencyType | null = null;
   selectedSkill: SkillId = 'split_arrow';
+  skillCatFilter: 'all' | SkillCategory = 'all';
+  skillSearch = '';
   invFilter: 'all' | ItemRarity = 'all';
   atlasSagaFilter: 'all' | MapSaga = 'all';
   atlasSearch = '';
@@ -390,17 +393,21 @@ export class GameUI {
 
     const sg = document.getElementById('skill-group')!;
     sg.innerHTML = '';
-    SKILL_ORDER.forEach((sid) => {
-      const def = SKILLS[sid];
+    for (let i = 0; i < 5; i++) {
+      const sid = this.engine.equippedSkills[i] ?? DEFAULT_EQUIPPED_SKILLS[i];
+      const def = SKILLS[sid] ?? SKILLS.split_arrow;
+      const key = SKILL_SLOT_KEYS[i];
       const el = document.createElement('div');
-      el.className = 'skill-slot'; el.id = `skill-slot-${sid}`;
-      el.setAttribute('data-tip-title', `${def.name} (${def.keyLabel})`);
+      el.className = 'skill-slot'; el.id = `skill-slot-${i}`;
+      el.setAttribute('data-tip-title', `${def.name} (${key})`);
       el.setAttribute('data-tip-body', def.description);
-      el.innerHTML = `<span class="slot-key">${def.keyLabel}</span><div class="slot-icon"></div><div class="slot-cd hidden" id="skill-cd-${sid}"></div><div class="slot-sockets" id="skill-sock-${sid}"></div>`;
-      el.querySelector('.slot-icon')!.appendChild(this.iconEl(`skill_${sid}`));
-      el.addEventListener('click', () => this.engine.castSkill(sid));
+      el.innerHTML = `<span class="slot-key">${key}</span><div class="slot-icon" id="skill-ico-${i}"></div><div class="slot-cd hidden" id="skill-cd-${i}"></div><div class="slot-sockets" id="skill-sock-${i}"></div>`;
+      const ico = el.querySelector(`#skill-ico-${i}`)!;
+      ico.appendChild(this.iconEl(`skill_${sid}`));
+      ico.setAttribute('data-sid', sid);
+      el.addEventListener('click', () => this.engine.castSkillSlot(i));
       sg.appendChild(el);
-    });
+    }
 
     const smg = document.getElementById('summon-group')!;
     smg.innerHTML = '';
@@ -432,10 +439,10 @@ export class GameUI {
     const endJoy = () => { joyActive = false; knob.style.transform = ''; this.engine.setTouchMove(0, 0); };
     joy.addEventListener('touchend', endJoy); joy.addEventListener('touchcancel', endJoy);
 
-    document.getElementById('tb-fire')!.addEventListener('touchstart', (e) => { e.preventDefault(); this.engine.castSkill('split_arrow'); });
-    document.getElementById('tb-arc')!.addEventListener('touchstart', (e) => { e.preventDefault(); this.engine.castSkill('arc_shot'); });
-    document.getElementById('tb-dash')!.addEventListener('touchstart', (e) => { e.preventDefault(); this.engine.castSkill('whirling_dash'); });
-    document.getElementById('tb-rain')!.addEventListener('touchstart', (e) => { e.preventDefault(); this.engine.castSkill('rain_of_arrows'); });
+    document.getElementById('tb-fire')!.addEventListener('touchstart', (e) => { e.preventDefault(); this.engine.castSkillSlot(0); });
+    document.getElementById('tb-arc')!.addEventListener('touchstart', (e) => { e.preventDefault(); this.engine.castSkillSlot(1); });
+    document.getElementById('tb-dash')!.addEventListener('touchstart', (e) => { e.preventDefault(); this.engine.castSkillSlot(2); });
+    document.getElementById('tb-rain')!.addEventListener('touchstart', (e) => { e.preventDefault(); this.engine.castSkillSlot(3); });
     document.getElementById('tb-interact')!.addEventListener('touchstart', (e) => { e.preventDefault(); window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f' })); });
   }
 
@@ -544,7 +551,7 @@ export class GameUI {
       document.getElementById('void-banner-text')!.textContent = `AZATHUL SLAIN — Returning in ${snap.voidAlert.returnTimer.toFixed(1)}s...`;
     } else if (snap.voidAlert.inVoid) {
       vb.classList.remove('hidden');
-      document.getElementById('void-banner-text')!.textContent = `CO-OP VOID SANCTUM — Defeat Azathul to return!`;
+      document.getElementById('void-banner-text')!.textContent = `CO-OP VOID SANCTUM — Defeat Azathul or use Cyan Escape Portal!`;
     } else vb.classList.add('hidden');
 
     // Right-side live status icons with live-refreshing tooltips!
@@ -574,11 +581,30 @@ export class GameUI {
     document.getElementById('summon-group')!.classList.toggle('silenced-lock', snap.silenced);
 
     snap.skills.forEach((s) => {
-      const se = document.getElementById(`skill-slot-${s.id}`), ce = document.getElementById(`skill-cd-${s.id}`), sk = document.getElementById(`skill-sock-${s.id}`);
-      if (!se || !ce || !sk) return;
-      if (s.id === 'vaal_tempest') { se.classList.toggle('vaal-ready', s.vaalReady); ce.classList.toggle('hidden', s.vaalReady); if (!s.vaalReady) ce.textContent = `${snap.vaalSouls}%`; }
-      else if (s.cd > 0.12) { ce.classList.remove('hidden'); ce.textContent = s.cd.toFixed(1); } else ce.classList.add('hidden');
-      sk.innerHTML = Array.from({ length: SKILLS[s.id].maxSockets }).map((_, idx) => `<span class="socket-pip ${idx < s.gems.length ? 'filled' : ''}"></span>`).join('');
+      const se = document.getElementById(`skill-slot-${s.slotIndex}`);
+      const ico = document.getElementById(`skill-ico-${s.slotIndex}`);
+      const ce = document.getElementById(`skill-cd-${s.slotIndex}`);
+      const sk = document.getElementById(`skill-sock-${s.slotIndex}`);
+      const def = SKILLS[s.id];
+      if (!se || !ico || !ce || !sk || !def) return;
+      if (ico.getAttribute('data-sid') !== s.id) {
+        ico.innerHTML = '';
+        ico.appendChild(this.iconEl(`skill_${s.id}`));
+        ico.setAttribute('data-sid', s.id);
+        se.setAttribute('data-tip-title', `${def.name} (${s.keyLabel})`);
+        se.setAttribute('data-tip-body', def.description);
+        se.style.borderColor = def.color;
+      }
+      if (s.isVaal) {
+        se.classList.toggle('vaal-ready', s.vaalReady);
+        ce.classList.toggle('hidden', s.vaalReady);
+        if (!s.vaalReady) ce.textContent = `${snap.vaalSouls}%`;
+      } else {
+        se.classList.remove('vaal-ready');
+        if (s.cd > 0.12) { ce.classList.remove('hidden'); ce.textContent = s.cd.toFixed(1); }
+        else ce.classList.add('hidden');
+      }
+      sk.innerHTML = Array.from({ length: def.maxSockets }).map((_, idx) => `<span class="socket-pip ${idx < s.gems.length ? 'filled' : ''}"></span>`).join('');
     });
 
     snap.summonSlots.forEach((s, i) => {
@@ -723,7 +749,7 @@ export class GameUI {
   }
 
   private renderSummonsModal() {
-    this.modalTitle.textContent = 'Summons & Legions';
+    this.modalTitle.textContent = `Summons & Legions — ${SUMMON_ORDER.length} Races`;
     this.modalSubtitle.textContent = '10% drop on Mini-Bosses • 20% on Elite Bosses • Duplicates level up & add +1 unit at Lv.5+';
     const grid = document.createElement('div'); grid.className = 'summons-grid';
     SUMMON_ORDER.forEach((sid) => {
@@ -1301,30 +1327,133 @@ export class GameUI {
   }
 
   private renderGemsModal() {
-    this.modalTitle.textContent = 'Skills & Support Gems';
-    this.modalSubtitle.textContent = 'Click an active skill, then click a Support Gem to link it';
-    const layout = document.createElement('div'); layout.className = 'gems-layout';
-    const left = document.createElement('div'); left.className = 'panel-box'; left.innerHTML = `<div class="panel-title">Active Skills</div>`;
-    for (const sid of SKILL_ORDER) {
-      const def = SKILLS[sid], slot = this.engine.skillSlots[sid];
-      const card = document.createElement('div'); card.className = `skill-card ${this.selectedSkill === sid ? 'selected' : ''}`;
-      card.innerHTML = `<div class="skill-card-head"><div class="item-icon"></div><div><div class="skill-card-name">${def.name} (${def.keyLabel})</div><div class="skill-card-meta">${slot.gems.length}/${def.maxSockets} linked</div></div></div><div class="socket-row"></div>`;
-      card.querySelector('.item-icon')!.appendChild(this.iconEl(`skill_${sid}`));
-      const sr = card.querySelector('.socket-row')!;
-      for (let i = 0; i < def.maxSockets; i++) {
-        const g = slot.gems[i], pip = document.createElement('span');
-        if (g) { pip.className = 'gem-socket'; pip.textContent = `${SUPPORT_GEMS[g].shortTag} ✕`; pip.addEventListener('click', (ev) => { ev.stopPropagation(); this.engine.unsocketGem(sid, g); }); }
-        else { pip.className = 'gem-socket empty'; pip.textContent = '+ Socket'; }
-        sr.appendChild(pip);
-      }
-      card.addEventListener('click', () => { this.selectedSkill = sid; this.renderModal(); }); left.appendChild(card);
-    }
-    const right = document.createElement('div'); right.className = 'panel-box'; right.innerHTML = `<div class="panel-title">Gem Stash → ${SKILLS[this.selectedSkill].name}</div>`;
-    this.engine.gemStash.forEach((gid) => {
-      const g = SUPPORT_GEMS[gid], row = document.createElement('div'); row.className = 'gem-stash-item';
-      row.innerHTML = `<div><div style="color:${g.color};font-weight:700">${g.name} [${g.shortTag}]</div><div style="font-size:10.5px;color:#a6b0c4">${g.description}</div></div><span>LINK →</span>`;
-      row.addEventListener('click', () => this.engine.socketGem(this.selectedSkill, gid)); right.appendChild(row);
+    this.modalTitle.textContent = `Skills Grimoire & Support Gems — ${SKILL_ORDER.length} Active + ${SUMMON_ORDER.length} Summons (${SKILL_ORDER.length + SUMMON_ORDER.length} Total)`;
+    this.modalSubtitle.textContent = 'Equip any skill to [LMB / RMB·Q / SHIFT / E / R] • Click a skill, then link Support Gems from the right';
+
+    // Category filter bar
+    const cats: { id: 'all' | SkillCategory; label: string }[] = [
+      { id: 'all', label: `All (${SKILL_ORDER.length})` },
+      { id: 'core', label: 'Core' },
+      { id: 'aoe', label: 'AoE' },
+      { id: 'positional', label: 'Positional' },
+      { id: 'spell', label: 'Spells' },
+      { id: 'area', label: 'Area Zones' },
+      { id: 'support', label: 'Support' },
+      { id: 'vaal', label: 'Vaal' }
+    ];
+    const bar = document.createElement('div');
+    bar.className = 'filter-tabs';
+    cats.forEach((c) => {
+      const b = document.createElement('button');
+      b.className = `filter-tab ${this.skillCatFilter === c.id ? 'active' : ''}`;
+      b.textContent = c.label;
+      b.addEventListener('click', () => { this.skillCatFilter = c.id; this.renderModal(); });
+      bar.appendChild(b);
     });
+    this.modalBody.appendChild(bar);
+
+    const ctrl = document.createElement('div');
+    ctrl.className = 'atlas-controls';
+    const sInp = document.createElement('input');
+    sInp.type = 'text'; sInp.className = 'atlas-search-input';
+    sInp.placeholder = `Search ${SKILL_ORDER.length} active skills (backstab, nova, heal, blizzard, vaal...)`;
+    sInp.value = this.skillSearch;
+    ctrl.appendChild(sInp);
+    this.modalBody.appendChild(ctrl);
+
+    // Current 5-slot hotbar preview strip
+    const hotbar = document.createElement('div');
+    hotbar.className = 'hotbar-preview';
+    this.engine.equippedSkills.forEach((sid, idx) => {
+      const def = SKILLS[sid] ?? SKILLS.split_arrow;
+      const chip = document.createElement('div');
+      chip.className = 'hotbar-chip';
+      chip.style.borderColor = def.color;
+      chip.innerHTML = `<span class="hc-key">${SKILL_SLOT_KEYS[idx]}</span><span class="hc-ico"></span><span class="hc-name">${def.name}</span>`;
+      chip.querySelector('.hc-ico')!.appendChild(this.iconEl(`skill_${def.id}`));
+      chip.addEventListener('click', () => { this.selectedSkill = def.id; this.renderModal(); });
+      hotbar.appendChild(chip);
+    });
+    this.modalBody.appendChild(hotbar);
+
+    const layout = document.createElement('div'); layout.className = 'gems-layout';
+    const left = document.createElement('div'); left.className = 'panel-box skills-scroll-box';
+    const right = document.createElement('div'); right.className = 'panel-box';
+
+    const renderList = () => {
+      left.innerHTML = `<div class="panel-title">Active Skills</div>`;
+      const q = this.skillSearch.trim().toLowerCase();
+      const list = SKILL_ORDER.filter((sid) => {
+        const d = SKILLS[sid];
+        if (this.skillCatFilter !== 'all' && d.category !== this.skillCatFilter) return false;
+        if (q && !`${d.name} ${d.description} ${d.category} ${d.element ?? ''}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      if (list.length === 0) {
+        left.innerHTML += `<div style="color:#94a3b8;font-size:12px;padding:18px;text-align:center">No skills match "${this.skillSearch}".</div>`;
+        return;
+      }
+      for (const sid of list) {
+        const def = SKILLS[sid];
+        const slot = this.engine.skillSlots[sid] ?? { id: sid, cooldown: 0, gems: [] };
+        const eqIdx = this.engine.equippedSkills.indexOf(sid);
+        const card = document.createElement('div');
+        card.className = `skill-card ${this.selectedSkill === sid ? 'selected' : ''}`;
+        card.style.borderLeftColor = def.color;
+        card.style.borderLeftWidth = '3px';
+        card.innerHTML = `
+          <div class="skill-card-head">
+            <div class="item-icon"></div>
+            <div style="flex:1">
+              <div class="skill-card-name" style="color:${def.color}">${def.name} <span class="skill-cat-pill">${def.category.toUpperCase()}</span></div>
+              <div class="skill-card-meta">${def.isVaal ? '100 Vaal Souls' : `${def.manaCost} MP`} • ${def.baseCooldown}s CD • ${slot.gems.length}/${def.maxSockets} gems${eqIdx >= 0 ? ` • <b style="color:#6ee7b7">[${SKILL_SLOT_KEYS[eqIdx]}]</b>` : ''}</div>
+            </div>
+          </div>
+          <div style="font-size:10.5px;color:#cbd5e1;margin:3px 0">${def.description}</div>
+          <div class="skill-equip-row"></div>
+          <div class="socket-row"></div>`;
+        card.querySelector('.item-icon')!.appendChild(this.iconEl(`skill_${sid}`));
+
+        const eqRow = card.querySelector('.skill-equip-row')!;
+        SKILL_SLOT_KEYS.forEach((kl, idx) => {
+          const b = document.createElement('button');
+          const active = eqIdx === idx;
+          b.className = active ? 'btn-primary skill-eq-btn' : 'btn-secondary skill-eq-btn';
+          b.textContent = active ? `${kl} ✓` : kl;
+          b.addEventListener('click', (ev) => { ev.stopPropagation(); this.engine.equipActiveSkill(sid, idx); });
+          eqRow.appendChild(b);
+        });
+
+        const sr = card.querySelector('.socket-row')!;
+        for (let i = 0; i < def.maxSockets; i++) {
+          const g = slot.gems[i], pip = document.createElement('span');
+          if (g) { pip.className = 'gem-socket'; pip.textContent = `${SUPPORT_GEMS[g].shortTag} ✕`; pip.addEventListener('click', (ev) => { ev.stopPropagation(); this.engine.unsocketGem(sid, g); }); }
+          else { pip.className = 'gem-socket empty'; pip.textContent = '+ Socket'; }
+          sr.appendChild(pip);
+        }
+        card.addEventListener('click', () => { this.selectedSkill = sid; renderList(); renderRight(); });
+        left.appendChild(card);
+      }
+    };
+
+    const renderRight = () => {
+      const selDef = SKILLS[this.selectedSkill] ?? SKILLS.split_arrow;
+      right.innerHTML = `<div class="panel-title">Gem Stash → <span style="color:${selDef.color}">${selDef.name}</span></div>`;
+      if (this.engine.gemStash.length === 0) {
+        right.innerHTML += `<div style="color:#94a3b8;font-size:11.5px;padding:12px">No unlinked gems in stash. Slay monsters & chests to find more!</div>`;
+        return;
+      }
+      this.engine.gemStash.forEach((gid) => {
+        const g = SUPPORT_GEMS[gid], row = document.createElement('div'); row.className = 'gem-stash-item';
+        row.innerHTML = `<div><div style="color:${g.color};font-weight:700">${g.name} [${g.shortTag}]</div><div style="font-size:10.5px;color:#a6b0c4">${g.description}</div></div><span>LINK →</span>`;
+        row.addEventListener('click', () => this.engine.socketGem(this.selectedSkill, gid));
+        right.appendChild(row);
+      });
+    };
+
+    sInp.addEventListener('input', () => { this.skillSearch = sInp.value; renderList(); });
+    renderList();
+    renderRight();
     layout.append(left, right); this.modalBody.appendChild(layout);
   }
 

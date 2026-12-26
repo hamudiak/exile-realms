@@ -55,7 +55,8 @@ export type PropType =
   | 'chest'
   | 'waypoint'
   | 'map_portal'
-  | 'void_breach_portal';
+  | 'void_breach_portal'
+  | 'void_exit_portal';
 
 export type ItemRarity = 'normal' | 'magic' | 'rare' | 'unique';
 export type EquipSlot = 'weapon' | 'armor' | 'helm' | 'boots' | 'ring' | 'amulet';
@@ -98,11 +99,23 @@ export interface SupportGemDef {
   color: string;
   description: string;
   manaMult: number;
-  appliesTo: SkillId[];
+  appliesTo: 'all' | SkillId[];
 }
 
-export type SkillId =
-  | 'split_arrow' | 'arc_shot' | 'whirling_dash' | 'rain_of_arrows' | 'vaal_tempest';
+export type SkillCategory = 'core' | 'aoe' | 'positional' | 'spell' | 'area' | 'support' | 'vaal';
+
+export type SkillMechanism =
+  | 'arrow_volley' | 'chain_lightning' | 'dash_shock' | 'rain_telegraph' | 'vaal_tempest'
+  | 'aoe_nova' | 'aoe_meteor' | 'aoe_vortex' | 'aoe_waves'
+  | 'pos_backstab' | 'pos_longshot' | 'pos_pointblank' | 'pos_flank'
+  | 'pos_lunge' | 'pos_orbital' | 'pos_ricochet' | 'pos_impale'
+  | 'spell_fireball' | 'spell_frost' | 'spell_homing' | 'spell_chaos'
+  | 'spell_beam' | 'spell_drain' | 'spell_starfall' | 'spell_venom'
+  | 'area_zone'
+  | 'support_buff' | 'support_heal' | 'support_cleanse' | 'support_blink' | 'support_chrono'
+  | 'vaal_supernova' | 'vaal_winter' | 'vaal_eclipse' | 'vaal_legion';
+
+export type SkillId = string;
 
 export interface SkillDef {
   id: SkillId;
@@ -114,6 +127,38 @@ export interface SkillDef {
   description: string;
   isVaal?: boolean;
   vaalCost?: number;
+  category: SkillCategory;
+  mechanism: SkillMechanism;
+  color: string;
+  accentColor: string;
+  glyph: string;
+  dmgMult?: number;
+  radius?: number;
+  duration?: number;
+  zoneKind?: 'consecrated' | 'blizzard' | 'magma' | 'miasma' | 'storm' | 'gravity' | 'bramble' | 'runic';
+  buffKind?: 'aegis' | 'fury' | 'clarity' | 'vampiric' | 'chrono';
+  element?: 'phys' | 'fire' | 'cold' | 'light' | 'poison' | 'chaos' | 'holy';
+}
+
+export interface GroundZone {
+  id: number;
+  kind: 'consecrated' | 'blizzard' | 'magma' | 'miasma' | 'storm' | 'gravity' | 'bramble' | 'runic';
+  x: number;
+  y: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+  tickTimer: number;
+  color: string;
+  accent: string;
+  damage: number;
+  healPlayerPct?: number;
+  pullStrength?: number;
+  chill?: boolean;
+  ignite?: boolean;
+  poison?: boolean;
+  shock?: boolean;
+  overdrive?: boolean;
 }
 
 export interface SkillSlotState {
@@ -124,7 +169,10 @@ export interface SkillSlotState {
 
 export type SummonSkillId =
   | 'necrosouls' | 'solar_seraphim' | 'ironforge_automata' | 'sylvan_dryads'
-  | 'frostbound_valkyries' | 'pyre_drakelings' | 'void_stalkers' | 'storm_djinn';
+  | 'frostbound_valkyries' | 'pyre_drakelings' | 'void_stalkers' | 'storm_djinn'
+  | 'blood_knights' | 'shadow_reapers' | 'crystal_golems' | 'plague_alchemists'
+  | 'bone_archers' | 'astral_phoenix' | 'runic_sentinels' | 'abyss_hounds'
+  | 'verdant_treants' | 'thunder_titans';
 
 export interface SummonSkillDef {
   id: SummonSkillId;
@@ -348,6 +396,10 @@ export interface Projectile {
   lifeLeech: number;
   pierce: number;
   affliction?: PlayerAfflictionPayload;
+  homing?: boolean;
+  bonusRangeScale?: boolean;
+  startX?: number;
+  startY?: number;
 }
 
 export interface Telegraph {
@@ -440,7 +492,7 @@ export interface Afterimage {
 }
 
 export interface ActiveBuff {
-  id: 'regen' | 'haste' | 'fortune' | 'quicksilver' | 'tempest' | 'seraph_grace';
+  id: string;
   label: string;
   remaining: number;
   color: string;
@@ -604,6 +656,7 @@ export interface SaveData {
   currency: Record<CurrencyType, number>;
   gemStash: SupportGemId[];
   skillGems: Record<SkillId, SupportGemId[]>;
+  equippedSkills?: SkillId[];
   summonLevels: Partial<Record<SummonSkillId, number>>;
   equippedSummons: (SummonSkillId | null)[];
   quests: Record<string, QuestProgressState>;

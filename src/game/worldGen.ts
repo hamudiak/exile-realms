@@ -82,9 +82,9 @@ function makeEnemyEntity(
   const lvHp = 1 + (lv - 1) * 0.22 + Math.pow(Math.max(0, lv - 15), 1.28) * 0.06;
   const lvDmg = 1 + (lv - 1) * 0.14 + Math.pow(Math.max(0, lv - 15), 1.18) * 0.035;
   const rHp =
-    rarity === 'elite_boss' ? 3.75 : rarity === 'miniboss' ? 12.6 : rarity === 'rare' ? 2.4 : rarity === 'magic' ? 1.5 : 1;
+    rarity === 'elite_boss' ? 3.375 : rarity === 'miniboss' ? 11.34 : rarity === 'rare' ? 2.4 : rarity === 'magic' ? 1.5 : 1;
   const rDmg =
-    rarity === 'elite_boss' ? 3.45 : rarity === 'miniboss' ? 4.95 : rarity === 'rare' ? 1.4 : rarity === 'magic' ? 1.2 : 1;
+    rarity === 'elite_boss' ? 3.105 : rarity === 'miniboss' ? 4.455 : rarity === 'rare' ? 1.4 : rarity === 'magic' ? 1.2 : 1;
   const bossTierHp =
     rarity === 'elite_boss'
       ? 1 + Math.pow(Math.max(0, lv - 5), 1.32) * 0.075
@@ -163,7 +163,7 @@ function makeGhostEntity(
   const baseDmg = 12;
   const cfg =
     variant === 'reaper'
-      ? { name: 'Grim Reaper', rarity: 'miniboss' as EnemyRarity, hpMult: 7.5, dmgMult: 2.4, speed: 62, aggro: 235, range: 28, cd: 1.35, rad: 13, mods: ['Spectral', 'Soul-Reap', 'Lethal'] }
+      ? { name: 'Grim Reaper', rarity: 'miniboss' as EnemyRarity, hpMult: 6.75, dmgMult: 2.16, speed: 62, aggro: 235, range: 28, cd: 1.35, rad: 13, mods: ['Spectral', 'Soul-Reap', 'Lethal'] }
       : variant === 'banshee'
       ? { name: 'Wailing Banshee', rarity: 'rare' as EnemyRarity, hpMult: 3.6, dmgMult: 1.9, speed: 50, aggro: 215, range: 88, cd: 2.2, rad: 11, mods: ['Spectral', 'Soul-Scream'] }
       : { name: 'Pale Phantom', rarity: 'rare' as EnemyRarity, hpMult: 3.2, dmgMult: 1.8, speed: 56, aggro: 195, range: 22, cd: 1.1, rad: 10, mods: ['Spectral', 'Phasing'] };
@@ -483,6 +483,13 @@ export function generateVoidSanctum(
   props.push({
     id: propId++, type: 'shrine_fortune', x: (cx + 7) * tileSize + 8, y: (cy + 32) * tileSize + 8,
     solid: true, radius: 8, variant: 0, territory: 'void_sanctum_arena', glowColor: '#ffcf54', glowRadius: 48
+  });
+  // Permanent Cyan Escape Portal behind Sanctum Entry so players can leave if unable to beat Azathul
+  props.push({
+    id: propId++, type: 'void_exit_portal',
+    x: cx * tileSize + 8, y: (cy + 40) * tileSize + 8,
+    solid: false, radius: 12, variant: 0, territory: 'void_sanctum_arena',
+    glowColor: '#38bdf8', glowRadius: 72
   });
 
   const src = MAPS[sourceMapId] ?? MAPS.verdant_expanse;

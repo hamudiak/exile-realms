@@ -1,4 +1,6 @@
-import { CritterKind, EnemyArchetype, PropType, SummonSkillId } from './types';
+import { SKILLS, SKILL_ORDER } from './skills';
+import { SUMMON_ORDER, SUMMON_SKILLS } from './summons';
+import { CritterKind, EnemyArchetype, PropType, SkillDef, SummonSkillId } from './types';
 
 function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const c = document.createElement('canvas');
@@ -601,6 +603,81 @@ function buildSummonSprite(id: SummonSkillId, frame: number): HTMLCanvasElement 
       px(ctx, cx - 3, 3 - bob, 6, 6, '#99f0ff');
       px(ctx, cx - 1, 5 - bob, 2, 1, '#ffffff');
       break;
+    case 'blood_knights': // Dark Scarlet Paladin
+      px(ctx, cx - 6, 8 + bob, 12, 11, '#1a060a');
+      px(ctx, cx - 5, 9 + bob, 10, 9, '#991b1b');
+      px(ctx, cx - 3, 10 + bob, 6, 6, '#dc2626');
+      px(ctx, cx - 4, 3 + bob, 8, 6, '#3f0d12');
+      px(ctx, cx - 2, 5 + bob, 4, 2, '#fca5a5');
+      px(ctx, cx + 6, 4 + bob, 2, 13, '#e2e8f0');
+      break;
+    case 'shadow_reapers': // Obsidian Scythe Wraith
+      px(ctx, cx - 5, 8 + bob, 10, 11, '#11061c');
+      px(ctx, cx - 4, 9 + bob, 8, 9, '#581c87');
+      px(ctx, cx - 3, 3 + bob, 6, 6, '#1e1030');
+      px(ctx, cx - 2, 5 + bob, 1, 1, '#e9d5ff');
+      px(ctx, cx + 1, 5 + bob, 1, 1, '#e9d5ff');
+      px(ctx, cx + 5, 2 + bob, 2, 15, '#94a3b8');
+      px(ctx, cx + 2, 2 + bob, 5, 2, '#f3e8ff');
+      break;
+    case 'crystal_golems': // Diamond Construct
+      px(ctx, cx - 7, 5 + bob, 14, 15, '#0c2733');
+      px(ctx, cx - 6, 6 + bob, 12, 13, '#0891b2');
+      px(ctx, cx - 4, 7 + bob, 8, 7, '#22d3ee');
+      px(ctx, cx - 2, 9 + bob, 4, 3, '#ecfeff');
+      px(ctx, cx - 3, 2 + bob, 6, 4, '#67e8f9');
+      break;
+    case 'plague_alchemists': // Acid Hooded Chemist
+      px(ctx, cx - 5, 9 + bob, 10, 10, '#14210c');
+      px(ctx, cx - 4, 10 + bob, 8, 8, '#3f6212');
+      px(ctx, cx - 3, 3 + bob, 6, 7, '#65a30d');
+      px(ctx, cx - 2, 5 + bob, 4, 2, '#ecfccb');
+      px(ctx, cx + 4, 11 + bob, 4, 4, '#84cc16');
+      break;
+    case 'bone_archers': // Ivory Skeletal Marksman
+      px(ctx, cx - 4, 9 + bob, 8, 9, '#1f2937');
+      px(ctx, cx - 3, 10 + bob, 6, 7, '#cbd5e1');
+      px(ctx, cx - 3, 3 + bob, 6, 6, '#e2e8f0');
+      px(ctx, cx - 2, 5 + bob, 1, 1, '#5eead4');
+      px(ctx, cx + 1, 5 + bob, 1, 1, '#5eead4');
+      px(ctx, cx + 5, 6 + bob, 2, 10, '#5eead4');
+      break;
+    case 'astral_phoenix': // Starfire Beast
+      px(ctx, cx - 9, 6 - bob, 18, 5, '#e11d48');
+      px(ctx, cx - 7, 7 - bob, 14, 4, '#fb7185');
+      px(ctx, cx - 4, 9 - bob, 8, 6, '#f59e0b');
+      px(ctx, cx - 2, 4 - bob, 4, 5, '#fde047');
+      px(ctx, cx - 1, 14 - bob, 2, 4, '#f43f5e');
+      break;
+    case 'runic_sentinels': // Floating Sapphire Turret
+      px(ctx, cx - 4, 4 - bob, 8, 12, '#172554');
+      px(ctx, cx - 3, 5 - bob, 6, 10, '#2563eb');
+      px(ctx, cx - 2, 7 - bob, 4, 4, '#fde68a');
+      px(ctx, cx - 6, 9 - bob, 2, 3, '#60a5fa');
+      px(ctx, cx + 4, 9 - bob, 2, 3, '#60a5fa');
+      break;
+    case 'abyss_hounds': // Shadow Void Hound
+      px(ctx, cx - 6, 10 + bob, 12, 6, '#1e1b4b');
+      px(ctx, cx - 5, 11 + bob, 10, 4, '#4338ca');
+      px(ctx, cx + 3, 8 + bob, 5, 5, '#6366f1');
+      px(ctx, cx + 6, 10 + bob, 1, 1, '#c7d2fe');
+      px(ctx, cx - 4, 15 + bob, 2, 3, '#312e81');
+      px(ctx, cx + 2, 15 - bob, 2, 3, '#312e81');
+      break;
+    case 'verdant_treants': // Moss & Amber Tree Guardian
+      px(ctx, cx - 7, 5 + bob, 14, 15, '#142614');
+      px(ctx, cx - 6, 6 + bob, 12, 6, '#16a34a');
+      px(ctx, cx - 5, 12 + bob, 10, 7, '#713f12');
+      px(ctx, cx - 3, 14 + bob, 2, 2, '#fde68a');
+      px(ctx, cx + 1, 14 + bob, 2, 2, '#fde68a');
+      break;
+    case 'thunder_titans': // Towering Storm Giant
+      px(ctx, cx - 7, 4 + bob, 14, 16, '#0c1f33');
+      px(ctx, cx - 6, 5 + bob, 12, 14, '#0284c7');
+      px(ctx, cx - 4, 7 + bob, 8, 6, '#38bdf8');
+      px(ctx, cx - 2, 8 + bob, 4, 3, '#f8fafc');
+      px(ctx, cx + 6, 3 + bob, 2, 15, '#e0f2fe');
+      break;
   }
   return c;
 }
@@ -821,6 +898,112 @@ function buildIcon(key: string): HTMLCanvasElement {
   return c;
 }
 
+function buildDynamicSkillIcon(def: SkillDef): HTMLCanvasElement {
+  const [c, ctx] = makeCanvas(16, 16);
+  // Rich dark bezel frame colored by category
+  const frameBg =
+    def.category === 'vaal' ? '#2e0b1f'
+    : def.category === 'aoe' ? '#24110b'
+    : def.category === 'positional' ? '#101c24'
+    : def.category === 'area' ? '#101d16'
+    : def.category === 'support' ? '#181c2b'
+    : '#141724';
+  px(ctx, 1, 1, 14, 14, '#0a0c12');
+  px(ctx, 2, 2, 12, 12, frameBg);
+  // Glowing corner rim
+  ctx.strokeStyle = def.color;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(2.5, 2.5, 11, 11);
+
+  const col = def.color;
+  const hi = def.accentColor;
+  switch (def.glyph) {
+    case 'meteor':
+      outlineCircle(ctx, 9, 9, 3, col, '#1c0b05');
+      px(ctx, 4, 3, 4, 2, hi); px(ctx, 5, 5, 3, 2, col);
+      break;
+    case 'nova':
+    case 'ring':
+      ctx.strokeStyle = col; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(8, 8, 4.2, 0, Math.PI * 2); ctx.stroke();
+      px(ctx, 7, 7, 2, 2, hi);
+      break;
+    case 'spiral':
+    case 'vortex':
+      ctx.strokeStyle = col; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(8, 8, 4.2, 0, Math.PI * 1.6); ctx.stroke();
+      outlineCircle(ctx, 8, 8, 2, hi, col);
+      break;
+    case 'wave':
+      px(ctx, 3, 10, 10, 2, col); px(ctx, 5, 7, 6, 2, hi); px(ctx, 6, 4, 4, 2, col);
+      break;
+    case 'skull':
+      outlineCircle(ctx, 8, 7, 3, col, '#0e0a0f');
+      px(ctx, 6, 10, 4, 2, col); px(ctx, 6, 7, 1, 1, '#09090b'); px(ctx, 9, 7, 1, 1, '#09090b');
+      break;
+    case 'dagger':
+    case 'blade':
+    case 'spear':
+      ctx.strokeStyle = hi; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(4, 12); ctx.lineTo(12, 4); ctx.stroke();
+      px(ctx, 4, 10, 3, 3, col);
+      break;
+    case 'crosshair':
+      ctx.strokeStyle = col; ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.arc(8, 8, 4, 0, Math.PI * 2); ctx.stroke();
+      px(ctx, 7, 3, 2, 10, hi); px(ctx, 3, 7, 10, 2, hi);
+      break;
+    case 'cone':
+      px(ctx, 4, 7, 2, 2, hi); px(ctx, 6, 6, 3, 4, col); px(ctx, 9, 4, 3, 8, col);
+      break;
+    case 'arc':
+      ctx.strokeStyle = hi; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(8, 9, 4.5, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke();
+      break;
+    case 'chain':
+    case 'bolt':
+      px(ctx, 8, 3, 3, 4, hi); px(ctx, 6, 6, 4, 3, col); px(ctx, 5, 9, 3, 4, hi);
+      break;
+    case 'shard':
+    case 'missile':
+      px(ctx, 7, 3, 2, 10, col); px(ctx, 5, 6, 6, 3, hi);
+      break;
+    case 'beam':
+      px(ctx, 2, 7, 12, 2, hi); px(ctx, 2, 6, 12, 4, col); px(ctx, 2, 7, 12, 2, '#fff');
+      break;
+    case 'zone':
+      ctx.fillStyle = col; ctx.globalAlpha = 0.55;
+      ctx.beginPath(); ctx.ellipse(8, 9, 5, 3, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 1;
+      px(ctx, 7, 4, 2, 6, hi);
+      break;
+    case 'shield':
+      px(ctx, 4, 4, 8, 6, col); px(ctx, 5, 10, 6, 2, col); px(ctx, 6, 12, 4, 1, col);
+      px(ctx, 6, 5, 4, 5, hi);
+      break;
+    case 'cross':
+      px(ctx, 7, 3, 2, 10, hi); px(ctx, 3, 7, 10, 2, hi);
+      break;
+    case 'flame':
+      outlineCircle(ctx, 8, 9, 3, col, '#2b0d09');
+      px(ctx, 7, 4, 2, 5, hi);
+      break;
+    case 'clock':
+      ctx.strokeStyle = col; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(8, 8, 4.5, 0, Math.PI * 2); ctx.stroke();
+      px(ctx, 8, 5, 1, 3, hi); px(ctx, 8, 8, 3, 1, hi);
+      break;
+    case 'star':
+      px(ctx, 7, 3, 2, 10, hi); px(ctx, 3, 7, 10, 2, hi); px(ctx, 5, 5, 6, 6, col);
+      break;
+    default:
+      outlineCircle(ctx, 8, 8, 4, col, '#111');
+      px(ctx, 6, 6, 4, 4, hi);
+      break;
+  }
+  return c;
+}
+
 export class SpriteBank {
   props: Record<PropType, HTMLCanvasElement[]> = {} as Record<PropType, HTMLCanvasElement[]>;
   chestOpen: HTMLCanvasElement;
@@ -866,6 +1049,7 @@ export class SpriteBank {
     this.props.waypoint = [buildPortal(false)];
     this.props.map_portal = [buildPortal(false)];
     this.props.void_breach_portal = [buildPortal(true)];
+    this.props.void_exit_portal = [buildPortal(false)];
 
     for (let f = 0; f < 4; f++) {
       this.hero[f] = [buildHeroFrame(f, 0), buildHeroFrame(f, 1), buildHeroFrame(f, 2), buildHeroFrame(f, 3)];
@@ -879,11 +1063,7 @@ export class SpriteBank {
     ];
     for (const a of arches) this.enemies[a] = [buildEnemySprite(a, 0), buildEnemySprite(a, 1)];
 
-    const sids: SummonSkillId[] = [
-      'necrosouls', 'solar_seraphim', 'ironforge_automata', 'sylvan_dryads',
-      'frostbound_valkyries', 'pyre_drakelings', 'void_stalkers', 'storm_djinn'
-    ];
-    for (const s of sids) this.summons[s] = [buildSummonSprite(s, 0), buildSummonSprite(s, 1)];
+    for (const s of SUMMON_ORDER) this.summons[s] = [buildSummonSprite(s, 0), buildSummonSprite(s, 1)];
 
     this.critters.chicken = [buildCritter('chicken', 0), buildCritter('chicken', 1)];
     this.critters.cow = [buildCritter('cow', 0), buildCritter('cow', 1)];
@@ -895,11 +1075,27 @@ export class SpriteBank {
       'orb_transmute', 'orb_alchemy', 'orb_chaos', 'orb_void_shard', 'gem_support',
       'flask_life', 'flask_mana', 'flask_quick',
       'skill_split_arrow', 'skill_arc_shot', 'skill_whirling_dash', 'skill_rain_of_arrows', 'skill_vaal_tempest',
-      'summon_necrosouls', 'summon_solar_seraphim', 'summon_ironforge_automata', 'summon_sylvan_dryads',
-      'summon_frostbound_valkyries', 'summon_pyre_drakelings', 'summon_void_stalkers', 'summon_storm_djinn',
       'summon_tome'
     ];
     for (const k of iconKeys) this.icons[k] = buildIcon(k);
+
+    // Ensure ALL 49 active skills have sharp procedural icons
+    for (const sid of SKILL_ORDER) {
+      if (!this.icons[`skill_${sid}`]) {
+        this.icons[`skill_${sid}`] = buildDynamicSkillIcon(SKILLS[sid]);
+      }
+    }
+    // Ensure ALL 18 summon races have sharp colored jewel icons
+    for (const sid of SUMMON_ORDER) {
+      const k = `summon_${sid}`;
+      if (!this.icons[k]) {
+        const sDef = SUMMON_SKILLS[sid];
+        const [ic, ictx] = makeCanvas(16, 16);
+        outlineCircle(ictx, 8, 8, 5, sDef.color, '#12101a');
+        px(ictx, 6, 6, 4, 4, sDef.accentColor);
+        this.icons[k] = ic;
+      }
+    }
   }
 
   iconDataUrl(key: string): string {
