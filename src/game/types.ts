@@ -224,6 +224,8 @@ export type EnemyArchetype =
 
 export type EnemyRarity = 'normal' | 'magic' | 'rare' | 'miniboss' | 'elite_boss';
 
+export type GhostVariant = 'phantom' | 'banshee' | 'reaper';
+
 export interface Enemy {
   id: number;
   archetype: EnemyArchetype;
@@ -247,7 +249,12 @@ export interface Enemy {
   attackRange: number;
   attackCooldown: number;
   attackTimer: number;
-  behavior: 'hop' | 'melee' | 'charge' | 'ranged' | 'caster' | 'boss';
+  behavior: 'hop' | 'melee' | 'charge' | 'ranged' | 'caster' | 'boss' | 'ghost';
+  ghostVariant?: GhostVariant;
+  stealthCloak?: boolean;
+  ghostAlerted?: boolean;
+  phaseTimer?: number;
+  chestBoss?: boolean;
   animTimer: number;
   hitFlash: number;
   chillTimer: number;
@@ -541,6 +548,18 @@ export interface DreadZone {
   label: string;
 }
 
+export interface WorldHazard {
+  id: number;
+  kind: 'blood_totem' | 'abyss_maw';
+  x: number;
+  y: number;
+  radius: number;
+  charge: number;
+  maxCharge: number;
+  cooldown: number;
+  active: boolean;
+}
+
 export interface WorldMap {
   id: MapId;
   seed: number;
@@ -554,6 +573,7 @@ export interface WorldMap {
   enemies: Enemy[];
   critters: Critter[];
   dreadZones?: DreadZone[];
+  worldHazards?: WorldHazard[];
   spawnX: number;
   spawnY: number;
   bossArenaX: number;

@@ -462,6 +462,105 @@ export function applyCurrencyToItem(item: EquipmentItem, currency: CurrencyType)
   return { ok: false, msg: 'Invalid orb.' };
 }
 
+export function rollChestBossUltraRare(level: number): EquipmentItem {
+  const lv = Math.max(1, Math.round(level));
+  const isWeapon = Math.random() < 0.5;
+  if (isWeapon) {
+    if (Math.random() < 0.5) {
+      const phys = 48 + lv * 7;
+      const fire = 26 + lv * 4;
+      const light = 26 + lv * 4;
+      return {
+        id: makeItemId('mimic_wep'),
+        name: 'Avarice, Fang of the Mimic King',
+        baseName: 'Mythic Imperial Bow',
+        slot: 'weapon',
+        rarity: 'unique',
+        level: lv,
+        iconKey: 'slot_weapon',
+        implicit: { stat: 'physDmg', value: phys, label: `+${phys} Physical Damage` },
+        affixes: [
+          { stat: 'fireDmg', value: fire, label: `+${fire} Fire Damage` },
+          { stat: 'lightDmg', value: light, label: `+${light} Lightning Damage` },
+          { stat: 'attackSpeed', value: 45, label: '+45% Attack Speed' },
+          { stat: 'critChance', value: 22, label: '+22% Critical Strike Chance' },
+          { stat: 'extraProj', value: 2, label: '+2 Extra Projectiles' },
+          { stat: 'lifeLeech', value: 8, label: '+8% Life Leech' }
+        ],
+        flavor: 'Forged from gilded fangs that devoured a hundred kings.'
+      };
+    }
+    const phys = 44 + lv * 6;
+    const cold = 30 + lv * 4;
+    const light = 30 + lv * 4;
+    return {
+      id: makeItemId('mimic_wep'),
+      name: 'Sovereign’s Eclipse',
+      baseName: 'Mythic Astral Longbow',
+      slot: 'weapon',
+      rarity: 'unique',
+      level: lv,
+      iconKey: 'slot_weapon',
+      implicit: { stat: 'physDmg', value: phys, label: `+${phys} Physical Damage` },
+      affixes: [
+        { stat: 'coldDmg', value: cold, label: `+${cold} Cold Damage` },
+        { stat: 'lightDmg', value: light, label: `+${light} Lightning Damage` },
+        { stat: 'attackSpeed', value: 40, label: '+40% Attack Speed' },
+        { stat: 'critChance', value: 25, label: '+25% Critical Strike Chance' },
+        { stat: 'extraProj', value: 2, label: '+2 Extra Projectiles' },
+        { stat: 'moveSpeed', value: 22, label: '+22% Movement Speed' },
+        { stat: 'itemRarity', value: 40, label: '+40% Item Rarity' }
+      ],
+      flavor: 'Its bowstring hums with the stolen hush of an eclipsed vault.'
+    };
+  }
+  if (Math.random() < 0.5) {
+    const armor = 140 + lv * 14;
+    const hp = 220 + lv * 18;
+    const regen = 22 + Math.round(lv * 0.8);
+    return {
+      id: makeItemId('mimic_arm'),
+      name: 'Gilded Carapace of the Devourer',
+      baseName: 'Mythic Sovereign Plate',
+      slot: 'armor',
+      rarity: 'unique',
+      level: lv,
+      iconKey: 'slot_armor',
+      implicit: { stat: 'armor', value: armor, label: `+${armor} to Armour` },
+      affixes: [
+        { stat: 'maxHp', value: hp, label: `+${hp} to Maximum Life` },
+        { stat: 'eleResist', value: 45, label: '+45% Elemental Resistance' },
+        { stat: 'lifeRegen', value: regen, label: `+${regen} Life Regen / sec` },
+        { stat: 'lifeLeech', value: 8, label: '+8% Life Leech' },
+        { stat: 'moveSpeed', value: 20, label: '+20% Movement Speed' }
+      ],
+      flavor: 'Iron bands wrapped in dragon-gold refuse to let their wearer fall.'
+    };
+  }
+  const armor = 130 + lv * 13;
+  const hp = 200 + lv * 16;
+  const lok = 24 + lv * 2;
+  return {
+    id: makeItemId('mimic_arm'),
+    name: 'Aegis of the Endless Vault',
+    baseName: 'Mythic Eternal Regalia',
+    slot: 'armor',
+    rarity: 'unique',
+    level: lv,
+    iconKey: 'slot_armor',
+    implicit: { stat: 'armor', value: armor, label: `+${armor} to Armour` },
+    affixes: [
+      { stat: 'maxHp', value: hp, label: `+${hp} to Maximum Life` },
+      { stat: 'eleResist', value: 48, label: '+48% Elemental Resistance' },
+      { stat: 'attackSpeed', value: 24, label: '+24% Attack Speed' },
+      { stat: 'critChance', value: 18, label: '+18% Critical Strike Chance' },
+      { stat: 'itemRarity', value: 65, label: '+65% Item Rarity' },
+      { stat: 'lifeOnKill', value: lok, label: `+${lok} Life gained on Kill` }
+    ],
+    flavor: 'Every fallen foe feeds another hoard into its bottomless lining.'
+  };
+}
+
 export function createStarterGear(): Partial<Record<EquipSlot, EquipmentItem>> {
   return {
     weapon: {

@@ -6,11 +6,13 @@ import {
   Enemy,
   EnemyArchetype,
   EnemyRarity,
+  GhostVariant,
   MapId,
   MapModifier,
   PropType,
   TerritoryId,
   TileType,
+  WorldHazard,
   WorldMap,
   WorldProp
 } from './types';
@@ -141,6 +143,66 @@ function makeEnemyEntity(
     facing: 1,
     bossPhaseTimer: isBossLike ? (rarity === 'miniboss' ? 4.2 : 3.0) : undefined,
     bossPattern: 0,
+    aiStateTimer: rng() * 2
+  };
+}
+
+function makeGhostEntity(
+  id: number,
+  variant: GhostVariant,
+  x: number,
+  y: number,
+  lv: number,
+  tid: TerritoryId,
+  modifier: MapModifier,
+  rng: () => number
+): Enemy {
+  const lvHp = 1 + (lv - 1) * 0.22 + Math.pow(Math.max(0, lv - 15), 1.28) * 0.06;
+  const lvDmg = 1 + (lv - 1) * 0.14 + Math.pow(Math.max(0, lv - 15), 1.18) * 0.035;
+  const baseHp = 48;
+  const baseDmg = 12;
+  const cfg =
+    variant === 'reaper'
+      ? { name: 'Grim Reaper', rarity: 'miniboss' as EnemyRarity, hpMult: 7.5, dmgMult: 2.4, speed: 62, aggro: 235, range: 28, cd: 1.35, rad: 13, mods: ['Spectral', 'Soul-Reap', 'Lethal'] }
+      : variant === 'banshee'
+      ? { name: 'Wailing Banshee', rarity: 'rare' as EnemyRarity, hpMult: 3.6, dmgMult: 1.9, speed: 50, aggro: 215, range: 88, cd: 2.2, rad: 11, mods: ['Spectral', 'Soul-Scream'] }
+      : { name: 'Pale Phantom', rarity: 'rare' as EnemyRarity, hpMult: 3.2, dmgMult: 1.8, speed: 56, aggro: 195, range: 22, cd: 1.1, rad: 10, mods: ['Spectral', 'Phasing'] };
+  const maxHp = Math.round(baseHp * lvHp * cfg.hpMult * modifier.monsterHpMult);
+  const damage = Math.round(baseDmg * lvDmg * cfg.dmgMult * modifier.monsterDmgMult);
+  return {
+    id,
+    archetype: 'ashen_wraith',
+    name: cfg.name,
+    level: lv,
+    rarity: cfg.rarity,
+    mods: cfg.mods,
+    territory: tid,
+    x,
+    y,
+    vx: 0,
+    vy: 0,
+    homeX: x,
+    homeY: y,
+    hp: maxHp,
+    maxHp,
+    damage,
+    speed: cfg.speed,
+    radius: cfg.rad,
+    aggroRange: cfg.aggro,
+    attackRange: cfg.range,
+    attackCooldown: cfg.cd,
+    attackTimer: rng() * 0.4,
+    behavior: 'ghost',
+    ghostVariant: variant,
+    ghostAlerted: false,
+    phaseTimer: 1.5 + rng() * 1.5,
+    animTimer: rng() * 6,
+    hitFlash: 0,
+    chillTimer: 0,
+    igniteTimer: 0,
+    igniteDps: 0,
+    shockTimer: 0,
+    facing: 1,
     aiStateTimer: rng() * 2
   };
 }
@@ -449,10 +511,20 @@ export function generateVoidSanctum(
   }
   enemies.push(makeEnemyEntity(eid++, 'boss_azathul', bossArenaX, bossArenaY, baseLv + 2, 'elite_boss', 'void_sanctum_arena', scaledMod, rng, 'Azathul, Sovereign of the Breach'));
 
+  // 2 Wandering Grim Reapers stalking the outer ring
+  enemies.push(makeGhostEntity(eid++, 'reaper', (cx - 28) * tileSize, (cy - 22) * tileSize, baseLv + 1, 'void_sanctum_arena', scaledMod, rng));
+  enemies.push(makeGhostEntity(eid++, 'reaper', (cx + 28) * tileSize, (cy - 22) * tileSize, baseLv + 1, 'void_sanctum_arena', scaledMod, rng));
+
+  // 2 Abyssal Maw Sinkhole Traps guarding the west/east approaches
+  const worldHazards: WorldHazard[] = [
+    { id: 1, kind: 'abyss_maw', x: (cx - 24) * tileSize + 8, y: cy * tileSize + 8, radius: 54, charge: 0, maxCharge: 0.95, cooldown: 0, active: false },
+    { id: 2, kind: 'abyss_maw', x: (cx + 24) * tileSize + 8, y: cy * tileSize + 8, radius: 54, charge: 0, maxCharge: 0.95, cooldown: 0, active: false }
+  ];
+
   const minimapCanvas = bakeMinimap(width, height, tiles, territories, 'void_sanctum');
   return {
     id: 'void_sanctum', seed, modifier: scaledMod, width, height, tileSize, tiles, territories,
-    props, enemies, critters: [], dreadZones: [], spawnX, spawnY, bossArenaX, bossArenaY,
+    props, enemies, critters: [], dreadZones: [], worldHazards, spawnX, spawnY, bossArenaX, bossArenaY,
     portalX: spawnX, portalY: spawnY, terrainCanvas: dummyCanvas, terrainChunks: new Map(),
     minimapCanvas, explored: new Uint8Array(width * height).fill(1), bossDefeated: false
   };
@@ -869,10 +941,88 @@ export function generateWorld(
   const bossArenaY = bossTy * tileSize + 8;
   enemies.push(makeEnemyEntity(enemyId++, mapDef.bossArchetype, bossArenaX, bossArenaY, mapDef.bossLevel, 'elite_boss', mapDef.territories[4], modifier, rng, mapDef.bossName));
 
+  // 12 Wandering Ghosts (5 Phantoms, 4 Banshees, 3 Grim Reapers) haunting the 304x304 realm
+  const ghostList: GhostVariant[] = [
+    'phantom', 'phantom', 'phantom', 'phantom', 'phantom',
+    'banshee', 'banshee', 'banshee', 'banshee',
+    'reaper', 'reaper', 'reaper'
+  ];
+  for (const gv of ghostList) {
+    let gx = (width * 0.5) * tileSize, gy = (height * 0.5) * tileSize, gTid = mapDef.territories[0];
+    let gLv = mapDef.levelRange[0];
+    for (let tries = 0; tries < 40; tries++) {
+      const tx = 14 + Math.floor(rng() * (width - 28));
+      const ty = 14 + Math.floor(rng() * (height - 28));
+      if (Math.hypot(tx - spawnTx, ty - spawnTy) < 26 || Math.hypot(tx - bossTx, ty - bossTy) < 16) continue;
+      gx = tx * tileSize + 8; gy = ty * tileSize + 8;
+      gTid = territories[idx(tx, ty)];
+      gLv = Math.max(TERRITORIES[gTid].levelRange[1], mapDef.levelRange[0] + (gv === 'reaper' ? 2 : 0));
+      break;
+    }
+    enemies.push(makeGhostEntity(enemyId++, gv, gx, gy, gLv, gTid, modifier, rng));
+  }
+
+  // 4 Stealth Apex Night-Stalkers (nearly invisible until within 125px!)
+  const stalkerNames = ['Night-Stalker Vael', 'Hollow Shade Nyx', 'Dusk Ripper Orin', 'Eclipse Fang Mora'];
+  for (let s = 0; s < 4; s++) {
+    let sx = 0, sy = 0, found = false, sTid = mapDef.territories[0];
+    for (let tries = 0; tries < 40; tries++) {
+      const tx = 14 + Math.floor(rng() * (width - 28));
+      const ty = 14 + Math.floor(rng() * (height - 28));
+      const t = tiles[idx(tx, ty)];
+      if (t !== 'ground' && t !== 'road') continue;
+      if (Math.hypot(tx - spawnTx, ty - spawnTy) < 28 || Math.hypot(tx - bossTx, ty - bossTy) < 16) continue;
+      sx = tx * tileSize + 8; sy = ty * tileSize + 8; sTid = territories[idx(tx, ty)]; found = true; break;
+    }
+    if (!found) continue;
+    const sLv = Math.max(TERRITORIES[sTid].levelRange[1], mapDef.levelRange[0] + 1);
+    const st = makeEnemyEntity(enemyId++, 'void_stalker', sx, sy, sLv, 'miniboss', sTid, modifier, rng, stalkerNames[s]);
+    st.stealthCloak = true;
+    st.ghostAlerted = false;
+    st.speed = 76;
+    st.aggroRange = 130;
+    st.mods = ['Cloaked', 'Shadow Ambush', 'Lethal'];
+    st.phaseTimer = 0;
+    enemies.push(st);
+  }
+
+  // 13 Lethal World Hazards (6 Cursed Blood-Eye Totems + 7 Abyssal Maw Sinkhole Traps)
+  const worldHazards: WorldHazard[] = [];
+  let hazardId = 1;
+  const hazardKinds: ('blood_totem' | 'abyss_maw')[] = [
+    'blood_totem', 'blood_totem', 'blood_totem', 'blood_totem', 'blood_totem', 'blood_totem',
+    'abyss_maw', 'abyss_maw', 'abyss_maw', 'abyss_maw', 'abyss_maw', 'abyss_maw', 'abyss_maw'
+  ];
+  for (const hk of hazardKinds) {
+    let hx = 0, hy = 0, found = false;
+    for (let tries = 0; tries < 50; tries++) {
+      const tx = 14 + Math.floor(rng() * (width - 28));
+      const ty = 14 + Math.floor(rng() * (height - 28));
+      const t = tiles[idx(tx, ty)];
+      if (t !== 'ground' && t !== 'road') continue;
+      if (Math.hypot(tx - spawnTx, ty - spawnTy) < 24 || Math.hypot(tx - bossTx, ty - bossTy) < 16) continue;
+      const wx = tx * tileSize + 8, wy = ty * tileSize + 8;
+      if (worldHazards.some((h) => Math.hypot(h.x - wx, h.y - wy) < 20 * tileSize)) continue;
+      hx = wx; hy = wy; found = true; break;
+    }
+    if (!found) continue;
+    worldHazards.push({
+      id: hazardId++,
+      kind: hk,
+      x: hx,
+      y: hy,
+      radius: hk === 'blood_totem' ? 158 : 54,
+      charge: 0,
+      maxCharge: hk === 'blood_totem' ? 1.45 : 0.95,
+      cooldown: 0,
+      active: false
+    });
+  }
+
   const minimapCanvas = bakeMinimap(width, height, tiles, territories, mapId);
   return {
     id: mapId, seed, modifier, width, height, tileSize, tiles, territories,
-    props, enemies, critters, dreadZones, spawnX, spawnY, bossArenaX, bossArenaY,
+    props, enemies, critters, dreadZones, worldHazards, spawnX, spawnY, bossArenaX, bossArenaY,
     portalX, portalY, terrainCanvas: dummyCanvas, terrainChunks: new Map(),
     minimapCanvas, explored: new Uint8Array(width * height), bossDefeated: false
   };

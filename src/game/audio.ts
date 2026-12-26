@@ -284,4 +284,25 @@ export class SoundEngine {
     this.noiseBurst(0.5, 'bandpass', 1200, 340, 0.06, 3.0);
     this.tone(68, 118, 0.48, 'sawtooth', 0.08, 0, 320);
   }
+  playGhostWail() {
+    // Haunting hollow sine + triangle wavering glide layered with airy whisper noise
+    this.noiseBurst(0.95, 'bandpass', 1500, 720, 0.045, 5.2);
+    this.tone(580, 310, 0.9, 'sine', 0.065, 0, 1200);
+    this.tone(605, 325, 0.85, 'triangle', 0.048, 0.06, 1100);
+    this.tone(440, 260, 0.72, 'sine', 0.036, 0.24, 900);
+  }
+  playReaperToll() {
+    // Ominous deep funeral bell toll + inharmonic metallic ring + sub-bass shudder
+    this.tone(110, 108, 1.35, 'triangle', 0.095, 0, 420);
+    this.tone(262, 256, 1.1, 'sine', 0.052, 0.01);
+    this.tone(415, 405, 0.85, 'sine', 0.034, 0.015);
+    this.tone(55, 44, 1.25, 'sawtooth', 0.08, 0, 150);
+    this.noiseBurst(0.45, 'lowpass', 300, 90, 0.075, 1.8);
+  }
+  playMawSnap() {
+    // Sharp bone-jaw snap crunch for Abyssal Maws & Giant Chest Boss
+    this.noiseBurst(0.18, 'lowpass', 920, 140, 0.12, 1.6);
+    this.noiseBurst(0.22, 'bandpass', 2100, 480, 0.09, 3.8, 0.02);
+    this.tone(140, 48, 0.28, 'sawtooth', 0.11, 0, 360);
+  }
 }

@@ -6,7 +6,8 @@ import {
   SUPPORT_GEMS,
   applyCurrencyToItem,
   createStarterGear,
-  generateItem
+  generateItem,
+  rollChestBossUltraRare
 } from './items';
 import { NetManager } from './net';
 import { PASSIVE_MAP, canAllocateNode } from './passives';
@@ -62,6 +63,7 @@ import {
   TradeSession,
   VoidPortalState,
   WorldDropPayloadItem,
+  WorldHazard,
   WorldMap
 } from './types';
 import { SERVER_SHARD_COUNT, drawWorldTerrain, generateVoidSanctum, generateWorld, getFixedMapSeed, getTerritoryAt, isTileWalkable } from './worldGen';
@@ -1868,6 +1870,11 @@ export class GameEngine {
       if (p.type === 'chest' && !p.used) {
         p.used = true;
         this.recordWorldMutation({ openedPropId: p.id });
+        if (Math.random() < 0.05) {
+          this.world.props = this.world.props.filter((x) => x.id !== p.id);
+          this.spawnChestMimicBoss(p.x, p.y);
+          return;
+        }
         this.audio.playLoot('rare');
         this.burstParticles(p.x, p.y - 6, '#ffe066', 14);
         this.dropLootAt(p.x, p.y, this.level + (MAPS[this.world.id].levelRange[0] - 1) * 0.5, 2, true);
@@ -2121,6 +2128,82 @@ export class GameEngine {
     // Summoning Skill Drop Chance: 10% from normal bosses (miniboss), 20% from elite bosses!
     if (isMini && Math.random() < 0.1) this.dropSummonTomeAt(e.x, e.y);
     if (isElite && Math.random() < 0.2) this.dropSummonTomeAt(e.x, e.y);
+
+    // Giant Chest Boss (Mimic): 3x normal chest loot + guaranteed Ultra-Rare OP Weapon/Body Armor!
+    // Handled before isElite so it never marks the map's main citadel boss defeated or exits Void Sanctum.
+    if (e.chestBoss) {
+      this.activeBoss = null;
+      const itemLv = this.level + (MAPS[this.world.id].levelRange[0] - 1) * 0.5 + 2;
+      this.dropLootAt(e.x, e.y, itemLv, 6, true, true);
+      // Extra 2 currency orbs (total 3x with dropLootAt's 1) + 2 bonus Support Gems + 3 Void Shard rolls
+      for (let c = 0; c < 2; c++) {
+        const cr = Math.random();
+        const curr: CurrencyType = cr < 0.3 ? 'chaos' : cr < 0.65 ? 'alchemy' : 'transmutation';
+        const a = Math.random() * Math.PI * 2;
+        this.groundLoot.push({
+          id: this.nextEntityId++, kind: 'currency',
+          x: e.x, y: e.y, z: 4, vz: 68, vx: Math.cos(a) * 32, vy: Math.sin(a) * 32,
+          currency: curr, amount: 1, label: CURRENCY_INFO[curr].short,
+          color: '#e0be7c', beamColor: curr === 'chaos' ? '#e8c468' : undefined, life: 90, landedTimer: 0
+        });
+      }
+      for (let g = 0; g < 2; g++) {
+        const gemId = ALL_SUPPORT_GEM_IDS[Math.floor(Math.random() * ALL_SUPPORT_GEM_IDS.length)];
+        const a = Math.random() * Math.PI * 2;
+        this.groundLoot.push({
+          id: this.nextEntityId++, kind: 'gem',
+          x: e.x, y: e.y, z: 4, vz: 76, vx: Math.cos(a) * 34, vy: Math.sin(a) * 34,
+          gemId, label: `${SUPPORT_GEMS[gemId].shortTag} Gem`, color: '#48d1b5', beamColor: '#48d1b5', life: 90, landedTimer: 0
+        });
+      }
+      this.tryDropVoidShard(e.x, e.y, true);
+      this.tryDropVoidShard(e.x, e.y, true);
+
+      const ultraItem = rollChestBossUltraRare(Math.max(this.level, e.level));
+      const ua = Math.random() * Math.PI * 2;
+      this.groundLoot.push({
+        id: this.nextEntityId++, kind: 'item',
+        x: e.x, y: e.y, z: 8, vz: 96, vx: Math.cos(ua) * 20, vy: Math.sin(ua) * 20,
+        item: ultraItem, label: `★ ${ultraItem.name}`, color: '#ff922b', beamColor: '#ff4fd8',
+        life: 120, landedTimer: 0,
+        ownerId: this.net.userId, ownerTeamId: this.net.teamId, ownerName: this.net.username,
+        isBossDrop: true, protectedUntil: Date.now() + 20000
+      });
+      if (this.net.online && this.net.teamId) {
+        this.net.broadcastBossDrop(e.x, e.y, e.level, [ultraItem]);
+      }
+
+      this.audio.playLoot('unique');
+      this.audio.playLevelUp();
+      this.addShake(0.4, 4.2);
+      this.burstParticles(e.x, e.y - 12, '#ffd452', 20);
+      this.burstParticles(e.x, e.y - 12, '#ff4fd8', 18);
+      this.onToast(`★ ULTRA-RARE CHEST BOSS DROP: ${ultraItem.name} (${ultraItem.slot === 'weapon' ? 'OP Weapon' : 'OP Body Armor'})!`, 'unique');
+      this.saveGame();
+      this.onStateChange();
+      return;
+    }
+
+    // Wandering Ghost / Stealth Night-Stalker banish reward
+    if (e.ghostVariant || e.stealthCloak) {
+      const shardAmt = 8 + Math.floor(Math.random() * 13);
+      const sa = Math.random() * Math.PI * 2;
+      this.groundLoot.push({
+        id: this.nextEntityId++, kind: 'currency',
+        x: e.x, y: e.y, z: 4, vz: 68, vx: Math.cos(sa) * 28, vy: Math.sin(sa) * 28,
+        currency: 'void_shard', amount: shardAmt, label: `${shardAmt} Void Shards`,
+        color: '#d8b4fe', beamColor: '#a855f7', life: 90, landedTimer: 0
+      });
+      this.dropLootAt(e.x, e.y, e.level + 1, e.ghostVariant === 'reaper' ? 3 : 2, true);
+      this.burstParticles(e.x, e.y - 8, e.ghostVariant === 'reaper' ? '#ef4444' : '#67e8f9', 24);
+      this.onToast(`✦ Banished ${e.name}!`, 'void');
+      if (isMini) this.recordWorldMutation({ slainBossId: e.id });
+      this.addShake(0.24, 2.8);
+      this.audio.playLoot('rare');
+      this.saveGame();
+      this.onStateChange();
+      return;
+    }
 
     if (isElite) {
       this.world.bossDefeated = true;
@@ -2757,6 +2840,9 @@ export class GameEngine {
       }
     }
 
+    // Lethal World Hazards (Cursed Blood-Eye Totems & Abyssal Maw Sinkhole Traps)
+    this.updateWorldHazards(dt);
+
     // Update Enemies (spatially culled for locked 60 FPS on 10x maps!)
     this.activeBoss = null;
     for (const e of this.world.enemies) {
@@ -2779,7 +2865,15 @@ export class GameEngine {
 
       const d = Math.hypot(this.player.x - e.x, this.player.y - e.y);
       if (d > 420) continue;
-      if ((e.rarity === 'elite_boss' || e.rarity === 'miniboss') && d < 250) {
+      if (e.stealthCloak && !e.ghostAlerted && d < 125) {
+        e.ghostAlerted = true;
+        e.aggroRange = 285;
+        this.audio.playHorrorShriek();
+        this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 2.8);
+        this.burstParticles(e.x, e.y - 8, '#a855f7', 18);
+        this.spawnFloat(e.x, e.y - 24, '☠ SHADOW AMBUSH!', '#f43f5e', 1.15);
+      }
+      if ((e.rarity === 'elite_boss' || e.rarity === 'miniboss') && d < 250 && !(e.stealthCloak && !e.ghostAlerted)) {
         if (!this.activeBoss || e.rarity === 'elite_boss') this.activeBoss = e;
       }
 
@@ -2983,25 +3077,134 @@ export class GameEngine {
               }
             }
           }
+        } else if (e.behavior === 'ghost') {
+          const maxX = this.world.width * 16 - 24;
+          const maxY = this.world.height * 16 - 24;
+          if (!e.ghostAlerted) {
+            e.ghostAlerted = true;
+            if (e.ghostVariant === 'reaper') {
+              this.audio.playReaperToll();
+              this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 3.6);
+              this.onToast('☠ A GRIM REAPER HAS FOUND YOU!', 'unique');
+            } else {
+              this.audio.playGhostWail();
+              this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 2.0);
+              this.spawnFloat(e.x, e.y - 24, e.ghostVariant === 'banshee' ? 'WAILING BANSHEE!' : 'PALE PHANTOM!', '#67e8f9', 1.05);
+            }
+          }
+          if (Math.random() < 0.22) {
+            const pCol = e.ghostVariant === 'reaper' ? '#ef4444' : e.ghostVariant === 'banshee' ? '#c084fc' : '#67e8f9';
+            this.burstParticles(e.x, e.y - 8, pCol, 1);
+          }
+          e.phaseTimer = (e.phaseTimer ?? 2.0) - dt;
+
+          if (e.ghostVariant === 'phantom') {
+            e.x = Math.max(24, Math.min(maxX, e.x + Math.cos(ang) * spd * 1.15 * dt));
+            e.y = Math.max(24, Math.min(maxY, e.y + Math.sin(ang) * spd * 1.15 * dt));
+            if (e.phaseTimer <= 0 && d < 120) {
+              e.phaseTimer = 2.8;
+              e.x = Math.max(24, Math.min(maxX, e.x + Math.cos(ang) * 28));
+              e.y = Math.max(24, Math.min(maxY, e.y + Math.sin(ang) * 28));
+              this.burstParticles(e.x, e.y - 8, '#67e8f9', 10);
+            }
+            if (d <= e.attackRange && e.attackTimer <= 0) {
+              e.attackTimer = e.attackCooldown;
+              this.damagePlayer(Math.max(Math.round(e.damage * 1.4), Math.round(this.player.maxHp * 0.28)));
+              this.applyPlayerAffliction({ kind: 'blindness', duration: 3.5 });
+              this.burstParticles(this.player.x, this.player.y - 6, '#67e8f9', 8);
+            }
+          } else if (e.ghostVariant === 'banshee') {
+            // Orbit / hover around 72px incorporeally
+            const moveDir = d > 82 ? 1 : d < 58 ? -0.6 : 0;
+            const orbitA = ang + Math.PI * 0.5;
+            e.x = Math.max(24, Math.min(maxX, e.x + (Math.cos(ang) * moveDir + Math.cos(orbitA) * 0.55) * spd * dt));
+            e.y = Math.max(24, Math.min(maxY, e.y + (Math.sin(ang) * moveDir + Math.sin(orbitA) * 0.55) * spd * dt));
+            if (e.phaseTimer <= 0 && d < 165) {
+              e.phaseTimer = 3.4;
+              this.audio.playGhostWail();
+              this.spawnFloat(e.x, e.y - 24, 'SOUL SCREAM!', '#c084fc', 1.15);
+              this.telegraphs.push({
+                id: this.nextEntityId++, kind: 'boss_nova', x: e.x, y: e.y, radius: 82,
+                timer: 0, duration: 0.85, color: '#c084fc',
+                damage: Math.max(Math.round(e.damage * 1.6), Math.round(this.player.maxHp * 0.42)),
+                fromPlayer: false, affliction: { kind: 'silenced', duration: 2.0 }
+              });
+              for (let k = -2; k <= 2; k++) {
+                const ba = ang + k * 0.22;
+                this.projectiles.push({
+                  id: this.nextEntityId++, fromPlayer: false, kind: 'void_orb',
+                  x: e.x, y: e.y - 8, vx: Math.cos(ba) * 125, vy: Math.sin(ba) * 125,
+                  damage: Math.round(e.damage * 0.72), crit: false, life: 1.9, maxLife: 1.9, radius: 4, color: '#e879f9',
+                  hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0,
+                  affliction: { kind: 'nausea', duration: 4.0 }
+                });
+              }
+            }
+          } else {
+            // Grim Reaper: relentless stalk + blink behind player + Soul Reap!
+            e.x = Math.max(24, Math.min(maxX, e.x + Math.cos(ang) * spd * 1.1 * dt));
+            e.y = Math.max(24, Math.min(maxY, e.y + Math.sin(ang) * spd * 1.1 * dt));
+            if (e.phaseTimer <= 0 && d < 210) {
+              e.phaseTimer = 3.2;
+              this.audio.playReaperToll();
+              this.burstParticles(e.x, e.y - 10, '#ef4444', 14);
+              e.x = Math.max(24, Math.min(maxX, this.player.x - Math.cos(ang) * 30));
+              e.y = Math.max(24, Math.min(maxY, this.player.y - Math.sin(ang) * 30));
+              this.burstParticles(e.x, e.y - 10, '#09090b', 16);
+              this.spawnFloat(e.x, e.y - 26, '☠ SOUL REAP!', '#ef4444', 1.2);
+              this.telegraphs.push({
+                id: this.nextEntityId++, kind: 'void_beam', x: this.player.x, y: this.player.y, radius: 46,
+                timer: 0, duration: 0.78, color: '#ef4444',
+                damage: Math.max(Math.round(e.damage * 1.85), Math.round(this.player.maxHp * 0.55)),
+                fromPlayer: false, affliction: { kind: 'no_healing', duration: 5.0 }
+              });
+            }
+            if (d <= e.attackRange && e.attackTimer <= 0) {
+              e.attackTimer = e.attackCooldown;
+              this.damagePlayer(Math.max(e.damage, Math.round(this.player.maxHp * 0.3)));
+              this.applyPlayerAffliction({ kind: 'dizziness', duration: 3.0 });
+            }
+          }
         } else {
           const hopBoost = e.behavior === 'hop' ? (Math.sin(e.animTimer * 1.6) > 0.35 ? 1.45 : 0.45) : 1;
           if (d > e.attackRange - 2) {
             const res = this.resolveSolidMove(e.x, e.y, Math.cos(ang) * spd * hopBoost * dt, Math.sin(ang) * spd * hopBoost * dt, e.radius * 0.55);
             e.x = res.x; e.y = res.y;
           } else if (e.attackTimer <= 0) {
-            e.attackTimer = e.attackCooldown; this.damagePlayer(e.damage);
+            e.attackTimer = e.attackCooldown;
+            if (e.stealthCloak) {
+              const hitCount = (e.phaseTimer ?? 0) + 1;
+              e.phaseTimer = hitCount;
+              this.damagePlayer(Math.max(e.damage, Math.round(this.player.maxHp * 0.28)));
+              this.applyPlayerAffliction({ kind: 'poison', duration: 4.5, poisonDps: Math.max(5, Math.round(this.player.maxHp * 0.04)) });
+              this.applyPlayerAffliction({ kind: 'blindness', duration: 2.2 });
+              if (hitCount % 3 === 0) this.applyPlayerAffliction({ kind: 'silenced', duration: 2.0 });
+            } else {
+              this.damagePlayer(e.damage);
+            }
           }
         }
       } else {
         e.aiStateTimer -= dt;
-        if (e.aiStateTimer <= 0) {
-          e.aiStateTimer = 2 + Math.random() * 2.5;
-          const distHome = Math.hypot(e.homeX - e.x, e.homeY - e.y);
-          const a = distHome > 48 ? Math.atan2(e.homeY - e.y, e.homeX - e.x) : Math.random() * Math.PI * 2;
-          e.vx = Math.cos(a) * spd * 0.3; e.vy = Math.sin(a) * spd * 0.3;
+        if (e.behavior === 'ghost') {
+          if (e.aiStateTimer <= 0) {
+            e.aiStateTimer = 2.6 + Math.random() * 3.0;
+            const a = Math.random() * Math.PI * 2;
+            e.vx = Math.cos(a) * spd * 0.38; e.vy = Math.sin(a) * spd * 0.38;
+            e.facing = e.vx < 0 ? -1 : 1;
+          }
+          e.x = Math.max(24, Math.min(this.world.width * 16 - 24, e.x + e.vx * dt));
+          e.y = Math.max(24, Math.min(this.world.height * 16 - 24, e.y + e.vy * dt));
+        } else {
+          if (e.aiStateTimer <= 0) {
+            e.aiStateTimer = 2 + Math.random() * 2.5;
+            const distHome = Math.hypot(e.homeX - e.x, e.homeY - e.y);
+            const a = distHome > 48 ? Math.atan2(e.homeY - e.y, e.homeX - e.x) : Math.random() * Math.PI * 2;
+            e.vx = Math.cos(a) * spd * 0.3; e.vy = Math.sin(a) * spd * 0.3;
+          }
+          const res = this.resolveSolidMove(e.x, e.y, e.vx * dt, e.vy * dt, e.radius * 0.55);
+          e.x = res.x; e.y = res.y;
         }
-        const res = this.resolveSolidMove(e.x, e.y, e.vx * dt, e.vy * dt, e.radius * 0.55);
-        e.x = res.x; e.y = res.y;
       }
     }
 
@@ -3202,8 +3405,63 @@ export class GameEngine {
       ctx.restore();
     }
 
+    // 3b. Ground-layer Abyssal Maw Sinkhole Traps
+    if (this.world.worldHazards) {
+      for (const h of this.world.worldHazards) {
+        if (h.kind !== 'abyss_maw') continue;
+        if (h.x < cx - 70 || h.x > cx + this.logicalW + 70 || h.y < cy - 70 || h.y > cy + this.logicalH + 70) continue;
+        const hx = Math.round(h.x - cx), hy = Math.round(h.y - cy);
+        ctx.save();
+        if (!h.active) {
+          const pulse = 0.35 + Math.sin(this.time * 4 + h.id) * 0.2;
+          ctx.fillStyle = `rgba(17, 10, 32, ${pulse.toFixed(2)})`;
+          ctx.beginPath(); ctx.ellipse(hx, hy, 14, 9, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = `rgba(168, 85, 247, ${(pulse * 0.85).toFixed(2)})`;
+          ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(hx - 10, hy); ctx.lineTo(hx - 3, hy - 3); ctx.lineTo(hx + 5, hy + 2); ctx.lineTo(hx + 11, hy - 1); ctx.stroke();
+        } else {
+          const pct = Math.min(1, h.charge / Math.max(0.01, h.maxCharge));
+          const rad = 18 + pct * 28;
+          ctx.fillStyle = '#090512';
+          ctx.beginPath(); ctx.ellipse(hx, hy, rad, rad * 0.68, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = '#c084fc'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.ellipse(hx, hy, rad, rad * 0.68, 0, 0, Math.PI * 2); ctx.stroke();
+          // Jagged bone-white teeth snapping inward
+          const teeth = 10;
+          ctx.fillStyle = '#f1f5f9';
+          for (let i = 0; i < teeth; i++) {
+            const a = (i / teeth) * Math.PI * 2 + this.time * 0.8;
+            const ox = hx + Math.cos(a) * rad;
+            const oy = hy + Math.sin(a) * rad * 0.68;
+            const ix = hx + Math.cos(a) * rad * (0.72 - pct * 0.34);
+            const iy = hy + Math.sin(a) * rad * 0.68 * (0.72 - pct * 0.34);
+            const pa = a + 0.18, pb = a - 0.18;
+            ctx.beginPath();
+            ctx.moveTo(hx + Math.cos(pa) * (rad * 0.96), hy + Math.sin(pa) * (rad * 0.66));
+            ctx.lineTo(ix, iy);
+            ctx.lineTo(hx + Math.cos(pb) * (rad * 0.96), hy + Math.sin(pb) * (rad * 0.66));
+            ctx.closePath(); ctx.fill();
+            void ox; void oy;
+          }
+        }
+        ctx.restore();
+      }
+    }
+
     // 4. Y-sorted entities with swaying trees, breathing pets & alive player!
     const drawList: { y: number; draw: () => void }[] = [];
+
+    // Cursed Blood-Eye Totems (Y-sorted obsidian obelisks with tracking crimson Death-Ray)
+    if (this.world.worldHazards) {
+      for (const h of this.world.worldHazards) {
+        if (h.kind !== 'blood_totem') continue;
+        if (h.x < cx - 180 || h.x > cx + this.logicalW + 180 || h.y < cy - 180 || h.y > cy + this.logicalH + 180) continue;
+        drawList.push({
+          y: h.y,
+          draw: () => this.renderBloodTotem(ctx, h, cx, cy)
+        });
+      }
+    }
 
     for (const p of this.world.props) {
       if (this.afkEvent && this.afkEvent.propId === p.id) continue;
@@ -3299,19 +3557,28 @@ export class GameEngine {
       });
     }
 
-    // Enemies
+    // Enemies (with bespoke spectral Ghosts, Cloaked Stalkers & Giant Chest Boss!)
     for (const e of this.world.enemies) {
-      if (e.dead || e.x < cx - 42 || e.x > cx + this.logicalW + 42 || e.y < cy - 52 || e.y > cy + this.logicalH + 42) continue;
+      if (e.dead || e.x < cx - 48 || e.x > cx + this.logicalW + 48 || e.y < cy - 60 || e.y > cy + this.logicalH + 48) continue;
       drawList.push({
         y: e.y,
         draw: () => {
+          const dx = Math.round(e.x - cx), dy = Math.round(e.y - cy);
+          if (e.chestBoss) {
+            this.renderChestBoss(ctx, e, dx, dy);
+            return;
+          }
+          if (e.ghostVariant) {
+            this.renderGhostEntity(ctx, e, dx, dy);
+            return;
+          }
           const spr = this.sprites.enemies[e.archetype][Math.floor(e.animTimer) % 2];
           const scale = e.rarity === 'miniboss' ? 1.28 : 1;
-          const dx = Math.round(e.x - cx), dy = Math.round(e.y - cy);
           ctx.save();
+          if (e.stealthCloak) ctx.globalAlpha = e.ghostAlerted ? 0.92 : 0.14;
           if (e.hitFlash > 0) ctx.filter = 'brightness(2.5)';
           else if (e.chillTimer > 0) ctx.filter = 'hue-rotate(150deg) saturate(1.4)';
-          if (e.rarity === 'rare' || e.rarity === 'miniboss' || e.rarity === 'elite_boss') {
+          if (!e.stealthCloak && (e.rarity === 'rare' || e.rarity === 'miniboss' || e.rarity === 'elite_boss')) {
             ctx.strokeStyle = e.rarity === 'elite_boss' ? 'rgba(255,95,120,0.75)' : e.rarity === 'miniboss' ? 'rgba(255,175,65,0.75)' : 'rgba(245,215,110,0.55)';
             ctx.lineWidth = 1.2;
             ctx.beginPath(); ctx.ellipse(dx, dy, e.radius + 3, (e.radius + 3) * 0.55, 0, 0, Math.PI * 2); ctx.stroke();
@@ -3638,8 +3905,24 @@ export class GameEngine {
     }
     if (this.activeBoss) {
       const bd = Math.hypot(this.activeBoss.x - this.player.x, this.activeBoss.y - this.player.y);
-      if (this.activeBoss.rarity === 'elite_boss' && bd < 260) dread = Math.max(dread, 0.36);
+      if (this.activeBoss.chestBoss && bd < 260) dread = Math.max(dread, 0.44);
+      else if (this.activeBoss.rarity === 'elite_boss' && bd < 260) dread = Math.max(dread, 0.36);
       else if (bd < 180) dread = Math.max(dread, 0.22);
+    }
+    // Dread Vignette Boost near Grim Reapers, active Blood-Eye Totems & active Abyssal Maws
+    for (const e of this.world.enemies) {
+      if (!e.dead && e.ghostVariant === 'reaper' && Math.hypot(e.x - this.player.x, e.y - this.player.y) < 230) {
+        dread = Math.max(dread, 0.46);
+        break;
+      }
+    }
+    if (this.world.worldHazards) {
+      for (const h of this.world.worldHazards) {
+        if (h.active && Math.hypot(h.x - this.player.x, h.y - this.player.y) < 220) {
+          dread = Math.max(dread, h.kind === 'blood_totem' ? 0.48 : 0.38);
+          break;
+        }
+      }
     }
     const hpPct = this.player.hp / Math.max(1, this.player.maxHp);
     if (hpPct < 0.35) dread = Math.max(dread, (0.35 - hpPct) * 1.4);
@@ -3653,6 +3936,272 @@ export class GameEngine {
     }
 
     this.renderMinimap();
+  }
+
+  private updateWorldHazards(dt: number) {
+    if (!this.world.worldHazards) return;
+    for (const h of this.world.worldHazards) {
+      if (Math.abs(h.x - this.player.x) > 320 || Math.abs(h.y - this.player.y) > 320) continue;
+      if (h.cooldown > 0) {
+        h.cooldown = Math.max(0, h.cooldown - dt);
+        h.active = false; h.charge = 0;
+        continue;
+      }
+      const d = Math.hypot(this.player.x - h.x, this.player.y - h.y);
+      if (h.kind === 'blood_totem') {
+        if (!h.active && d <= h.radius) {
+          h.active = true; h.charge = 0;
+          this.audio.playReaperToll();
+          this.spawnFloat(h.x, h.y - 26, '👁 BLOOD-EYE LOCKED!', '#ef4444', 1.1);
+        }
+        if (h.active) {
+          if (d > h.radius + 28) {
+            h.active = false; h.charge = 0;
+          } else {
+            h.charge += dt;
+            this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 0.7);
+            if (Math.random() < 0.28) {
+              const t = Math.random();
+              this.burstParticles(h.x + (this.player.x - h.x) * t, (h.y - 18) + (this.player.y - 8 - (h.y - 18)) * t, '#ef4444', 1);
+            }
+            if (h.charge >= h.maxCharge) {
+              const dmg = Math.max(48, Math.round(this.player.maxHp * 0.55));
+              this.damagePlayer(dmg);
+              this.applyPlayerAffliction({ kind: 'no_healing', duration: 5.0 });
+              this.applyPlayerAffliction({ kind: 'blindness', duration: 3.0 });
+              this.audio.playHorrorShriek();
+              this.addShake(0.38, 4.2);
+              this.burstParticles(this.player.x, this.player.y - 6, '#ef4444', 24);
+              this.spawnFloat(this.player.x, this.player.y - 28, 'BLOOD-EYE BEAM!', '#ef4444', 1.2);
+              h.active = false; h.charge = 0; h.cooldown = 5.2;
+            }
+          }
+        }
+      } else {
+        if (!h.active && d <= h.radius) {
+          h.active = true; h.charge = 0;
+          this.audio.playSpookyCreak();
+          this.spawnFloat(h.x, h.y - 22, '🕳 ABYSSAL MAW!', '#c084fc', 1.1);
+        }
+        if (h.active) {
+          h.charge += dt;
+          if (d < h.radius + 10 && d > 4 && this.player.dashTimer <= 0) {
+            const ang = Math.atan2(h.y - this.player.y, h.x - this.player.x);
+            const res = this.resolveSolidMove(this.player.x, this.player.y, Math.cos(ang) * 42 * dt, Math.sin(ang) * 42 * dt, 5);
+            this.player.x = res.x; this.player.y = res.y;
+            this.playerDebuffs.slowness = Math.max(this.playerDebuffs.slowness, 0.8);
+          }
+          if (h.charge >= h.maxCharge) {
+            this.audio.playMawSnap();
+            this.addShake(0.32, 3.6);
+            this.burstParticles(h.x, h.y, '#e2e8f0', 18);
+            this.burstParticles(h.x, h.y, '#1e1b4b', 16);
+            if (d <= 46) {
+              const dmg = Math.max(42, Math.round(this.player.maxHp * 0.48));
+              this.damagePlayer(dmg);
+              this.applyPlayerAffliction({ kind: 'poison', duration: 6.0, poisonDps: Math.max(6, Math.round(this.player.maxHp * 0.05)) });
+              this.applyPlayerAffliction({ kind: 'blindness', duration: 2.5 });
+              this.spawnFloat(this.player.x, this.player.y - 28, 'DEVOURING BITE!', '#e879f9', 1.2);
+            }
+            h.active = false; h.charge = 0; h.cooldown = 6.2;
+          }
+        }
+      }
+    }
+  }
+
+  private spawnChestMimicBoss(x: number, y: number) {
+    const mapLv = Math.max(this.level, MAPS[this.world.id]?.levelRange[1] ?? 6);
+    const hpScale = 1 + Math.max(0, mapLv - 10) * 0.14 + Math.pow(Math.max(0, mapLv - 15), 1.2) * 0.04;
+    const maxHp = Math.round((420 + mapLv * 95) * hpScale * this.world.modifier.monsterHpMult);
+    const damage = Math.round((24 + mapLv * 4.8) * (1 + Math.max(0, mapLv - 12) * 0.06) * this.world.modifier.monsterDmgMult);
+    this.world.enemies.push({
+      id: this.nextEntityId++,
+      chestBoss: true,
+      archetype: 'boss_ignis',
+      name: 'Gilded Devourer (Chest Boss)',
+      level: mapLv + 2,
+      rarity: 'elite_boss',
+      mods: ['Giant Mimic', '3× Treasure Vault', 'Ultra-Rare Drop'],
+      territory: getTerritoryAt(this.world, x, y),
+      x, y, vx: 0, vy: 0, homeX: x, homeY: y,
+      hp: maxHp, maxHp, damage,
+      speed: 58, radius: 20, aggroRange: 340, attackRange: 30, attackCooldown: 1.05, attackTimer: 0.45,
+      behavior: 'boss', bossPhaseTimer: 2.2, bossPattern: 0,
+      animTimer: 0, hitFlash: 0, chillTimer: 0, igniteTimer: 0, igniteDps: 0, shockTimer: 0, facing: 1, aiStateTimer: 0
+    });
+    this.audio.playMawSnap();
+    this.audio.playBossRoar();
+    this.audio.playHorrorShriek();
+    this.addShake(0.48, 4.8);
+    this.dreadPulseTimer = 6.0;
+    this.burstParticles(x, y - 10, '#ffd452', 26);
+    this.burstParticles(x, y - 10, '#ef4444', 20);
+    this.onToast('☠ THE CHEST IS ALIVE! Gilded Devourer awakens!', 'unique');
+    this.spawnFloat(x, y - 34, '☠ GIANT CHEST BOSS!', '#ff922b', 1.3);
+  }
+
+  private renderBloodTotem(ctx: CanvasRenderingContext2D, h: WorldHazard, cx: number, cy: number) {
+    const sx = Math.round(h.x - cx), sy = Math.round(h.y - cy);
+    const pct = h.active ? Math.min(1, h.charge / Math.max(0.01, h.maxCharge)) : 0;
+    ctx.save();
+    // Ground shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.beginPath(); ctx.ellipse(sx, sy + 2, 10, 5, 0, 0, Math.PI * 2); ctx.fill();
+    // Obsidian obelisk
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath(); ctx.moveTo(sx - 7, sy + 2); ctx.lineTo(sx - 5, sy - 22); ctx.lineTo(sx, sy - 30); ctx.lineTo(sx + 5, sy - 22); ctx.lineTo(sx + 7, sy + 2); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = h.active ? '#ef4444' : '#334155'; ctx.lineWidth = 1; ctx.stroke();
+    // Crimson rune slits
+    ctx.fillStyle = h.active ? '#f87171' : '#7f1d1d';
+    ctx.fillRect(sx - 2, sy - 10, 4, 2);
+    ctx.fillRect(sx - 1, sy - 6, 2, 4);
+    // Glowing blood eye at apex
+    const eyeH = 2 + pct * 4.5 + (h.active ? 1.5 : 0);
+    ctx.fillStyle = h.cooldown > 0 ? '#3f3f46' : h.active ? '#fef2f2' : '#991b1b';
+    ctx.beginPath(); ctx.ellipse(sx, sy - 19, 5, eyeH * 0.65, 0, 0, Math.PI * 2); ctx.fill();
+    if (h.cooldown <= 0) {
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath(); ctx.arc(sx, sy - 19, 1.5 + pct * 2, 0, Math.PI * 2); ctx.fill();
+    }
+    // Crackling tracking Death-Ray while locked on!
+    if (h.active) {
+      const px = Math.round(this.player.x - cx), py = Math.round(this.player.y - 8 - cy);
+      ctx.strokeStyle = `rgba(239, 68, 68, ${(0.35 + pct * 0.65).toFixed(2)})`;
+      ctx.lineWidth = 1.2 + pct * 3.4;
+      ctx.beginPath(); ctx.moveTo(sx, sy - 19); ctx.lineTo(px, py); ctx.stroke();
+      ctx.strokeStyle = '#fef2f2';
+      ctx.lineWidth = Math.max(0.6, pct * 1.4);
+      ctx.beginPath(); ctx.moveTo(sx, sy - 19); ctx.lineTo(px, py); ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private renderGhostEntity(ctx: CanvasRenderingContext2D, e: Enemy, dx: number, dy: number) {
+    const bob = Math.sin(this.time * 3.8 + e.id * 1.3) * 4;
+    const isReaper = e.ghostVariant === 'reaper';
+    const isBanshee = e.ghostVariant === 'banshee';
+    const baseCol = isReaper ? '#111827' : isBanshee ? '#581c87' : '#0891b2';
+    const glowCol = isReaper ? '#ef4444' : isBanshee ? '#e879f9' : '#67e8f9';
+    const sz = isReaper ? 1.28 : isBanshee ? 1.08 : 0.96;
+
+    ctx.save();
+    ctx.translate(dx, Math.round(dy + bob - 4));
+    if (e.hitFlash > 0) ctx.filter = 'brightness(2.6)';
+    ctx.globalAlpha = isReaper ? 0.88 : 0.68 + Math.sin(this.time * 5 + e.id) * 0.14;
+
+    // Soft ethereal aura
+    ctx.fillStyle = glowCol;
+    ctx.globalAlpha *= 0.24;
+    ctx.beginPath(); ctx.ellipse(0, -10 * sz, 13 * sz, 16 * sz, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = isReaper ? 0.9 : 0.72 + Math.sin(this.time * 5 + e.id) * 0.12;
+
+    if (e.facing < 0) ctx.scale(-1, 1);
+
+    // Billowing spectral cloak with tattered hem
+    ctx.fillStyle = baseCol;
+    ctx.strokeStyle = glowCol;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, -22 * sz);
+    ctx.quadraticCurveTo(10 * sz, -18 * sz, 10 * sz, -4 * sz);
+    const wave = Math.sin(this.time * 7 + e.id) * 2.5;
+    ctx.lineTo(8 * sz, (4 + wave) * sz);
+    ctx.lineTo(3 * sz, (1 - wave) * sz);
+    ctx.lineTo(0, (5 + wave * 0.6) * sz);
+    ctx.lineTo(-4 * sz, (1 + wave) * sz);
+    ctx.lineTo(-9 * sz, (4 - wave) * sz);
+    ctx.quadraticCurveTo(-10 * sz, -18 * sz, 0, -22 * sz);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Glowing hollow eyes
+    ctx.fillStyle = glowCol;
+    ctx.fillRect(-3.5 * sz, -15 * sz, 2.5 * sz, 2.5 * sz);
+    ctx.fillRect(1.5 * sz, -15 * sz, 2.5 * sz, 2.5 * sz);
+    if (isBanshee) {
+      // Screaming hollow mouth
+      ctx.fillRect(-2 * sz, -11 * sz, 4 * sz, 4 * sz);
+    }
+
+    // Animated Death Scythe for Grim Reapers!
+    if (isReaper) {
+      const swing = Math.sin(this.time * 4.2 + e.id) * 0.28;
+      ctx.save();
+      ctx.translate(8 * sz, -8 * sz);
+      ctx.rotate(swing - 0.35);
+      ctx.strokeStyle = '#64748b'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(-2, 12); ctx.lineTo(4, -22); ctx.stroke();
+      ctx.fillStyle = '#e2e8f0'; ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(4, -22);
+      ctx.quadraticCurveTo(-12, -26, -18, -12);
+      ctx.quadraticCurveTo(-8, -18, 3, -17);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  private renderChestBoss(ctx: CanvasRenderingContext2D, e: Enemy, dx: number, dy: number) {
+    const hop = Math.abs(Math.sin(this.time * 6.2 + e.id)) * 5;
+    const chomp = 0.35 + Math.abs(Math.sin(this.time * 8.5 + e.id)) * 0.65;
+    ctx.save();
+    // Dread golden-crimson ground aura
+    ctx.strokeStyle = Math.sin(this.time * 10) > 0 ? 'rgba(255, 146, 43, 0.85)' : 'rgba(239, 68, 68, 0.8)';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath(); ctx.ellipse(dx, dy + 2, 24, 12, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = 'rgba(0,0,0,0.48)';
+    ctx.beginPath(); ctx.ellipse(dx, dy + 2, 20, 9, 0, 0, Math.PI * 2); ctx.fill();
+
+    ctx.translate(dx, Math.round(dy - hop));
+    if (e.hitFlash > 0) ctx.filter = 'brightness(2.4)';
+    if (e.facing < 0) ctx.scale(-1, 1);
+
+    // Lower massive wood-and-gold chest base (~38x18)
+    ctx.fillStyle = '#5c2d16'; ctx.strokeStyle = '#1e1b18'; ctx.lineWidth = 1.4;
+    ctx.fillRect(-19, -14, 38, 17); ctx.strokeRect(-19, -14, 38, 17);
+    // Gold trim bands & lock clasp
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(-17, -14, 4, 17); ctx.fillRect(13, -14, 4, 17); ctx.fillRect(-19, -1, 38, 3);
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(-4, -10, 8, 7);
+
+    // Snapping gaping dark maw inside
+    const openH = 7 + chomp * 8;
+    ctx.fillStyle = '#18050b';
+    ctx.fillRect(-16, -14 - openH, 32, openH);
+
+    // Lashing crimson tongue
+    const tongueWave = Math.sin(this.time * 11) * 4;
+    ctx.strokeStyle = '#e11d48'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(0, -13); ctx.quadraticCurveTo(8, -11 - chomp * 4, 14 + tongueWave * 0.6, -7 + tongueWave); ctx.stroke();
+
+    // Glowing molten-gold demonic eyes inside the maw
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(-10, -14 - openH * 0.65, 5, 3);
+    ctx.fillRect(5, -14 - openH * 0.65, 5, 3);
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(-8, -14 - openH * 0.65, 2, 3);
+    ctx.fillRect(7, -14 - openH * 0.65, 2, 3);
+
+    // Upper hinged snapping lid
+    ctx.fillStyle = '#7c3a1a';
+    ctx.fillRect(-19, -25 - openH, 38, 12);
+    ctx.strokeRect(-19, -25 - openH, 38, 12);
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(-17, -25 - openH, 4, 12); ctx.fillRect(13, -25 - openH, 4, 12); ctx.fillRect(-19, -25 - openH, 38, 3);
+
+    // Razor-sharp bone-white teeth along both jaws
+    ctx.fillStyle = '#f8fafc';
+    for (let tx = -14; tx <= 10; tx += 6) {
+      // Lower teeth pointing up
+      ctx.beginPath(); ctx.moveTo(tx, -13); ctx.lineTo(tx + 2.5, -13 - 4.5); ctx.lineTo(tx + 5, -13); ctx.closePath(); ctx.fill();
+      // Upper teeth pointing down
+      ctx.beginPath(); ctx.moveTo(tx, -13 - openH); ctx.lineTo(tx + 2.5, -13 - openH + 5); ctx.lineTo(tx + 5, -13 - openH); ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
   }
 
   private triggerDreadAmbush(zone: DreadZone) {
@@ -4106,11 +4655,36 @@ export class GameEngine {
       }
     }
 
-    // Mini-boss diamonds (orange) & Elite Boss skull (red/gold)
+    // Cursed Blood-Eye Totem markers (dark crimson dots)
+    if (this.world.worldHazards) {
+      mc.fillStyle = '#b91c1c';
+      for (const h of this.world.worldHazards) {
+        if (h.kind !== 'blood_totem') continue;
+        mc.beginPath(); mc.arc((h.x / 16) * sx, (h.y / 16) * sy, 1.9, 0, Math.PI * 2); mc.fill();
+      }
+    }
+
+    // Mini-boss diamonds (orange), Chest Boss (gold/red), Wandering Ghosts (flickering cyan), Elite Boss skull (red/gold)
+    // Stealth Night-Stalkers stay hidden until alerted!
     for (const e of this.world.enemies) {
       if (e.dead) continue;
+      if (e.stealthCloak && !e.ghostAlerted) continue;
       const ex = (e.x / 16) * sx, ey = (e.y / 16) * sy;
-      if (e.rarity === 'miniboss') {
+      if (e.chestBoss) {
+        mc.fillStyle = Math.sin(this.time * 12) > 0 ? '#ffd452' : '#ef4444';
+        mc.fillRect(ex - 3.5, ey - 3.5, 7, 7);
+        mc.fillStyle = '#18050b';
+        mc.fillRect(ex - 1.5, ey - 1.5, 3, 3);
+      } else if (e.ghostVariant) {
+        const flick = Math.sin(this.time * 9 + e.id) > -0.2;
+        if (e.ghostVariant === 'reaper') {
+          mc.strokeStyle = flick ? '#ef4444' : '#67e8f9';
+          mc.lineWidth = 1.4;
+          mc.beginPath(); mc.arc(ex, ey, 3.6, 0, Math.PI * 2); mc.stroke();
+        }
+        mc.fillStyle = flick ? '#a5f3fc' : '#67e8f9';
+        mc.beginPath(); mc.arc(ex, ey, e.ghostVariant === 'reaper' ? 2.2 : 1.9, 0, Math.PI * 2); mc.fill();
+      } else if (e.rarity === 'miniboss') {
         mc.fillStyle = '#ff9c38';
         mc.beginPath(); mc.moveTo(ex, ey - 3.5); mc.lineTo(ex + 3.5, ey); mc.lineTo(ex, ey + 3.5); mc.lineTo(ex - 3.5, ey); mc.closePath(); mc.fill();
       } else if (e.rarity === 'elite_boss') {
