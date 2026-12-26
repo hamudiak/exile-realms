@@ -827,8 +827,11 @@ export interface RemotePlayer {
   characterClass?: CharacterClass;
   mountedDragonId?: DragonId | null;
   mountLevel?: number;
+  moveAngle?: number;
+  faceLeft?: boolean;
   dragonBreathAngle?: number;
   dragonBreathing?: boolean;
+  dragonBreathUntil?: number;
   dragonTailWhip?: number;
 }
 
@@ -1090,7 +1093,7 @@ export interface UltraBossSpawnPayload {
 export interface RemoteSkillFxPayload {
   fromId: string;
   fromName: string;
-  skillId: SkillId;
+  skillId: SkillId | string;
   skillName: string;
   category: SkillCategory;
   x: number;
@@ -1099,6 +1102,10 @@ export interface RemoteSkillFxPayload {
   accentColor: string;
   radius?: number;
   showTag?: boolean;
+  dragonId?: DragonId;
+  dragonBreath?: { duration: number; angle: number; radius: number };
+  dragonTailWhip?: number;
+  dragonStrikes?: Array<{ x: number; y: number; delay: number; duration: number; dragonId: DragonId }>;
   projs?: Array<{
     kind: Projectile['kind'];
     x: number; y: number; vx: number; vy: number;

@@ -287,6 +287,8 @@ export class GameEngine {
   equippedMountId: string | null = null;
   unlockedMythicSkills: Set<SkillId> = new Set();
   isMounted = false;
+  playerMoveAngle = 0;
+  playerFaceLeft = false;
   dragonSkillCooldowns: [number, number] = [0, 0];
   dragonBreathState: { active: boolean; remaining: number; maxDur: number; tickTimer: number; angle: number; dragonId: DragonId } | null = null;
   dragonTailWhipTimer = 0;
@@ -2089,7 +2091,48 @@ export class GameEngine {
       this.audio.playClick();
       this.onToast(`Dismounted ${m.name}.`);
     }
+    this.flushDragonPos(true);
+    if (this.isMounted) {
+      this.net.broadcastSkillFx({
+        fromId: this.net.userId,
+        fromName: this.net.username,
+        skillId: 'dragon_mount',
+        skillName: m.name,
+        category: 'support',
+        x: this.player.x,
+        y: this.player.y,
+        color: DRAGONS[m.dragonId].glowColor,
+        accentColor: '#fef08a',
+        showTag: true,
+        dragonId: m.dragonId
+      });
+    }
     this.onStateChange();
+  }
+
+  private flushDragonPos(force = false) {
+    const activeMount = this.isMounted ? this.getEquippedMount() : null;
+    const breathOn = !!this.dragonBreathState?.active;
+    const breathAng = this.dragonBreathState?.angle ?? 0;
+    const faceLeft = breathOn
+      ? (Math.abs(Math.cos(breathAng)) > 0.08 ? Math.cos(breathAng) < 0 : this.playerFaceLeft)
+      : this.playerFaceLeft;
+    this.net.broadcastPos({
+      x: this.player.x, y: this.player.y, facing: this.player.facing,
+      moving: Math.hypot(this.player.vx, this.player.vy) > 5,
+      hp: Math.round(this.player.hp), maxHp: this.player.maxHp,
+      mana: Math.round(this.player.mana), maxMana: this.player.maxMana,
+      shield: Math.round(this.player.shield),
+      level: this.level,
+      pvpProtected: this.pvpProtectTimer > 0 || this.isGuiUntargetable, alive: !this.dead,
+      mountedDragonId: activeMount?.dragonId ?? null,
+      mountLevel: activeMount?.level ?? 1,
+      moveAngle: +this.playerMoveAngle.toFixed(2),
+      faceLeft,
+      dragonBreathing: breathOn,
+      dragonBreathAngle: breathAng,
+      dragonTailWhip: this.dragonTailWhipTimer
+    }, force);
   }
 
   buyDragon(dragonId: DragonId): boolean {
@@ -3791,6 +3834,22 @@ export class GameEngine {
       this.audio.playBossRoar();
       this.addShake(0.24, 2.6);
       this.spawnFloat(this.player.x, this.player.y - 42, `🔥 ${sk.name.toUpperCase()}!`, sk.accentColor, 1.15);
+      this.flushDragonPos(true);
+      this.net.broadcastSkillFx({
+        fromId: this.net.userId,
+        fromName: this.net.username,
+        skillId: sk.id,
+        skillName: sk.name,
+        category: 'aoe',
+        x: this.player.x,
+        y: this.player.y,
+        color: sk.color,
+        accentColor: sk.accentColor,
+        radius: sk.radius,
+        showTag: true,
+        dragonId: mount.dragonId,
+        dragonBreath: { duration: sk.duration, angle: aimAngle, radius: sk.radius }
+      });
       this.onStateChange();
     } else {
       // Skill 2: Abomination / Cinder Cataclysm / Nemesis Maelstrom — tail shakes left/right & strikes EVERY enemy beneath!
@@ -3826,6 +3885,30 @@ export class GameEngine {
           });
         });
       }
+      const strikeList = targets.slice(0, 24).map((e, idx) => ({
+        x: Math.round(e.x),
+        y: Math.round(e.y),
+        delay: +Math.min(0.45, idx * 0.04).toFixed(2),
+        duration: 0.42,
+        dragonId: mount.dragonId
+      }));
+      this.flushDragonPos(true);
+      this.net.broadcastSkillFx({
+        fromId: this.net.userId,
+        fromName: this.net.username,
+        skillId: sk.id,
+        skillName: sk.name,
+        category: 'aoe',
+        x: this.player.x,
+        y: this.player.y,
+        color: sk.color,
+        accentColor: sk.accentColor,
+        radius: sk.radius,
+        showTag: true,
+        dragonId: mount.dragonId,
+        dragonTailWhip: sk.duration,
+        dragonStrikes: strikeList.length ? strikeList : undefined
+      });
       this.onStateChange();
     }
   }
@@ -4792,7 +4875,33 @@ export class GameEngine {
       this.spawnFloat(fx.x, fx.y - 34, `✦ ${fx.skillName}`, fx.color, 0.92);
     }
     const rp = this.net.remotePlayers.get(fx.fromId);
-    if (rp) rp.hitFlash = 0.08;
+    if (rp) {
+      rp.hitFlash = 0.08;
+      if (fx.dragonId) rp.mountedDragonId = fx.dragonId;
+      if (fx.dragonBreath) {
+        rp.dragonBreathing = true;
+        rp.dragonBreathAngle = fx.dragonBreath.angle;
+        rp.dragonBreathUntil = performance.now() + fx.dragonBreath.duration * 1000;
+        if (Math.abs(Math.cos(fx.dragonBreath.angle)) > 0.08) rp.faceLeft = Math.cos(fx.dragonBreath.angle) < 0;
+      }
+      if (fx.dragonTailWhip) {
+        rp.dragonTailWhip = Math.max(rp.dragonTailWhip ?? 0, fx.dragonTailWhip);
+      }
+    }
+    if (fx.dragonStrikes) {
+      for (const ds of fx.dragonStrikes) {
+        this.dragonStrikes.push({
+          x: ds.x,
+          y: ds.y,
+          timer: -ds.delay,
+          duration: ds.duration,
+          dragonId: ds.dragonId,
+          damage: 0,
+          hit: false,
+          visualOnly: true
+        });
+      }
+    }
   }
 
   getTeamPartyRoster(): TeamMemberVitals[] {
@@ -5865,21 +5974,16 @@ export class GameEngine {
     // Interpolate remote players & broadcast own position (including dragon mount state!)
     this.updateAfkSystem(dt);
     this.net.updateRemoteInterpolation(dt);
-    const activeMount = this.isMounted ? this.getEquippedMount() : null;
-    this.net.broadcastPos({
-      x: this.player.x, y: this.player.y, facing: this.player.facing,
-      moving: Math.hypot(this.player.vx, this.player.vy) > 5,
-      hp: Math.round(this.player.hp), maxHp: this.player.maxHp,
-      mana: Math.round(this.player.mana), maxMana: this.player.maxMana,
-      shield: Math.round(this.player.shield),
-      level: this.level,
-      pvpProtected: this.pvpProtectTimer > 0 || this.isGuiUntargetable, alive: !this.dead,
-      mountedDragonId: activeMount?.dragonId ?? null,
-      mountLevel: activeMount?.level ?? 1,
-      dragonBreathing: !!this.dragonBreathState?.active,
-      dragonBreathAngle: this.dragonBreathState?.angle ?? 0,
-      dragonTailWhip: this.dragonTailWhipTimer
-    });
+    for (const rp of this.net.remotePlayers.values()) {
+      if (rp.alive && rp.mountedDragonId && rp.dragonBreathing && Math.random() < dt * 14) {
+        const ddef = DRAGONS[rp.mountedDragonId];
+        const ang = rp.dragonBreathAngle ?? rp.moveAngle ?? 0;
+        const tipX = rp.x + Math.cos(ang) * (ddef.skill1.radius * 0.72);
+        const tipY = rp.y - 14 + Math.sin(ang) * (ddef.skill1.radius * 0.72);
+        this.burstParticles(tipX, tipY, ddef.skill1.color, 2);
+      }
+    }
+    this.flushDragonPos(false);
 
     // Tick Dragon Skill Cooldowns, Tail Whip, Active Breath Stream & Falling Abomination Strikes
     this.dragonSkillCooldowns[0] = Math.max(0, this.dragonSkillCooldowns[0] - dt);
@@ -5922,6 +6026,7 @@ export class GameEngine {
         }
         if (bs.remaining <= 0 || this.player.mana <= 0.5) {
           this.dragonBreathState = null;
+          this.flushDragonPos(true);
         }
       }
     }
@@ -5948,6 +6053,14 @@ export class GameEngine {
             color: col, accent: st.dragonId === 'nemesis_dragon' ? '#e0f2fe' : '#fef08a',
             damage: Math.max(8, Math.round(st.damage * 0.16)),
             ignite: st.dragonId !== 'nemesis_dragon', chill: st.dragonId === 'nemesis_dragon'
+          });
+        } else {
+          this.groundZones.push({
+            id: this.nextEntityId++, visualOnly: true,
+            kind: st.dragonId === 'nemesis_dragon' ? 'blizzard' : 'magma',
+            x: st.x, y: st.y, radius: 36, life: 4.0, maxLife: 4.0, tickTimer: 0.45,
+            color: col, accent: st.dragonId === 'nemesis_dragon' ? '#e0f2fe' : '#fef08a',
+            damage: 0, ignite: false, chill: false
           });
         }
         this.dragonStrikes.splice(i, 1);
@@ -6108,6 +6221,10 @@ export class GameEngine {
       this.player.dashTimer -= dt;
       const res = this.resolveSolidMove(this.player.x, this.player.y, this.player.dashVx * dt, this.player.dashVy * dt, 5);
       this.player.x = res.x; this.player.y = res.y;
+      if (Math.hypot(this.player.dashVx, this.player.dashVy) > 2) {
+        this.playerMoveAngle = Math.atan2(this.player.dashVy, this.player.dashVx);
+        if (Math.abs(this.player.dashVx) > 2) this.playerFaceLeft = this.player.dashVx < 0;
+      }
       this.afterimages.push({ x: this.player.x, y: this.player.y, facing: this.player.facing, life: 0.18, maxLife: 0.18 });
     } else {
       let mx = this.touchMoveVec.x, my = this.touchMoveVec.y;
@@ -6118,6 +6235,8 @@ export class GameEngine {
       if (this.playerDebuffs.dizziness > 0) { mx = -mx; my = -my; }
       if (mx !== 0 || my !== 0) {
         const len = Math.hypot(mx, my); mx /= len; my /= len;
+        this.playerMoveAngle = Math.atan2(my, mx);
+        if (Math.abs(mx) > 0.08) this.playerFaceLeft = mx < 0;
         const slowMult = this.playerDebuffs.slowness > 0 ? 0.5 : 1;
         const flyMult = this.isMounted ? 1.5 * (1 + this.stats.mountSpeed / 100) : 1;
         const speed = 84 * slowMult * flyMult * (1 + this.stats.moveSpeed / 100 + (this.hasBuff('quicksilver') ? 0.38 : 0) + (this.hasBuff('haste') ? 0.25 : 0) + (this.hasBuff('chrono') ? 0.35 : 0) + (this.hasBuff('runic_overdrive') ? 0.25 : 0) + (this.hasBuff('speed_aura') ? 0.45 : 0) + (this.hasBuff('chorus_aura') ? 0.3 : 0) + (this.hasBuff('sanctuary_blessing') ? 0.3 : 0) + (this.hasBuff('invis') ? 0.3 : 0));
@@ -7627,7 +7746,8 @@ export class GameEngine {
 
     // Remote Multiplayer Players (outlines: flashing red warning, bold red enemy, unique team color, cyan PvPvE shield)
     for (const rp of this.net.remotePlayers.values()) {
-      if (!rp.alive || rp.x < cx - 40 || rp.x > cx + this.logicalW + 40 || rp.y < cy - 40 || rp.y > cy + this.logicalH + 40) continue;
+      const cullPad = rp.mountedDragonId ? 96 : 40;
+      if (!rp.alive || rp.x < cx - cullPad || rp.x > cx + this.logicalW + cullPad || rp.y < cy - cullPad || rp.y > cy + this.logicalH + cullPad) continue;
       drawList.push({
         y: rp.y,
         draw: () => {
@@ -7656,23 +7776,31 @@ export class GameEngine {
             ctx.strokeStyle = outlineCol;
             ctx.lineWidth = lw;
             ctx.beginPath();
-            ctx.ellipse(dx, dy - 7, 10, 12, 0, 0, Math.PI * 2);
+            if (rp.mountedDragonId) {
+              ctx.ellipse(dx, dy + 4, 24, 12, 0, 0, Math.PI * 2);
+            } else {
+              ctx.ellipse(dx, dy - 7, 10, 12, 0, 0, Math.PI * 2);
+            }
             ctx.stroke();
           }
           if (rp.pvpProtected) {
             ctx.strokeStyle = 'rgba(90, 230, 255, 0.85)';
             ctx.lineWidth = 1.4;
             ctx.beginPath();
-            ctx.arc(dx, dy - 9, 14, 0, Math.PI * 2);
+            ctx.arc(dx, dy - 9, rp.mountedDragonId ? 24 : 14, 0, Math.PI * 2);
             ctx.stroke();
           }
           if (rp.hitFlash > 0) ctx.filter = 'brightness(2.3)';
           if (rp.mountedDragonId) {
-            const ang = rp.facing === 1 ? Math.PI : rp.facing === 2 ? 0 : rp.facing === 3 ? -Math.PI / 2 : Math.PI / 2;
+            const fallbackAng = rp.facing === 1 ? Math.PI : rp.facing === 2 ? 0 : rp.facing === 3 ? -Math.PI / 2 : Math.PI / 2;
+            const dragonAng = rp.dragonBreathing ? (rp.dragonBreathAngle ?? rp.moveAngle ?? fallbackAng) : (rp.moveAngle ?? fallbackAng);
+            const dragonFaceLeft = rp.dragonBreathing
+              ? (Math.abs(Math.cos(dragonAng)) > 0.08 ? Math.cos(dragonAng) < 0 : rp.faceLeft)
+              : rp.faceLeft;
             drawMountedDragon(
-              ctx, dx, dy, ang, this.time, rp.mountedDragonId, rp.mountLevel ?? 1,
-              rp.moving, rp.dragonTailWhip ?? 0, !!rp.dragonBreathing, rp.dragonBreathAngle ?? ang,
-              rp.teamColor || '#38bdf8'
+              ctx, dx, dy, dragonAng, this.time, rp.mountedDragonId, rp.mountLevel ?? 1,
+              rp.moving, rp.dragonTailWhip ?? 0, !!rp.dragonBreathing, rp.dragonBreathAngle ?? dragonAng,
+              rp.teamColor || '#38bdf8', dragonFaceLeft
             );
           } else {
             ctx.drawImage(spr, dx - Math.round(spr.width / 2), dy - spr.height + 3);
@@ -7767,13 +7895,16 @@ export class GameEngine {
         if (this.player.hitFlash > 0) ctx.filter = 'brightness(2.4)';
         const eqMount = this.isMounted ? this.getEquippedMount() : null;
         if (eqMount) {
-          const aimAng = this.mobileMode
-            ? this.mobileAimAngle
-            : Math.atan2(this.mouse.wy - (this.player.y - 16), this.mouse.wx - this.player.x);
+          const breathing = !!this.dragonBreathState?.active;
+          const breathAng = this.dragonBreathState?.angle ?? this.playerMoveAngle;
+          const dragonAng = breathing ? breathAng : this.playerMoveAngle;
+          const dragonFaceLeft = breathing
+            ? (Math.abs(Math.cos(breathAng)) > 0.08 ? Math.cos(breathAng) < 0 : this.playerFaceLeft)
+            : this.playerFaceLeft;
           drawMountedDragon(
-            ctx, dx, dy, aimAng, this.time, eqMount.dragonId, eqMount.level, moving,
-            this.dragonTailWhipTimer, !!this.dragonBreathState?.active, this.dragonBreathState?.angle ?? aimAng,
-            this.net.teamColor || '#d93848'
+            ctx, dx, dy, dragonAng, this.time, eqMount.dragonId, eqMount.level, moving,
+            this.dragonTailWhipTimer, breathing, breathAng,
+            this.net.teamColor || '#d93848', dragonFaceLeft
           );
         } else {
           ctx.translate(dx, dy);
@@ -8011,14 +8142,16 @@ export class GameEngine {
     // Remote Player HD Nameplates (with enemy/ally/team badges!)
     octx.font = '700 11px Inter, system-ui, sans-serif';
     for (const rp of this.net.remotePlayers.values()) {
-      if (!rp.alive || rp.x < cx - 36 || rp.x > cx + this.logicalW + 36) continue;
-      const rx = toScreenX(rp.x), ry = toScreenY(rp.y - 30);
+      const cullPad = rp.mountedDragonId ? 96 : 36;
+      if (!rp.alive || rp.x < cx - cullPad || rp.x > cx + this.logicalW + cullPad) continue;
+      const rx = toScreenX(rp.x), ry = toScreenY(rp.y - (rp.mountedDragonId ? 48 : 30));
       const flaggedMe = this.net.flaggedMe.has(rp.id);
       const flaggedByMe = this.net.flaggedByMe.has(rp.id);
       const isAlly = this.net.allies.has(rp.id);
       const isFriend = this.net.friends.has(rp.id);
       const tag = flaggedMe ? '⚠ ENEMY' : flaggedByMe ? '⚔ FLAGGED' : isAlly ? '🛡 ALLY' : isFriend ? '★' : '';
-      const nameTxt = `${tag ? tag + ' ' : ''}${rp.username} (Lv.${rp.level})`;
+      const mountTag = rp.mountedDragonId ? '🐉 ' : '';
+      const nameTxt = `${tag ? tag + ' ' : ''}${mountTag}${rp.username} (Lv.${rp.level})`;
       octx.fillStyle = 'rgba(0,0,0,0.85)';
       octx.fillText(nameTxt, rx + 1, ry + 1);
       octx.fillStyle = flaggedMe || flaggedByMe ? '#ff5c77' : isAlly ? '#4ade80' : rp.teamColor || '#f1f5f9';

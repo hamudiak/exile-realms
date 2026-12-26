@@ -58,27 +58,27 @@ export const DRAGONS: Record<DragonId, DragonDef> = {
       id: 'fire_charge',
       name: 'Fire Charge',
       shortLabel: 'F.CHG',
-      cooldown: 15,
+      cooldown: 11.25,
       manaCostPct: 0.2,
       duration: 4.0,
       radius: 175,
       dmgMult: 1.0,
       color: '#ff521b',
       accentColor: '#ffe082',
-      description: 'Spits a torrent of volcanic fire toward your aim for 4s (15s CD • drains 20% Mana over time). Scales with player stats + Drake ATK.'
+      description: 'Spits a torrent of volcanic fire toward your aim for 4s (11.25s CD • drains 20% Mana over time). Scales with player stats + Drake ATK.'
     },
     skill2: {
       id: 'abomination',
       name: 'Abomination',
       shortLabel: 'ABOM',
-      cooldown: 45,
+      cooldown: 33.75,
       manaCostPct: 0.35,
       duration: 0.9,
       radius: 200,
       dmgMult: 3.1,
       color: '#ff3d00',
       accentColor: '#ffd54f',
-      description: 'Shakes its lava-spined tail left & right in fury, hurling molten spines directly onto every enemy beneath the flying drake (45s CD • 35% Mana).'
+      description: 'Shakes its lava-spined tail left & right in fury, hurling molten spines directly onto every enemy beneath the flying drake (33.75s CD • 35% Mana).'
     }
   },
   inferno_dragon: {
@@ -102,27 +102,27 @@ export const DRAGONS: Record<DragonId, DragonDef> = {
       id: 'solar_blaze',
       name: 'Solar Blaze',
       shortLabel: 'BLAZE',
-      cooldown: 15,
+      cooldown: 11.25,
       manaCostPct: 0.2,
       duration: 3.8,
       radius: 168,
       dmgMult: 0.92,
       color: '#f59e0b',
       accentColor: '#fef08a',
-      description: 'Channels a golden solar-flame beam toward your aim for 3.8s (15s CD • drains 20% Mana over time). Heavy Ignite burn.'
+      description: 'Channels a golden solar-flame beam toward your aim for 3.8s (11.25s CD • drains 20% Mana over time). Heavy Ignite burn.'
     },
     skill2: {
       id: 'cinder_cataclysm',
       name: 'Cinder Cataclysm',
       shortLabel: 'CIND',
-      cooldown: 45,
+      cooldown: 33.75,
       manaCostPct: 0.35,
       duration: 0.9,
       radius: 185,
       dmgMult: 2.7,
       color: '#fb923c',
       accentColor: '#fef9c3',
-      description: 'Whips blazing wings & tail left & right, raining solar meteors directly onto every enemy beneath the flying dragon (45s CD • 35% Mana).'
+      description: 'Whips blazing wings & tail left & right, raining solar meteors directly onto every enemy beneath the flying dragon (33.75s CD • 35% Mana).'
     }
   },
   nemesis_dragon: {
@@ -146,27 +146,27 @@ export const DRAGONS: Record<DragonId, DragonDef> = {
       id: 'frost_torrent',
       name: 'Abyssal Frost Torrent',
       shortLabel: 'FROST',
-      cooldown: 15,
+      cooldown: 11.25,
       manaCostPct: 0.2,
       duration: 3.8,
       radius: 170,
       dmgMult: 0.9,
       color: '#06b6d4',
       accentColor: '#e0f2fe',
-      description: 'Channels a freezing glacial-cyan torrent toward your aim for 3.8s (15s CD • drains 20% Mana over time). Applies heavy Chill & Shock.'
+      description: 'Channels a freezing glacial-cyan torrent toward your aim for 3.8s (11.25s CD • drains 20% Mana over time). Applies heavy Chill & Shock.'
     },
     skill2: {
       id: 'nemesis_maelstrom',
       name: 'Nemesis Maelstrom',
       shortLabel: 'MAEL',
-      cooldown: 45,
+      cooldown: 33.75,
       manaCostPct: 0.35,
       duration: 0.9,
       radius: 192,
       dmgMult: 2.65,
       color: '#38bdf8',
       accentColor: '#f0f9ff',
-      description: 'Lashes its razor cyan-finned serpent tail left & right, firing glacial storm spikes directly onto every enemy beneath (45s CD • 35% Mana).'
+      description: 'Lashes its razor cyan-finned serpent tail left & right, firing glacial storm spikes directly onto every enemy beneath (33.75s CD • 35% Mana).'
     }
   }
 };
@@ -332,11 +332,14 @@ export function drawMountedDragon(
   tailWhipTimer: number,
   breathActive: boolean,
   breathAngle: number,
-  cloakColor = '#c81e3a'
+  cloakColor = '#c81e3a',
+  explicitFaceLeft?: boolean
 ) {
   const hover = 16 + Math.sin(time * (moving ? 5.2 : 3.2)) * 3.5;
   const flap = Math.sin(time * (moving ? 9.5 : 5.2));
-  const faceLeft = Math.cos(facingAngle) < -0.08;
+  const cosA = Math.cos(facingAngle);
+  const faceLeft = explicitFaceLeft !== undefined ? explicitFaceLeft : cosA < -0.08;
+  const pitch = moving || breathActive ? Math.max(-0.26, Math.min(0.26, Math.sin(facingAngle) * 0.24)) : 0;
   const whip = tailWhipTimer > 0 ? Math.sin(time * 38) * 1.15 : Math.sin(time * 3.4) * 0.25;
   const sizeScale = 1 + Math.min(9, Math.max(0, level - 1)) * 0.018;
 
@@ -354,6 +357,7 @@ export function drawMountedDragon(
   // Translate to airborne body position
   ctx.translate(Math.round(x), Math.round(y - hover));
   ctx.scale(faceLeft ? -sizeScale : sizeScale, sizeScale);
+  if (pitch !== 0) ctx.rotate(pitch);
 
   // Subtle ambient elemental aura beneath wings (no shadowBlur!)
   const auraCol =
@@ -378,9 +382,9 @@ export function drawMountedDragon(
     drawAbyssalBody(ctx, time, flap, whip);
   }
 
-  // Hero Rider perched cleanly on dragon's back (layered 3D depth)
+  // Hero Rider perched cleanly on dragon's back (layered 3D depth; X is already mirrored by scale)
   ctx.save();
-  ctx.translate(faceLeft ? -2 : 2, -6);
+  ctx.translate(2, -6);
   // Flowing cape
   const capeWave = Math.sin(time * (moving ? 14 : 6)) * 2.5;
   ctx.fillStyle = cloakColor;
@@ -411,8 +415,8 @@ export function drawMountedDragon(
 
   // Render active 3D volumetric breath stream in world coords from dragon's jaw!
   if (breathActive) {
-    const jawX = x + Math.cos(breathAngle) * 18;
-    const jawY = y - hover - 2 + Math.sin(breathAngle) * 10;
+    const jawX = x + Math.cos(breathAngle) * 20;
+    const jawY = y - hover - 2 + Math.sin(breathAngle) * 12;
     drawDragonBreathStream(ctx, jawX, jawY, breathAngle, time, dragonId, DRAGONS[dragonId].skill1.radius);
   }
 }

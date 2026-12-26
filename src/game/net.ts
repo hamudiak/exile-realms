@@ -580,9 +580,18 @@ export class NetManager {
         existing.characterClass = payload.characterClass === 'support' ? 'support' : 'damage_dealer';
         existing.mountedDragonId = payload.mountedDragonId ?? null;
         existing.mountLevel = payload.mountLevel ?? 1;
+        existing.moveAngle = typeof payload.moveAngle === 'number' ? payload.moveAngle : existing.moveAngle;
+        existing.faceLeft = typeof payload.faceLeft === 'boolean' ? payload.faceLeft : existing.faceLeft;
         existing.dragonBreathing = !!payload.dragonBreathing;
-        existing.dragonBreathAngle = payload.dragonBreathAngle ?? 0;
-        existing.dragonTailWhip = payload.dragonTailWhip ?? 0;
+        if (payload.dragonBreathing) {
+          existing.dragonBreathAngle = payload.dragonBreathAngle ?? existing.dragonBreathAngle ?? 0;
+          existing.dragonBreathUntil = now + 900;
+        } else {
+          existing.dragonBreathUntil = 0;
+        }
+        if (typeof payload.dragonTailWhip === 'number' && payload.dragonTailWhip > 0) {
+          existing.dragonTailWhip = Math.max(existing.dragonTailWhip ?? 0, payload.dragonTailWhip);
+        }
         existing.lastSeen = now;
       } else {
         this.remotePlayers.set(payload.id, {
@@ -608,8 +617,11 @@ export class NetManager {
           characterClass: payload.characterClass === 'support' ? 'support' : 'damage_dealer',
           mountedDragonId: payload.mountedDragonId ?? null,
           mountLevel: payload.mountLevel ?? 1,
+          moveAngle: typeof payload.moveAngle === 'number' ? payload.moveAngle : undefined,
+          faceLeft: typeof payload.faceLeft === 'boolean' ? payload.faceLeft : (payload.facing === 1),
           dragonBreathing: !!payload.dragonBreathing,
           dragonBreathAngle: payload.dragonBreathAngle ?? 0,
+          dragonBreathUntil: payload.dragonBreathing ? now + 900 : 0,
           dragonTailWhip: payload.dragonTailWhip ?? 0,
           lastSeen: now,
           anim: 0,
@@ -969,11 +981,12 @@ export class NetManager {
     hp: number; maxHp: number; mana: number; maxMana: number; shield: number;
     level: number; pvpProtected: boolean; alive: boolean;
     mountedDragonId?: DragonId | null; mountLevel?: number;
+    moveAngle?: number; faceLeft?: boolean;
     dragonBreathing?: boolean; dragonBreathAngle?: number; dragonTailWhip?: number;
-  }) {
+  }, force = false) {
     if (!this.channel || !this.online) return;
     const now = performance.now();
-    if (now - this.lastSend < 66) return;
+    if (!force && now - this.lastSend < 66) return;
     this.lastSend = now;
     this.channel.send({
       type: 'broadcast',
@@ -1236,9 +1249,16 @@ export class NetManager {
       }
       p.x += (p.targetX - p.x) * Math.min(1, dt * 10);
       p.y += (p.targetY - p.y) * Math.min(1, dt * 10);
+      if (p.moving && p.moveAngle === undefined && Math.hypot(p.targetX - p.x, p.targetY - p.y) > 1) {
+        p.moveAngle = Math.atan2(p.targetY - p.y, p.targetX - p.x);
+      }
       if (p.moving) p.anim += dt * 10;
       else p.anim = 0;
       p.hitFlash = Math.max(0, p.hitFlash - dt);
+      p.dragonTailWhip = Math.max(0, (p.dragonTailWhip ?? 0) - dt);
+      if (p.dragonBreathing && p.dragonBreathUntil && now > p.dragonBreathUntil) {
+        p.dragonBreathing = false;
+      }
     }
   }
 
