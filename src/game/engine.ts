@@ -217,6 +217,7 @@ export class GameEngine {
   sprites: SpriteBank;
   audio: SoundEngine;
   private lastFrameDt = 0.016;
+  private minimapTimer = 0;
   private lastDayNightPhase: DayNightPhase = 'morning';
   private nightThreatSpawnTimer = 8;
   private recentSupportSkillId: SkillId | null = null;
@@ -1425,6 +1426,9 @@ export class GameEngine {
 
   setMobileMode(enabled: boolean) {
     this.mobileMode = enabled;
+    if (enabled && Math.abs(this.targetZoom - 1.0) < 0.01) {
+      this.targetZoom = 0.88; // ~14% wider viewport on phones for clearer gameplay visibility
+    }
     this.net.setMeta(enabled ? 'mobile' : 'pc', this.characterClass);
     if (!this.soloServerMode && this.net.online) {
       this.net.updateServerPresence(this.world.id, this.level);
@@ -2560,7 +2564,7 @@ export class GameEngine {
   handleResize = () => {
     this.cssW = Math.max(320, window.innerWidth);
     this.cssH = Math.max(240, window.innerHeight);
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = Math.min(window.devicePixelRatio || 1, this.mobileMode ? 1.25 : 1.75);
     this.overlayCanvas.width = Math.round(this.cssW * dpr);
     this.overlayCanvas.height = Math.round(this.cssH * dpr);
     this.overlayCanvas.style.width = `${this.cssW}px`;
@@ -4525,12 +4529,16 @@ export class GameEngine {
       this.inventory.push(l.item);
       this.groundLoot.splice(idx, 1);
       this.audio.playClick();
-      this.spawnFloat(this.player.x, this.player.y - 24, `+ ${l.item.name}`, l.color, 0.9);
+      if (this.floatingTexts.length < 6) {
+        this.spawnFloat(this.player.x, this.player.y - 24, `+ ${l.item.name}`, l.color, 0.85);
+      }
     } else if (l.kind === 'currency' && l.currency) {
       this.currency[l.currency] += l.amount ?? 1;
       this.groundLoot.splice(idx, 1);
       this.audio.playLoot('currency');
-      this.spawnFloat(l.x, l.y - 10, `+${l.amount ?? 1} ${CURRENCY_INFO[l.currency].short}`, '#f0cf86', 0.9);
+      if (this.floatingTexts.length < 6) {
+        this.spawnFloat(l.x, l.y - 10, `+${l.amount ?? 1} ${CURRENCY_INFO[l.currency].short}`, '#f0cf86', 0.85);
+      }
     } else if (l.kind === 'gem' && l.gemId) {
       this.gemStash.push(l.gemId);
       this.groundLoot.splice(idx, 1);
@@ -4600,11 +4608,11 @@ export class GameEngine {
       const a = Math.random() * Math.PI * 2;
       const color =
         item.rarity === 'unique' ? '#ef7f32' : item.rarity === 'rare' ? '#f5d76e' : item.rarity === 'magic' ? '#7ca4ff' : '#e2e8f0';
-      const beam = item.rarity === 'unique' ? '#ff7b29' : item.rarity === 'rare' ? '#ffe066' : undefined;
+      const beam = item.rarity === 'unique' ? '#ff7b29' : undefined;
       this.groundLoot.push({
         id: this.nextEntityId++, kind: 'item',
-        x, y, z: 4, vz: 68 + Math.random() * 26,
-        vx: Math.cos(a) * (24 + Math.random() * 18), vy: Math.sin(a) * (24 + Math.random() * 18),
+        x, y, z: 4, vz: 48 + Math.random() * 16,
+        vx: Math.cos(a) * (18 + Math.random() * 14), vy: Math.sin(a) * (18 + Math.random() * 14),
         item, label: item.name, color, beamColor: beam, life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0,
         ownerId: this.net.userId, ownerTeamId: this.net.teamId, ownerName: this.net.username,
         isBossDrop, protectedUntil: Date.now() + protectMs
@@ -5148,28 +5156,41 @@ export class GameEngine {
   }
 
   private spawnFloat(x: number, y: number, text: string, color: string, scale = 1) {
-    this.floatingTexts.push({ x, y, vy: -26, text, color, life: 0.92, maxLife: 0.92, scale });
+    const cap = this.mobileMode ? 12 : 22;
+    if (scale <= 1.0) {
+      for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
+        const ft = this.floatingTexts[i];
+        if (ft.life > ft.maxLife - 0.14 && Math.abs(ft.x - x) < 20 && Math.abs(ft.y - y) < 20) return;
+      }
+    }
+    if (this.floatingTexts.length >= cap) {
+      this.floatingTexts.splice(0, this.floatingTexts.length - cap + 1);
+    }
+    const clampedScale = Math.min(1.12, Math.max(0.82, scale));
+    this.floatingTexts.push({ x, y, vy: -18, text, color, life: 0.58, maxLife: 0.58, scale: clampedScale });
   }
 
   private burstParticles(x: number, y: number, color: string, count: number) {
-    const cap = this.mobileMode ? 140 : 300;
+    const cap = this.mobileMode ? 65 : 150;
+    const adjCount = this.mobileMode ? Math.max(1, Math.ceil(count * 0.5)) : count;
     if (this.particles.length >= cap) {
-      this.particles.splice(0, Math.min(count, this.particles.length));
+      this.particles.splice(0, Math.min(adjCount, this.particles.length));
     }
-    const spawnCnt = Math.min(count, Math.max(1, cap - this.particles.length));
+    const spawnCnt = Math.min(adjCount, Math.max(1, cap - this.particles.length));
     for (let i = 0; i < spawnCnt; i++) {
       const a = Math.random() * Math.PI * 2;
-      const spd = 22 + Math.random() * 58;
+      const spd = 22 + Math.random() * 52;
       this.particles.push({
-        x, y, vx: Math.cos(a) * spd, vy: Math.sin(a) * spd - 14,
-        size: Math.random() < 0.4 ? 2 : 1, color,
-        life: 0.28 + Math.random() * 0.3, maxLife: 0.58, gravity: 75, glow: true
+        x, y, vx: Math.cos(a) * spd, vy: Math.sin(a) * spd - 12,
+        size: Math.random() < 0.35 ? 2 : 1, color,
+        life: 0.24 + Math.random() * 0.22, maxLife: 0.46, gravity: 75, glow: true
       });
     }
   }
 
   private seedAmbientParticles() {
-    for (let i = 0; i < 40; i++) {
+    const n = this.mobileMode ? 12 : 24;
+    for (let i = 0; i < n; i++) {
       this.spawnAmbientParticle(this.camX + Math.random() * this.logicalW, this.camY + Math.random() * this.logicalH);
     }
   }
@@ -6807,21 +6828,24 @@ export class GameEngine {
     // 1. Lazy chunked static terrain (blits only visible chunks for 10x maps!)
     drawWorldTerrain(ctx, this.world, cx, cy, this.logicalW, this.logicalH);
 
-    // 2. Animated water/lava/void ripples
+    // 2. Animated water/lava/void ripples (skip tiny ripples when zoomed out on mobile)
     const mapDef = MAPS[this.world.id];
-    const startTx = Math.max(0, Math.floor(cx / 16));
-    const endTx = Math.min(this.world.width - 1, Math.ceil((cx + this.logicalW) / 16));
-    const startTy = Math.max(0, Math.floor(cy / 16));
-    const endTy = Math.min(this.world.height - 1, Math.ceil((cy + this.logicalH) / 16));
-    for (let ty = startTy; ty <= endTy; ty++) {
-      for (let tx = startTx; tx <= endTx; tx++) {
-        if (this.world.tiles[ty * this.world.width + tx] === 'water') {
-          const rx = tx * 16 - cx, ry = ty * 16 - cy;
-          const wave = Math.sin(this.time * 3.5 + ty * 0.9 + tx * 0.5);
-          ctx.fillStyle = mapDef.waterMid;
-          ctx.fillRect(rx + 2, ry + 3 + Math.round(wave * 2), 6, 1);
-          ctx.fillRect(rx + 8, ry + 10 - Math.round(wave * 2), 5, 1);
-          if (wave > 0.65) { ctx.fillStyle = mapDef.waterFoam; ctx.fillRect(rx + 5, ry + 6, 4, 1); }
+    if (!(this.mobileMode && this.currentZoom < 0.85)) {
+      const qTime = Math.floor(this.time * 8) * 0.125;
+      const startTx = Math.max(0, Math.floor(cx / 16));
+      const endTx = Math.min(this.world.width - 1, Math.ceil((cx + this.logicalW) / 16));
+      const startTy = Math.max(0, Math.floor(cy / 16));
+      const endTy = Math.min(this.world.height - 1, Math.ceil((cy + this.logicalH) / 16));
+      for (let ty = startTy; ty <= endTy; ty++) {
+        for (let tx = startTx; tx <= endTx; tx++) {
+          if (this.world.tiles[ty * this.world.width + tx] === 'water') {
+            const rx = tx * 16 - cx, ry = ty * 16 - cy;
+            const wave = Math.sin(qTime * 3.5 + ty * 0.9 + tx * 0.5);
+            ctx.fillStyle = mapDef.waterMid;
+            ctx.fillRect(rx + 2, ry + 3 + Math.round(wave * 2), 6, 1);
+            ctx.fillRect(rx + 8, ry + 10 - Math.round(wave * 2), 5, 1);
+            if (wave > 0.65) { ctx.fillStyle = mapDef.waterFoam; ctx.fillRect(rx + 5, ry + 6, 4, 1); }
+          }
         }
       }
     }
@@ -6962,12 +6986,16 @@ export class GameEngine {
         draw: () => {
           const lx = Math.round(l.x - cx), ly = Math.round(l.y - cy - l.z);
           const blinkAlpha = l.life < 5 ? 0.35 + 0.65 * Math.abs(Math.sin(this.time * 10)) : 1;
+          const showSlimBeam =
+            !!l.beamColor &&
+            (l.item?.rarity === 'unique' || l.currency === 'crypton' || l.kind === 'summon_skill' || !!l.isBossDrop);
           ctx.save();
           if (blinkAlpha < 0.99) ctx.globalAlpha = blinkAlpha;
-          if (l.beamColor) {
-            ctx.save(); ctx.fillStyle = l.beamColor;
-            ctx.globalAlpha = (0.28 + Math.sin(this.time * 6) * 0.1) * blinkAlpha; ctx.fillRect(lx - 2, ly - 58, 4, 58);
-            ctx.globalAlpha = 0.55 * blinkAlpha; ctx.fillRect(lx - 1, ly - 58, 2, 58); ctx.restore();
+          if (showSlimBeam) {
+            ctx.globalAlpha = 0.24 * blinkAlpha;
+            ctx.fillStyle = l.beamColor!;
+            ctx.fillRect(lx - 1, ly - 22, 1.5, 22);
+            ctx.globalAlpha = blinkAlpha;
           }
           if (l.kind === 'hp_globe') { ctx.fillStyle = '#e04248'; ctx.fillRect(lx - 2, ly - 4, 4, 4); }
           else if (l.kind === 'mana_globe') { ctx.fillStyle = '#3c8ce8'; ctx.fillRect(lx - 2, ly - 4, 4, 4); }
@@ -7267,22 +7295,22 @@ export class GameEngine {
       ctx.restore();
     }
 
-    // 5. Projectiles & Lightning Arcs
+    // 5. Projectiles & Lightning Arcs (skip save/restore for unrotated projectiles)
     for (const pr of this.projectiles) {
       const px = Math.round(pr.x - cx), py = Math.round(pr.y - cy);
-      ctx.save();
       if (pr.fromPlayer && (pr.kind === 'arrow' || pr.kind === 'fire_arrow' || pr.kind === 'spirit_arrow')) {
         const a = Math.atan2(pr.vy, pr.vx);
+        ctx.save();
         ctx.translate(px, py); ctx.rotate(a);
         ctx.fillStyle = '#121216'; ctx.fillRect(-5, -1, 10, 3);
         ctx.fillStyle = pr.color; ctx.fillRect(-4, 0, 8, 1);
         ctx.fillStyle = '#fff'; ctx.fillRect(2, -1, 2, 3);
+        ctx.restore();
       } else {
         ctx.fillStyle = '#121216'; ctx.fillRect(px - 3, py - 3, 6, 6);
         ctx.fillStyle = pr.color; ctx.fillRect(px - 2, py - 2, 4, 4);
         ctx.fillStyle = '#fff'; ctx.fillRect(px - 1, py - 1, 2, 2);
       }
-      ctx.restore();
     }
     for (const arc of this.lightningArcs) {
       ctx.save(); ctx.strokeStyle = arc.color; ctx.lineWidth = 2; ctx.globalAlpha = arc.life / arc.maxLife;
@@ -7291,34 +7319,38 @@ export class GameEngine {
       ctx.stroke(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.stroke(); ctx.restore();
     }
 
-    // 6. Particles (including tumbling leaves)
+    // 6. Particles (single save/restore outside loop for crisp high FPS!)
+    ctx.save();
     for (const p of this.particles) {
       const px = Math.round(p.x - cx), py = Math.round(p.y - cy);
-      ctx.save(); ctx.globalAlpha = Math.max(0, Math.min(1, p.life / p.maxLife));
+      ctx.globalAlpha = Math.max(0, Math.min(1, p.life / p.maxLife));
       ctx.fillStyle = p.color;
       if (p.leaf) {
+        ctx.save();
         ctx.translate(px, py); ctx.rotate(p.rot ?? 0);
         ctx.fillRect(-1, -1, 3, 2);
+        ctx.restore();
       } else {
         ctx.fillRect(px, py, p.size, p.size);
       }
-      ctx.restore();
     }
+    ctx.restore();
 
-    // 7. Soft additive glows
+    // 7. Fast concentric additive glows (no per-frame createRadialGradient churn!)
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     for (const p of this.world.props) {
       if (!p.glowColor || !p.glowRadius) continue;
       if (p.type.startsWith('shrine_') && p.used) continue;
+      if (this.mobileMode && p.type !== 'void_breach_portal' && p.type !== 'void_exit_portal' && p.type !== 'map_portal') continue;
       if (p.x < cx - 90 || p.x > cx + this.logicalW + 90 || p.y < cy - 90 || p.y > cy + this.logicalH + 90) continue;
       const gx = p.x - cx, gy = p.y - cy - 10;
-      const r = p.glowRadius * (1 + Math.sin(this.time * (p.type === 'void_breach_portal' ? 7 : 4) + p.id) * 0.1);
-      const grad = ctx.createRadialGradient(gx, gy, 2, gx, gy, r);
-      grad.addColorStop(0, p.glowColor + '66');
-      grad.addColorStop(0.5, p.glowColor + '22');
-      grad.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(gx, gy, r, 0, Math.PI * 2); ctx.fill();
+      const r = p.glowRadius * (p.type === 'void_breach_portal' ? 1 + Math.sin(this.time * 6 + p.id) * 0.08 : 0.9);
+      ctx.fillStyle = p.glowColor;
+      ctx.globalAlpha = 0.08;
+      ctx.beginPath(); ctx.arc(gx, gy, r * 0.85, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 0.16;
+      ctx.beginPath(); ctx.arc(gx, gy, r * 0.42, 0, Math.PI * 2); ctx.fill();
     }
     ctx.restore();
 
@@ -7355,58 +7387,83 @@ export class GameEngine {
       octx.fillRect(ux - 15, uy - 1, Math.max(1, (u.hp / u.maxHp) * 30), 2);
     }
 
-    // Enemy Levels, Names & Boss Bars (razor sharp!)
+    // Enemy Levels, Names & Boss Bars (decluttered on mobile for undamaged normal mobs)
     for (const e of this.world.enemies) {
       if (e.dead || e.rarity === 'elite_boss') continue;
       if (e.x < cx - 40 || e.x > cx + this.logicalW + 40 || e.y < cy - 50 || e.y > cy + this.logicalH + 40) continue;
+      const hideMobText = this.mobileMode && e.rarity === 'normal' && e.hp >= e.maxHp;
+      if (hideMobText) continue;
       const ex = toScreenX(e.x), ey = toScreenY(e.y - e.radius - (e.rarity === 'miniboss' ? 24 : 15));
-      octx.font = e.rarity === 'miniboss' ? '700 11px Inter, system-ui, sans-serif' : '600 10px Inter, system-ui, sans-serif';
-      const label = e.rarity === 'miniboss' ? `★ ${e.name} (Lv.${e.level})` : `Lv.${e.level}`;
-      octx.fillStyle = 'rgba(0,0,0,0.8)';
-      octx.fillText(label, ex + 1, ey + 1);
-      octx.fillStyle = e.rarity === 'miniboss' ? '#ffae42' : e.rarity === 'rare' ? '#f5d76e' : e.rarity === 'magic' ? '#82b0ff' : '#f1f5f9';
-      octx.fillText(label, ex, ey);
+      if (!(this.mobileMode && e.rarity === 'normal')) {
+        octx.font = e.rarity === 'miniboss' ? '700 10.5px Inter, system-ui, sans-serif' : '600 9.5px Inter, system-ui, sans-serif';
+        const label = e.rarity === 'miniboss' ? `★ ${e.name} (Lv.${e.level})` : `Lv.${e.level}`;
+        octx.fillStyle = 'rgba(0,0,0,0.78)';
+        octx.fillText(label, ex + 1, ey + 1);
+        octx.fillStyle = e.rarity === 'miniboss' ? '#ffae42' : e.rarity === 'rare' ? '#f5d76e' : e.rarity === 'magic' ? '#82b0ff' : '#f1f5f9';
+        octx.fillText(label, ex, ey);
+      }
       if (e.hp < e.maxHp || e.rarity !== 'normal') {
-        const bw = e.rarity === 'miniboss' ? 62 : e.rarity === 'rare' ? 46 : 34;
-        octx.fillStyle = 'rgba(12,12,16,0.9)';
-        octx.fillRect(ex - bw / 2 - 1, ey + 7, bw + 2, 5);
+        const bw = e.rarity === 'miniboss' ? 54 : e.rarity === 'rare' ? 40 : 30;
+        octx.fillStyle = 'rgba(12,12,16,0.86)';
+        octx.fillRect(ex - bw / 2 - 1, ey + 6, bw + 2, 4);
         octx.fillStyle = e.rarity === 'miniboss' ? '#ff8b2e' : e.rarity === 'rare' ? '#f5c742' : '#e04248';
-        octx.fillRect(ex - bw / 2, ey + 8, Math.max(1, (e.hp / e.maxHp) * bw), 3);
+        octx.fillRect(ex - bw / 2, ey + 7, Math.max(1, (e.hp / e.maxHp) * bw), 2);
       }
     }
 
-    // Crisp Loot Nameplates with vertical de-overlap, [DUPLICATE] & Team Protection countdowns!
+    // Minimalist Cached Loot Labels (capped 5 mobile / 10 desktop to keep combat clear!)
+    const maxLabels = this.mobileMode ? 5 : 10;
     const labelRects: { x: number; y: number; w: number; h: number }[] = [];
     const visLoot = this.groundLoot
-      .filter((l) => l.label && l.kind !== 'hp_globe' && l.kind !== 'mana_globe')
-      .filter((l) => l.x >= cx - 40 && l.x <= cx + this.logicalW + 40 && l.y >= cy - 30 && l.y <= cy + this.logicalH + 30)
-      .sort((a, b) => a.y - b.y);
-    octx.font = '600 11px Inter, system-ui, sans-serif';
+      .filter((l) => {
+        if (!l.label || l.kind === 'hp_globe' || l.kind === 'mana_globe') return false;
+        if (l.x < cx - 32 || l.x > cx + this.logicalW + 32 || l.y < cy - 26 || l.y > cy + this.logicalH + 26) return false;
+        if (this.hoveredLoot === l) return true;
+        const highTier = l.item?.rarity === 'unique' || l.item?.rarity === 'rare' || l.kind === 'summon_skill' || l.kind === 'gem' || l.kind === 'currency' || !!l.isBossDrop;
+        if (highTier) return true;
+        return Math.hypot(l.x - this.player.x, l.y - this.player.y) <= 65;
+      })
+      .sort((a, b) => {
+        const ap = a === this.hoveredLoot ? 3 : a.item?.rarity === 'unique' || a.isBossDrop ? 2 : 0;
+        const bp = b === this.hoveredLoot ? 3 : b.item?.rarity === 'unique' || b.isBossDrop ? 2 : 0;
+        if (ap !== bp) return bp - ap;
+        return Math.hypot(a.x - this.player.x, a.y - this.player.y) - Math.hypot(b.x - this.player.x, b.y - this.player.y);
+      })
+      .slice(0, maxLabels);
+    octx.font = this.mobileMode ? '600 8.5px Inter, system-ui, sans-serif' : '600 9.5px Inter, system-ui, sans-serif';
+    const th = this.mobileMode ? 13 : 14;
     for (const l of visLoot) {
       const elig = this.canPickupLoot(l);
       const text = !elig.ok && elig.reason
         ? `${l.label} • ${elig.reason}`
         : l.isDuplicate
-        ? `${l.label} (Exact Duplicate)`
+        ? `${l.label} (Dup)`
         : l.label;
-      const tw = octx.measureText(text).width + 16;
-      const th = 20;
+      if (l._cachedLabel !== text) {
+        l._cachedLabel = text;
+        l._cachedW = Math.ceil(octx.measureText(text).width) + 10;
+      }
+      const tw = l._cachedW ?? 48;
       let rx = Math.round(toScreenX(l.x) - tw / 2);
-      let ry = Math.round(toScreenY(l.y - l.z - 16) - th / 2);
-      rx = Math.max(6, Math.min(this.cssW - tw - 6, rx));
-      for (let g = 0; g < 10; g++) {
-        const hit = labelRects.find((r) => !(rx + tw + 4 < r.x || rx > r.x + r.w + 4 || ry + th + 2 < r.y || ry > r.y + r.h + 2));
+      let ry = Math.round(toScreenY(l.y - l.z - 14) - th / 2);
+      rx = Math.max(4, Math.min(this.cssW - tw - 4, rx));
+      for (let g = 0; g < 6; g++) {
+        const hit = labelRects.find((r) => !(rx + tw + 3 < r.x || rx > r.x + r.w + 3 || ry + th + 2 < r.y || ry > r.y + r.h + 2));
         if (!hit) break;
-        ry = hit.y - th - 3;
+        ry = hit.y - th - 2;
       }
       labelRects.push({ x: rx, y: ry, w: tw, h: th });
       const hovered = this.hoveredLoot === l;
-      octx.fillStyle = hovered ? 'rgba(34, 28, 20, 0.96)' : 'rgba(11, 14, 22, 0.88)';
+      const blink = l.life < 5 ? 0.35 + 0.65 * Math.abs(Math.sin(this.time * 10)) : 1;
+      octx.save();
+      if (blink < 0.99) octx.globalAlpha = blink;
+      octx.fillStyle = hovered ? 'rgba(34, 28, 20, 0.9)' : 'rgba(10, 13, 22, 0.72)';
       octx.strokeStyle = hovered ? '#ffffff' : l.color;
-      octx.lineWidth = hovered ? 1.8 : 1.1;
-      octx.beginPath(); octx.roundRect(rx, ry, tw, th, 4); octx.fill(); octx.stroke();
+      octx.lineWidth = hovered ? 1.3 : 0.8;
+      octx.beginPath(); octx.roundRect(rx, ry, tw, th, 3); octx.fill(); octx.stroke();
       octx.fillStyle = l.color;
       octx.fillText(text, rx + tw / 2, ry + th / 2 + 0.5);
+      octx.restore();
     }
 
     // Remote Player HD Nameplates (with enemy/ally/team badges!)
@@ -7464,16 +7521,19 @@ export class GameEngine {
       }
     }
 
-    // Crisp Floating Damage / Heal Numbers
-    for (const ft of this.floatingTexts) {
-      const fx = toScreenX(ft.x), fy = toScreenY(ft.y);
+    // Lighter Floating Damage / Heal Numbers (smaller, faster fade, single loop save)
+    if (this.floatingTexts.length > 0) {
+      const basePx = this.mobileMode ? 10 : 11;
       octx.save();
-      octx.globalAlpha = Math.min(1, (ft.life / ft.maxLife) * 1.6);
-      octx.font = `700 ${Math.round(13 * ft.scale)}px Inter, system-ui, sans-serif`;
-      octx.fillStyle = 'rgba(0,0,0,0.85)';
-      octx.fillText(ft.text, fx + 1, fy + 1);
-      octx.fillStyle = ft.color;
-      octx.fillText(ft.text, fx, fy);
+      for (const ft of this.floatingTexts) {
+        const fx = toScreenX(ft.x), fy = toScreenY(ft.y);
+        octx.globalAlpha = Math.min(0.92, (ft.life / ft.maxLife) * 1.45);
+        octx.font = `700 ${Math.round(basePx * ft.scale)}px Inter, system-ui, sans-serif`;
+        octx.fillStyle = 'rgba(0,0,0,0.72)';
+        octx.fillText(ft.text, fx + 1, fy + 1);
+        octx.fillStyle = ft.color;
+        octx.fillText(ft.text, fx, fy);
+      }
       octx.restore();
     }
 
@@ -7527,17 +7587,17 @@ export class GameEngine {
       octx.fillStyle = ng;
       octx.fillRect(0, 0, this.cssW, this.cssH);
 
-      // Undulating creeping night shade tendrils circling the edge of vision
+      // Undulating creeping night shade tendrils circling the edge of vision (optimized!)
       if (ni > 0.25) {
-        const lobes = this.mobileMode ? 6 : 9;
+        const lobes = this.mobileMode ? 2 : 4;
         for (let i = 0; i < lobes; i++) {
           const ang = this.time * 0.22 + (i * Math.PI * 2) / lobes;
           const dist = sightOuter * (0.76 + Math.sin(this.time * 1.4 + i * 2.1) * 0.12);
           const lx = pscrX + Math.cos(ang) * dist;
           const ly = pscrY + Math.sin(ang) * dist * 0.78;
-          const rad = 115 + Math.sin(this.time * 1.9 + i) * 24;
+          const rad = 120 + Math.sin(this.time * 1.9 + i) * 20;
           const sg = octx.createRadialGradient(lx, ly, 12, lx, ly, rad);
-          sg.addColorStop(0, `rgba(4, 2, 16, ${(0.52 * ni).toFixed(2)})`);
+          sg.addColorStop(0, `rgba(4, 2, 16, ${(0.5 * ni).toFixed(2)})`);
           sg.addColorStop(1, 'rgba(4, 2, 16, 0)');
           octx.fillStyle = sg;
           octx.beginPath();
@@ -7587,7 +7647,11 @@ export class GameEngine {
       octx.fillRect(0, 0, this.cssW, this.cssH);
     }
 
-    this.renderMinimap();
+    this.minimapTimer += this.lastFrameDt;
+    if (this.minimapTimer >= 0.1) {
+      this.minimapTimer = 0;
+      this.renderMinimap();
+    }
   }
 
   toggleJumpscares(): boolean {

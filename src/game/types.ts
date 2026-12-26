@@ -593,6 +593,8 @@ export interface GroundLoot {
   isBossDrop?: boolean;
   protectedUntil?: number; // epoch ms
   worldDropId?: string; // persistent Supabase world_drops UUID (combat-log drop)
+  _cachedLabel?: string;
+  _cachedW?: number;
 }
 
 export interface Afterimage {

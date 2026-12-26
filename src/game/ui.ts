@@ -728,11 +728,30 @@ export class GameUI {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f' }));
     }, { passive: false });
 
-    // Mobile Fullscreen toggle buttons (HUD + Title menu)
+    // Mobile Fullscreen & Collapsible Drawer / Minimap toggles
     document.getElementById('btn-fullscreen')?.addEventListener('click', () => this.toggleMobileFullscreen());
     document.getElementById('btn-title-fullscreen')?.addEventListener('click', () => this.toggleMobileFullscreen());
     document.addEventListener('fullscreenchange', () => this.syncFullscreenUi());
     document.addEventListener('webkitfullscreenchange', () => this.syncFullscreenUi());
+
+    const topRight = document.getElementById('hud-topright');
+    const mobMenuBtn = document.getElementById('btn-mobile-menu');
+    mobMenuBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!topRight) return;
+      const open = topRight.classList.toggle('mobile-menu-open');
+      mobMenuBtn.classList.toggle('active', open);
+    });
+    document.querySelectorAll('.mob-drawer-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        topRight?.classList.remove('mobile-menu-open');
+        mobMenuBtn?.classList.remove('active');
+      });
+    });
+    const mmWrap = document.getElementById('minimap-wrap');
+    mmWrap?.addEventListener('click', () => {
+      if (this.engine.mobileMode) mmWrap.classList.toggle('mobile-mm-collapsed');
+    });
 
     // Show mobile fullscreen button on title screen immediately if on mobile/tablet/iPhone
     if (this.isMobileDevice()) {
@@ -963,7 +982,9 @@ export class GameUI {
     document.getElementById('tp-dot')!.style.background = snap.territoryColor;
     document.getElementById('tp-name')!.textContent = snap.territoryName;
     document.getElementById('tp-lv')!.textContent = snap.territoryLv;
-    document.getElementById('tp-online')!.textContent = snap.soloServerMode
+    document.getElementById('tp-online')!.textContent = this.engine.mobileMode
+      ? (snap.soloServerMode ? '🔒 Solo' : `S#${snap.serverShard} (${snap.serverPlayerCount}/${snap.serverMaxPlayers})`)
+      : snap.soloServerMode
       ? `🔒 Private Solo (1/1)`
       : `● Server #${snap.serverShard} • ${snap.serverPlayerCount}/${snap.serverMaxPlayers} Online`;
 
@@ -975,8 +996,10 @@ export class GameUI {
       const lbl = document.getElementById('dn-label');
       const bon = document.getElementById('dn-bonus');
       if (ico) ico.textContent = dn.phase === 'night' ? '🌙' : dn.phase === 'dusk' ? '🌇' : dn.phase === 'dawn' ? '🌅' : '☀';
-      if (lbl) lbl.textContent = dn.label;
-      if (bon) bon.textContent = dn.isNight ? 'Shades • Hidden Threats' : `+${dn.luckBonusPct}% Luck`;
+      if (lbl) lbl.textContent = this.engine.mobileMode ? (dn.phase === 'day' ? 'Day' : dn.phase === 'night' ? 'Night' : dn.label) : dn.label;
+      if (bon) bon.textContent = this.engine.mobileMode
+        ? (dn.isNight ? 'Danger' : `+${dn.luckBonusPct}%`)
+        : (dn.isNight ? 'Shades • Hidden Threats' : `+${dn.luckBonusPct}% Luck`);
     }
 
     const srvBtn = document.getElementById('btn-server-mode');

@@ -107,17 +107,19 @@
             <button class="hud-btn chat-toggle-btn" id="btn-chat" type="button" data-tip-title="Global Chat (Enter)" data-tip-body="Click or press Enter for global chat (50-message session history). Hold V (PC) or long-press screen (Mobile) for Quick Chat wheel."><span>💬</span><span class="hb-key">↵</span></button>
           </div>
 
-          <div class="territory-pill" id="territory-pill" data-tip-title="Current Territory & Online Players" data-tip-body="Each map has 5 themed territories. Right-click another player to Friend, Team, Ally, Flag Enemy, or Trade.">
-            <span class="tp-dot" id="tp-dot"></span>
-            <span id="tp-name">Whispering Meadows</span>
-            <span class="tp-lv" id="tp-lv">Lv. 1–2</span>
-            <span class="tp-online" id="tp-online">● 1 Online</span>
-          </div>
+          <div class="topleft-pills-row">
+            <div class="territory-pill" id="territory-pill" data-tip-title="Current Territory & Online Players" data-tip-body="Each map has 5 themed territories. Right-click another player to Friend, Team, Ally, Flag Enemy, or Trade.">
+              <span class="tp-dot" id="tp-dot"></span>
+              <span id="tp-name">Whispering Meadows</span>
+              <span class="tp-lv" id="tp-lv">Lv. 1–2</span>
+              <span class="tp-online" id="tp-online">● 1 Online</span>
+            </div>
 
-          <div class="territory-pill daynight-pill" id="daynight-pill" data-tip-title="Day & Night Cycle" data-tip-body="Morning/Day grants +25% Luck (Item Rarity) & calmer wilds. Night shrouds vision in creeping shades, unleashes deadly chasing phantoms, and hides stalking threats from the minimap!">
-            <span id="dn-icon">☀</span>
-            <span id="dn-label">Morning</span>
-            <span class="dn-bonus" id="dn-bonus">+25% Luck</span>
+            <div class="territory-pill daynight-pill" id="daynight-pill" data-tip-title="Day & Night Cycle" data-tip-body="Morning/Day grants +25% Luck (Item Rarity) & calmer wilds. Night shrouds vision in creeping shades, unleashes deadly chasing phantoms, and hides stalking threats from the minimap!">
+              <span id="dn-icon">☀</span>
+              <span id="dn-label">Morning</span>
+              <span class="dn-bonus" id="dn-bonus">+25% Luck</span>
+            </div>
           </div>
 
           <div class="territory-pill hidden" id="team-pill" data-tip-title="Active Team (Cross-Map Sync)" data-tip-body="Teams persist across maps and inside the Void Sanctum. If the leader leaves with 2+ players left, a random new leader is chosen.">
@@ -143,19 +145,20 @@
 
         <div id="hud-topright">
           <div class="hud-buttons">
-            <button class="hud-btn" id="btn-bag" data-tip-title="Inventory & Crafting (B)" data-tip-body="Unlimited backpack! Equip items, filter by rarity, salvage gear, or craft with Currency Orbs."><span>🎒</span><span class="hb-key">B</span></button>
-            <button class="hud-btn" id="btn-tree" data-tip-title="Passive Skill Tree (T)" data-tip-body="1,271 upgrades across 3 combat wings + 100 Dragonrider / Ridables nodes, Cluster Wheels & outer Keystones."><span>✦</span><span class="hb-key">T</span><span class="hb-badge hidden" id="tree-badge">0</span></button>
-            <button class="hud-btn" id="btn-gems" data-tip-title="Support Gems (G)" data-tip-body="Link Support Gems to your active combat skills."><span>◆</span><span class="hb-key">G</span></button>
-            <button class="hud-btn" id="btn-summons" data-tip-title="Summons & Legions (U)" data-tip-body="8 earnable Summoning Races dropped by Bosses (10% / 20%). Keys 4–7."><span>♛</span><span class="hb-key">U</span><span class="hb-badge hidden" id="summon-badge" style="background:#7c3aed">0</span></button>
-            <button class="hud-btn" id="btn-quests" data-tip-title="Quest Log (J)" data-tip-body="Track and claim quest rewards."><span>📜</span><span class="hb-key">J</span><span class="hb-badge hidden" id="quest-badge" style="background:#059669">0</span></button>
-            <button class="hud-btn" id="btn-map" data-tip-title="Atlas Maps — 180 Realms (M)" data-tip-body="Explore 179 Atlas maps across 10 Sagas plus the scaling Co-op Void Sanctum! Search, filter & open Void Breaches with 100 Void Shards."><span>🗺</span><span class="hb-key">M</span></button>
-            <button class="hud-btn shop-hud-btn" id="btn-shop" data-tip-title="Mythical Crypton Shop (P)" data-tip-body="Spend volcanic Crypton (100% drop: 50–200 from Ultra Mythical Bosses) on Ridable Dragons, Lv.1–10 Upgrades, Mythic Skills & Gear!"><span>🔥</span><span class="hb-key">P</span></button>
-            <button class="hud-btn ride-hud-btn" id="btn-ride" data-tip-title="Mount / Dismount Dragon (H)" data-tip-body="Fly over water at 1.5× speed! Ground-only melee units cannot hit you. Replaces LMB & RMB/Q with Dragon Skills."><span>🐉</span><span class="hb-key">H</span></button>
-            <button class="hud-btn" id="btn-audio" data-tip-title="Toggle Audio (N)" data-tip-body="Mute/unmute ambient music, boss themes & SFX."><span>🔊</span><span class="hb-key">N</span></button>
-            <button class="hud-btn" id="btn-guide" data-tip-title="UI Guide / Tour" data-tip-body="Show labeled explanations over the HUD."><span>?</span><span class="hb-key">UI</span></button>
-            <button class="hud-btn mobile-only-btn hidden" id="btn-fullscreen" data-tip-title="Fullscreen Mode" data-tip-body="Enter or exit fullscreen mode on mobile/tablet."><span>⛶</span><span class="hb-key" id="fs-key-lbl">FS</span></button>
-            <button class="hud-btn server-mode-btn" id="btn-server-mode" type="button" data-tip-title="Switch to Private Solo Server" data-tip-body="Leave public servers and play privately where other players cannot join you."><span>🔒</span><span class="hb-key" id="srv-mode-lbl">Solo</span></button>
-            <button class="hud-btn" id="btn-logout" data-tip-title="Account / Sign Out" data-tip-body="Sign out of your cloud account."><span>⎋</span><span class="hb-key">Out</span></button>
+            <button class="hud-btn mob-keep" id="btn-bag" data-tip-title="Inventory & Crafting (B)" data-tip-body="Unlimited backpack! Equip items, filter by rarity, salvage gear, or craft with Currency Orbs."><span>🎒</span><span class="hb-key">B</span></button>
+            <button class="hud-btn mob-drawer-btn" id="btn-tree" data-tip-title="Passive Skill Tree (T)" data-tip-body="1,271 upgrades across 3 combat wings + 100 Dragonrider / Ridables nodes, Cluster Wheels & outer Keystones."><span>✦</span><span class="hb-key">T</span><span class="hb-badge hidden" id="tree-badge">0</span></button>
+            <button class="hud-btn mob-drawer-btn" id="btn-gems" data-tip-title="Support Gems (G)" data-tip-body="Link Support Gems to your active combat skills."><span>◆</span><span class="hb-key">G</span></button>
+            <button class="hud-btn mob-drawer-btn" id="btn-summons" data-tip-title="Summons & Legions (U)" data-tip-body="8 earnable Summoning Races dropped by Bosses (10% / 20%). Keys 4–7."><span>♛</span><span class="hb-key">U</span><span class="hb-badge hidden" id="summon-badge" style="background:#7c3aed">0</span></button>
+            <button class="hud-btn mob-drawer-btn" id="btn-quests" data-tip-title="Quest Log (J)" data-tip-body="Track and claim quest rewards."><span>📜</span><span class="hb-key">J</span><span class="hb-badge hidden" id="quest-badge" style="background:#059669">0</span></button>
+            <button class="hud-btn mob-drawer-btn" id="btn-map" data-tip-title="Atlas Maps — 180 Realms (M)" data-tip-body="Explore 179 Atlas maps across 10 Sagas plus the scaling Co-op Void Sanctum! Search, filter & open Void Breaches with 100 Void Shards."><span>🗺</span><span class="hb-key">M</span></button>
+            <button class="hud-btn shop-hud-btn mob-keep" id="btn-shop" data-tip-title="Mythical Crypton Shop (P)" data-tip-body="Spend volcanic Crypton (100% drop: 50–200 from Ultra Mythical Bosses) on Ridable Dragons, Lv.1–10 Upgrades, Mythic Skills & Gear!"><span>🔥</span><span class="hb-key">P</span></button>
+            <button class="hud-btn ride-hud-btn mob-drawer-btn" id="btn-ride" data-tip-title="Mount / Dismount Dragon (H)" data-tip-body="Fly over water at 1.5× speed! Ground-only melee units cannot hit you. Replaces LMB & RMB/Q with Dragon Skills."><span>🐉</span><span class="hb-key">H</span></button>
+            <button class="hud-btn mob-drawer-btn" id="btn-audio" data-tip-title="Toggle Audio (N)" data-tip-body="Mute/unmute ambient music, boss themes & SFX."><span>🔊</span><span class="hb-key">N</span></button>
+            <button class="hud-btn mob-drawer-btn" id="btn-guide" data-tip-title="UI Guide / Tour" data-tip-body="Show labeled explanations over the HUD."><span>?</span><span class="hb-key">UI</span></button>
+            <button class="hud-btn mobile-only-btn mob-keep hidden" id="btn-fullscreen" data-tip-title="Fullscreen Mode" data-tip-body="Enter or exit fullscreen mode on mobile/tablet."><span>⛶</span><span class="hb-key" id="fs-key-lbl">FS</span></button>
+            <button class="hud-btn server-mode-btn mob-drawer-btn" id="btn-server-mode" type="button" data-tip-title="Switch to Private Solo Server" data-tip-body="Leave public servers and play privately where other players cannot join you."><span>🔒</span><span class="hb-key" id="srv-mode-lbl">Solo</span></button>
+            <button class="hud-btn mob-drawer-btn" id="btn-logout" data-tip-title="Account / Sign Out" data-tip-body="Sign out of your cloud account."><span>⎋</span><span class="hb-key">Out</span></button>
+            <button class="hud-btn mobile-only-btn mob-keep hidden" id="btn-mobile-menu" type="button" data-tip-title="More Menus" data-tip-body="Toggle Skill Tree, Gems, Summons, Quests, Atlas Map, Audio, Guide & Server buttons."><span>☰</span><span class="hb-key">Menu</span></button>
           </div>
 
           <div class="glass-card minimap-wrap" id="minimap-wrap" data-tip-title="Territory Minimap" data-tip-body="Orange ◆ = Mini-Boss • Red = Elite Boss • Flashing Purple = Void Breach Portal (30s)! Scroll wheel zooms camera.">
@@ -185,8 +188,8 @@
               <div class="dock-label">Flasks</div>
               <div class="flask-group" id="flask-group"></div>
             </div>
-            <div class="dock-divider"></div>
-            <div class="dock-section">
+            <div class="dock-divider dock-skills-div"></div>
+            <div class="dock-section dock-skills-sec">
               <div class="dock-label">Skills</div>
               <div class="skill-group" id="skill-group"></div>
             </div>

@@ -249,6 +249,7 @@ export class ThreeEnemyRenderer {
   private dying: DyingEntry[] = [];
   private activeIds = new Map<number, RigJoints>();
   private enabled = false;
+  private hadVisible = true;
   private lastW = 1;
   private lastH = 1;
 
@@ -349,7 +350,7 @@ export class ThreeEnemyRenderer {
         powerPreference: 'high-performance'
       });
       this.renderer.setClearColor(0x000000, 0);
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobileMode ? 1.5 : 2));
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobileMode ? 1.0 : 1.5));
       this.enabled = true;
     } catch {
       this.renderer = null;
@@ -365,7 +366,7 @@ export class ThreeEnemyRenderer {
     if (!this.renderer) return;
     this.lastW = Math.max(1, cssW);
     this.lastH = Math.max(1, cssH);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobileMode ? 1.5 : 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobileMode ? 1.0 : 1.5));
     this.renderer.setSize(this.lastW, this.lastH, false);
   }
 
@@ -985,7 +986,7 @@ export class ThreeEnemyRenderer {
     for (const r of this.activeIds.values()) this.releaseRig(r);
     this.activeIds.clear();
 
-    const maxRigs = mobileMode ? 24 : 42;
+    const maxRigs = mobileMode ? 16 : 32;
     const padX = 72;
     const padY = 90;
     let count = 0;
@@ -1053,19 +1054,20 @@ export class ThreeEnemyRenderer {
         rig.aura.scale.setScalar((rig.spec.family === 'ultra' ? 1.25 : 0.95) * pulse);
       }
 
-      // Stealth Cloak, Hit Flash & Chill Material Tints
+      // Stealth Cloak, Hit Flash & Chill Material Tints (skip redundant dirty writes!)
       const alphaMult = e.stealthCloak ? (e.ghostAlerted ? 0.92 : 0.14) : e.opThreatKind === 'night_crawler' && e.burrowed ? 0.12 : 1;
+      const nextTransp = !!rig.spec.transparent || alphaMult < 0.99;
       for (let i = 0; i < rig.materials.length; i++) {
         const mat = rig.materials[i];
-        mat.transparent = rig.spec.transparent || alphaMult < 0.99;
-        mat.opacity = rig.baseOpacity[i] * alphaMult;
-        if (e.hitFlash > 0) {
-          mat.emissiveIntensity = Math.max(rig.baseEmissive[i], 1.65);
-        } else if (e.chillTimer > 0) {
-          mat.emissiveIntensity = Math.max(rig.baseEmissive[i], 0.5);
-        } else {
-          mat.emissiveIntensity = rig.baseEmissive[i];
-        }
+        const nextOp = rig.baseOpacity[i] * alphaMult;
+        const nextEm = e.hitFlash > 0
+          ? Math.max(rig.baseEmissive[i], 1.65)
+          : e.chillTimer > 0
+          ? Math.max(rig.baseEmissive[i], 0.5)
+          : rig.baseEmissive[i];
+        if (mat.transparent !== nextTransp) mat.transparent = nextTransp;
+        if (Math.abs(mat.opacity - nextOp) > 0.01) mat.opacity = nextOp;
+        if (Math.abs(mat.emissiveIntensity - nextEm) > 0.01) mat.emissiveIntensity = nextEm;
       }
     }
 
@@ -1090,6 +1092,14 @@ export class ThreeEnemyRenderer {
       }
     }
 
+    if (count === 0 && this.dying.length === 0) {
+      if (this.hadVisible) {
+        this.renderer.clear();
+        this.hadVisible = false;
+      }
+      return;
+    }
+    this.hadVisible = true;
     this.renderer.render(this.scene, this.camera);
   }
 
