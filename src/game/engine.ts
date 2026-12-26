@@ -352,10 +352,13 @@ export class GameEngine {
   onTradeSuccess: () => void = () => {};
   onTeamDismissed: () => void = () => {};
   onChatMessage: (msg: ChatMessagePayload) => void = () => {};
+  onServerPortalTransition: (phase: 'start' | 'arrive' | 'end', title: string, sub: string) => void = () => {};
 
   chatBubbles = new Map<string, { text: string; createdAt: number; duration: number; isQuick: boolean }>();
   quickWheelOpen = false;
   private guestIdReady: Promise<string> | null = null;
+  private serverSwitching = false;
+  private serverPortalFx: { x: number; y: number; timer: number; maxTimer: number; phase: 'out' | 'in' } | null = null;
 
   constructor(canvas: HTMLCanvasElement, overlayCanvas: HTMLCanvasElement, minimapCanvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -654,18 +657,76 @@ export class GameEngine {
   }
 
   async toggleSoloServerMode() {
-    if (!this.soloServerMode) {
-      if (this.net.userId) await leavePublicServer(this.net.userId);
-      await this.net.leaveServerChannel();
-      await this.net.leaveChannel();
-      this.soloServerMode = true;
-      this.net.online = false;
-      this.net.remotePlayers.clear();
-      this.net.serverRoster.clear();
-      this.onToast('🔒 Switched to Private Solo Server — other players cannot join you.', 'level');
+    if (this.serverSwitching || !this.started || this.dead) return;
+    this.serverSwitching = true;
+    const goingSolo = !this.soloServerMode;
+    const savedX = this.player.x;
+    const savedY = this.player.y;
+    const savedFacing = this.player.facing;
+    this.keys.clear();
+    this.mouse.downL = false;
+    this.mouse.downR = false;
+    this.player.vx = 0;
+    this.player.vy = 0;
+    this.pvpProtectTimer = Math.max(this.pvpProtectTimer, 5.5);
+
+    try {
+      // Phase 1: Spooky departure rift portal
+      this.serverPortalFx = { x: savedX, y: savedY, timer: 0.9, maxTimer: 0.9, phase: 'out' };
+      this.audio.playReaperToll();
+      this.audio.playVoidRift();
+      this.addShake(0.55, 3.6);
+      this.burstParticles(savedX, savedY - 8, '#c026d3', 28);
+      this.burstParticles(savedX, savedY - 8, '#ef4444', 16);
+      this.onServerPortalTransition(
+        'start',
+        goingSolo ? 'TEARING INTO PRIVATE REALM...' : 'CROSSING THE RIFT...',
+        goingSolo ? 'Sealing Private Solo Server' : 'Seeking Public Server (#1–#99)'
+      );
+      await new Promise((r) => setTimeout(r, 850));
+
+      // Phase 2: Perform actual server switch at peak darkness
+      if (goingSolo) {
+        if (this.net.userId) await leavePublicServer(this.net.userId);
+        await this.net.leaveServerChannel();
+        await this.net.leaveChannel();
+        this.soloServerMode = true;
+        this.net.online = false;
+        this.net.remotePlayers.clear();
+        this.net.serverRoster.clear();
+        this.onToast('🔒 Switched to Private Solo Server — other players cannot join you.', 'level');
+      } else {
+        await this.connectToPublicServer(this.world.id);
+      }
+
+      // Restore exact pre-switch coordinates (teleport right back where the player stood!)
+      this.player.x = savedX;
+      this.player.y = savedY;
+      this.player.facing = savedFacing;
+      this.repositionSummonsNearPlayer();
+      this.camX = this.player.x - this.logicalW / 2;
+      this.camY = this.player.y - this.logicalH / 2;
+      this.pvpProtectTimer = 5.0;
       this.onStateChange();
-    } else {
-      await this.connectToPublicServer(this.world.id);
+
+      // Phase 3: Spooky arrival teleport burst
+      this.serverPortalFx = { x: savedX, y: savedY, timer: 0.85, maxTimer: 0.85, phase: 'in' };
+      this.audio.playGhostWail();
+      this.audio.playVoidRift();
+      this.addShake(0.32, 3.2);
+      this.burstParticles(savedX, savedY - 8, '#d946ef', 24);
+      this.burstParticles(savedX, savedY - 8, '#38bdf8', 18);
+      this.burstParticles(savedX, savedY - 8, '#fde68a', 12);
+      this.spawnFloat(savedX, savedY - 30, '✦ RIFT ARRIVAL!', '#e879f9', 1.25);
+      this.onServerPortalTransition(
+        'arrive',
+        goingSolo ? 'PRIVATE REALM SEALED' : `ARRIVED ON SERVER #${this.serverShard}`,
+        'Materializing at previous location...'
+      );
+      await new Promise((r) => setTimeout(r, 750));
+    } finally {
+      this.onServerPortalTransition('end', '', '');
+      this.serverSwitching = false;
     }
   }
 
@@ -2320,7 +2381,7 @@ export class GameEngine {
   }
 
   applyPlayerAffliction(aff: PlayerAfflictionPayload) {
-    if (this.dead || this.pvpProtectTimer > 0 || this.isGuiUntargetable) return;
+    if (this.dead || this.pvpProtectTimer > 0 || this.isGuiUntargetable || this.serverSwitching) return;
     if (this.hasBuff('team_invuln')) {
       this.spawnFloat(this.player.x, this.player.y - 30, 'IMMUNE!', '#fde047', 1.0);
       return;
@@ -3850,7 +3911,7 @@ export class GameEngine {
   }
 
   private damagePlayer(raw: number) {
-    if (this.player.iFrames > 0 || this.pvpProtectTimer > 0 || this.isGuiUntargetable || this.dead) return;
+    if (this.player.iFrames > 0 || this.pvpProtectTimer > 0 || this.isGuiUntargetable || this.serverSwitching || this.dead) return;
     if (this.hasBuff('team_invuln')) {
       this.spawnFloat(this.player.x, this.player.y - 24, 'IMMUNE!', '#fde047', 1.1);
       this.burstParticles(this.player.x, this.player.y - 6, '#fde047', 6);
@@ -4237,8 +4298,26 @@ export class GameEngine {
     const manaMultRegen = this.hasBuff('clarity') ? 3.0 : 1;
     this.player.mana = Math.min(this.player.maxMana, this.player.mana + this.stats.manaRegen * manaMultRegen * dt);
 
+    // Server-switch spooky portal rift effect wisps
+    if (this.serverPortalFx) {
+      this.serverPortalFx.timer -= dt;
+      if (Math.random() < 0.7) {
+        const a = Math.random() * Math.PI * 2;
+        const r = 10 + Math.random() * 18;
+        this.particles.push({
+          x: this.serverPortalFx.x + Math.cos(a) * r,
+          y: this.serverPortalFx.y - 6 + Math.sin(a) * r * 0.6,
+          vx: this.serverPortalFx.phase === 'out' ? -Math.cos(a) * 28 : Math.cos(a) * 34,
+          vy: -18 - Math.random() * 20,
+          size: 2, color: Math.random() < 0.5 ? '#e879f9' : '#38bdf8',
+          life: 0.45, maxLife: 0.45, glow: true
+        });
+      }
+      if (this.serverPortalFx.timer <= 0) this.serverPortalFx = null;
+    }
+
     // Player movement with dust & smooth directional facing (disabled while any GUI is open)
-    if (this.isGuiUntargetable) {
+    if (this.isGuiUntargetable || this.serverSwitching) {
       this.player.vx = 0; this.player.vy = 0; this.player.anim = 0;
     } else if (this.player.dashTimer > 0) {
       this.player.dashTimer -= dt;
@@ -5504,9 +5583,44 @@ export class GameEngine {
         }
         if (this.hasBuff('invis')) ctx.globalAlpha = 0.34;
         else if (this.isGuiUntargetable) ctx.globalAlpha = 0.72;
+        let portalScaleX = recoil;
+        let portalScaleY = breathY;
+        if (this.serverPortalFx) {
+          const p = Math.max(0, Math.min(1, 1 - this.serverPortalFx.timer / this.serverPortalFx.maxTimer));
+          if (this.serverPortalFx.phase === 'out') {
+            ctx.globalAlpha = Math.max(0.05, 1 - p * 0.95);
+            portalScaleX *= 1 - p * 0.55;
+            portalScaleY *= 1 + p * 0.65;
+          } else {
+            ctx.globalAlpha = Math.max(0.15, p);
+            portalScaleX *= 0.45 + p * 0.55;
+            portalScaleY *= 1.55 - p * 0.55;
+          }
+          // In-world swirling spooky rift underneath the player
+          ctx.save();
+          const rx = dx, ry = dy - 3;
+          const ringR = this.serverPortalFx.phase === 'out' ? 12 + p * 18 : 26 - p * 8;
+          ctx.fillStyle = 'rgba(18, 4, 34, 0.78)';
+          ctx.beginPath(); ctx.ellipse(rx, ry, ringR, ringR * 0.56, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = '#c084fc'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.ellipse(rx, ry, ringR, ringR * 0.56, 0, 0, Math.PI * 2); ctx.stroke();
+          ctx.strokeStyle = '#ef4444'; ctx.lineWidth = 1.4;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath(); ctx.ellipse(rx, ry, ringR * 0.72, ringR * 0.4, 0, 0, Math.PI * 2); ctx.stroke();
+          ctx.setLineDash([]);
+          const beamAlpha = this.serverPortalFx.phase === 'out' ? p * 0.48 : (1 - p) * 0.55;
+          ctx.fillStyle = `rgba(217, 70, 239, ${beamAlpha.toFixed(2)})`;
+          ctx.fillRect(rx - 10, ry - 90, 20, 92);
+          if (this.serverPortalFx.phase === 'in') {
+            ctx.strokeStyle = `rgba(56, 189, 248, ${(1 - p).toFixed(2)})`;
+            ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.ellipse(rx, ry, 14 + p * 46, (14 + p * 46) * 0.58, 0, 0, Math.PI * 2); ctx.stroke();
+          }
+          ctx.restore();
+        }
         if (this.player.hitFlash > 0) ctx.filter = 'brightness(2.4)';
         ctx.translate(dx, dy);
-        ctx.transform(recoil, 0, lean, breathY, 0, 0);
+        ctx.transform(portalScaleX, 0, lean, portalScaleY, 0, 0);
         ctx.drawImage(spr, -Math.round(spr.width / 2), -spr.height + 1);
         ctx.restore();
 

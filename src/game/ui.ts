@@ -114,6 +114,7 @@ export class GameUI {
     };
     engine.onTeamDismissed = () => this.showTeamDismissedBanner();
     engine.onChatMessage = (msg) => this.pushChatFeedMessage(msg);
+    engine.onServerPortalTransition = (phase, title, sub) => this.updateServerPortalOverlay(phase, title, sub);
 
     // Detect Password Recovery or Email Confirmation redirect from Supabase email link
     let handledAutoLogin = false;
@@ -2111,6 +2112,28 @@ export class GameUI {
     mb.innerHTML = `<div><div style="font-weight:700;color:#7dd3fc">Active Realm: Server #${this.engine.serverShard} • Persistent Shared 10× Map</div><div style="font-size:10.5px;color:#d97aff">Random Void Breach in ${nm}m ${String(ns).padStart(2, '0')}s • Void Scales to Map Lv.${voidLv} • Shards: 10% (3–5) Mobs • 25% (10–50) Bosses</div></div><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn-primary" id="btn-force-void" style="background:linear-gradient(180deg,#8b34cc,#521882);border-color:#e06bff">Open Void Breach (${shards}/100 Void Shards)</button></div>`;
     this.modalBody.appendChild(mb);
     mb.querySelector('#btn-force-void')!.addEventListener('click', () => { if (this.engine.triggerVoidBreach(true)) this.closeModal(); });
+  }
+
+  private updateServerPortalOverlay(phase: 'start' | 'arrive' | 'end', title: string, sub: string) {
+    const ov = document.getElementById('server-portal-overlay');
+    const tEl = document.getElementById('spo-title');
+    const sEl = document.getElementById('spo-sub');
+    if (!ov || !tEl || !sEl) return;
+    if (phase === 'start') {
+      tEl.textContent = title;
+      sEl.textContent = sub;
+      ov.classList.remove('hidden', 'arriving');
+      void ov.offsetWidth;
+      ov.classList.add('entering');
+    } else if (phase === 'arrive') {
+      tEl.textContent = title;
+      sEl.textContent = sub;
+      ov.classList.remove('entering');
+      ov.classList.add('arriving');
+    } else {
+      ov.classList.add('hidden');
+      ov.classList.remove('entering', 'arriving');
+    }
   }
 
   private openChatInput() {

@@ -738,8 +738,78 @@ html, body {
   box-shadow: 0 0 10px rgba(74, 222, 128, 0.45);
 }
 
+/* Spooky Server-Switch Portal Overlay */
+#server-portal-overlay {
+  position: fixed; inset: 0; z-index: 150;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+  background: rgba(4, 2, 10, 0); opacity: 1;
+  transition: background 0.55s ease, opacity 0.65s ease;
+  pointer-events: auto;
+}
+#server-portal-overlay.entering { background: rgba(5, 2, 14, 0.92); }
+#server-portal-overlay.arriving { background: rgba(8, 3, 20, 0.15); opacity: 0; pointer-events: none; }
+.spo-vignette {
+  position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(circle at center, rgba(168, 85, 247, 0.12) 0%, rgba(127, 29, 29, 0.28) 55%, rgba(2, 1, 6, 0.94) 100%);
+  animation: spoVignettePulse 1.1s ease-in-out infinite alternate;
+}
+@keyframes spoVignettePulse { from { opacity: 0.72; } to { opacity: 1; } }
+.spo-vortex {
+  position: relative; width: 220px; height: 220px;
+  transform: scale(0.35); opacity: 0;
+  transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.45s ease;
+}
+#server-portal-overlay.entering .spo-vortex { transform: scale(1.1); opacity: 1; }
+#server-portal-overlay.arriving .spo-vortex { transform: scale(1.55); opacity: 0; }
+.spo-ring {
+  position: absolute; inset: 0; border-radius: 50%;
+  border: 3px dashed transparent;
+}
+.spo-r1 {
+  border-top-color: #c084fc; border-bottom-color: #a855f7;
+  box-shadow: 0 0 28px rgba(192, 132, 252, 0.65), inset 0 0 24px rgba(168, 85, 247, 0.45);
+  animation: spoSpin 2.2s linear infinite;
+}
+.spo-r2 {
+  inset: 22px; border-left-color: #ef4444; border-right-color: #f43f5e;
+  box-shadow: 0 0 22px rgba(239, 68, 68, 0.65), inset 0 0 18px rgba(244, 63, 94, 0.35);
+  animation: spoSpinRev 1.5s linear infinite;
+}
+.spo-r3 {
+  inset: 46px; border-top-color: #38bdf8; border-right-color: #67e8f9;
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.75);
+  animation: spoSpin 1.1s linear infinite;
+}
+.spo-core {
+  position: absolute; inset: 70px; border-radius: 50%;
+  background: radial-gradient(circle, #1e0a3c 0%, #090312 60%, #c026d3 100%);
+  box-shadow: 0 0 36px rgba(217, 70, 239, 0.9), inset 0 0 20px #000;
+  animation: spoCorePulse 0.7s ease-in-out infinite alternate;
+}
+#server-portal-overlay.arriving .spo-core {
+  background: radial-gradient(circle, #ffffff 0%, #e879f9 55%, #38bdf8 100%);
+  box-shadow: 0 0 65px rgba(255, 255, 255, 0.95);
+}
+@keyframes spoSpin { to { transform: rotate(360deg); } }
+@keyframes spoSpinRev { to { transform: rotate(-360deg); } }
+@keyframes spoCorePulse { from { transform: scale(0.9); } to { transform: scale(1.1); } }
+.spo-text-wrap { position: relative; z-index: 2; text-align: center; }
+.spo-title {
+  font-family: var(--font-display); font-size: 22px; font-weight: 700;
+  letter-spacing: 3px; color: #f5d0fe; text-shadow: 0 0 16px rgba(217, 70, 239, 0.9), 0 2px 4px #000;
+}
+.spo-sub {
+  font-size: 12px; font-weight: 600; color: #cbd5e1; margin-top: 4px;
+  text-shadow: 0 1px 3px #000;
+}
+
 /* Mobile Horizontal (Landscape) Optimization */
 @media (max-height: 540px), (pointer: coarse) {
+  .spo-vortex { width: 150px; height: 150px; }
+  .spo-r2 { inset: 15px; }
+  .spo-r3 { inset: 32px; }
+  .spo-core { inset: 48px; }
+  .spo-title { font-size: 16px; letter-spacing: 2px; }
   .vitals-card { padding: 4px 6px; gap: 6px; }
   .weapon-badge { width: 26px; height: 26px; }
   .vital-bar { width: 120px; height: 12px; }
