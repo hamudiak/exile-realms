@@ -1,7 +1,7 @@
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { TEAM_COLORS } from './mapCatalog';
 import { supabase } from './supabase';
-import { ChatMessagePayload, CurrencyType, EquipmentItem, MapId, PlayerAfflictionPayload, RemotePlayer, ServerWorldState, SocialRequest, TeamSupportPayload, TradeOffer } from './types';
+import { CharacterClass, ChatMessagePayload, CurrencyType, EquipmentItem, MapId, PlayerAfflictionPayload, PlayerPlatform, RemotePlayer, ServerPlayerInfo, ServerWorldState, SocialRequest, TeamSupportPayload, TradeOffer } from './types';
 
 export interface NetCallbacks {
   onToast: (msg: string, cls?: string) => void;
@@ -57,6 +57,10 @@ export class NetManager {
   teamLeaderId: string | null = null;
   teamChannel: RealtimeChannel | null = null;
   globalChatChannel: RealtimeChannel | null = null;
+  serverChannel: RealtimeChannel | null = null;
+  serverRoster = new Map<string, ServerPlayerInfo>();
+  platform: PlayerPlatform = 'pc';
+  characterClass: CharacterClass = 'damage_dealer';
   teamMembers = new Map<string, { id: string; username: string }>();
   private pendingTeamLeaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -74,11 +78,90 @@ export class NetManager {
     if (this.online) void this.joinGlobalChat();
   }
 
-  setGuestIdentity(guestId: string) {
+  setGuestIdentity(guestId: string, connectPublic = true) {
     this.userId = `guest_${guestId}`;
     this.username = `Guest ${guestId}`;
-    this.online = false;
+    this.online = connectPublic;
     void this.joinGlobalChat();
+  }
+
+  setMeta(platform: PlayerPlatform, characterClass: CharacterClass) {
+    this.platform = platform;
+    this.characterClass = characterClass;
+  }
+
+  async joinServerChannel(serverId: number, mapId: MapId, level: number) {
+    if (!this.userId) return;
+    await this.leaveServerChannel();
+    const ch = supabase.channel(`server:${serverId}`, {
+      config: { presence: { key: this.userId } }
+    });
+
+    const syncRoster = () => {
+      if (this.serverChannel !== ch) return;
+      const state = ch.presenceState() as Record<string, Array<{
+        id?: string; username?: string; level?: number; mapId?: MapId;
+        platform?: PlayerPlatform; characterClass?: CharacterClass; teamColor?: string | null;
+      }>>;
+      const next = new Map<string, ServerPlayerInfo>();
+      for (const [key, metas] of Object.entries(state)) {
+        const m = metas?.[0];
+        const pid = m?.id || key;
+        if (!pid) continue;
+        next.set(pid, {
+          id: pid,
+          username: m?.username || 'Exile',
+          level: m?.level || 1,
+          mapId: m?.mapId || 'verdant_expanse',
+          platform: m?.platform === 'mobile' ? 'mobile' : 'pc',
+          characterClass: m?.characterClass === 'support' ? 'support' : 'damage_dealer',
+          teamColor: m?.teamColor ?? null
+        });
+      }
+      this.serverRoster = next;
+      this.cb.onStateChange();
+    };
+
+    ch.on('presence', { event: 'sync' }, syncRoster);
+    ch.on('presence', { event: 'join' }, syncRoster);
+    ch.on('presence', { event: 'leave' }, syncRoster);
+
+    this.serverChannel = ch;
+    await ch.subscribe((status) => {
+      if (status === 'SUBSCRIBED' && this.serverChannel === ch) {
+        ch.track({
+          id: this.userId,
+          username: this.username,
+          level,
+          mapId,
+          platform: this.platform,
+          characterClass: this.characterClass,
+          teamColor: this.teamColor
+        }).catch(() => {});
+      }
+    });
+  }
+
+  updateServerPresence(mapId: MapId, level: number) {
+    if (!this.serverChannel || !this.userId) return;
+    this.serverChannel.track({
+      id: this.userId,
+      username: this.username,
+      level,
+      mapId,
+      platform: this.platform,
+      characterClass: this.characterClass,
+      teamColor: this.teamColor
+    }).catch(() => {});
+  }
+
+  async leaveServerChannel() {
+    const ch = this.serverChannel;
+    this.serverChannel = null;
+    this.serverRoster.clear();
+    if (!ch) return;
+    try { await ch.untrack(); } catch { /* ignore */ }
+    try { await supabase.removeChannel(ch); } catch { /* ignore */ }
   }
 
   async joinGlobalChat() {
@@ -123,6 +206,7 @@ export class NetManager {
     this.flaggedByMe.clear();
     this.flaggedMe.clear();
     void this.teardownTeamChannel(true);
+    void this.leaveServerChannel();
     void this.leaveGlobalChat();
     this.teamId = null;
     this.teamColor = null;
@@ -440,6 +524,8 @@ export class NetManager {
         existing.teamColor = payload.teamColor ?? null;
         existing.pvpProtected = !!payload.pvpProtected;
         existing.alive = payload.alive !== false;
+        existing.platform = payload.platform === 'mobile' ? 'mobile' : 'pc';
+        existing.characterClass = payload.characterClass === 'support' ? 'support' : 'damage_dealer';
         existing.lastSeen = now;
       } else {
         this.remotePlayers.set(payload.id, {
@@ -458,6 +544,8 @@ export class NetManager {
           teamColor: payload.teamColor ?? null,
           pvpProtected: !!payload.pvpProtected,
           alive: payload.alive !== false,
+          platform: payload.platform === 'mobile' ? 'mobile' : 'pc',
+          characterClass: payload.characterClass === 'support' ? 'support' : 'damage_dealer',
           lastSeen: now,
           anim: 0,
           hitFlash: 0
@@ -656,7 +744,9 @@ export class NetManager {
         username: this.username,
         ...state,
         teamId: this.teamId,
-        teamColor: this.teamColor
+        teamColor: this.teamColor,
+        platform: this.platform,
+        characterClass: this.characterClass
       }
     }).catch(() => {});
   }

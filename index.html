@@ -129,6 +129,7 @@
             <button class="hud-btn" id="btn-audio" data-tip-title="Toggle Audio (N)" data-tip-body="Mute/unmute ambient music, boss themes & SFX."><span>🔊</span><span class="hb-key">N</span></button>
             <button class="hud-btn" id="btn-guide" data-tip-title="UI Guide / Tour" data-tip-body="Show labeled explanations over the HUD."><span>?</span><span class="hb-key">UI</span></button>
             <button class="hud-btn mobile-only-btn hidden" id="btn-fullscreen" data-tip-title="Fullscreen Mode" data-tip-body="Enter or exit fullscreen mode on mobile/tablet."><span>⛶</span><span class="hb-key" id="fs-key-lbl">FS</span></button>
+            <button class="hud-btn server-mode-btn" id="btn-server-mode" type="button" data-tip-title="Switch to Private Solo Server" data-tip-body="Leave public servers and play privately where other players cannot join you."><span>🔒</span><span class="hb-key" id="srv-mode-lbl">Solo</span></button>
             <button class="hud-btn" id="btn-logout" data-tip-title="Account / Sign Out" data-tip-body="Sign out of your cloud account."><span>⎋</span><span class="hb-key">Out</span></button>
           </div>
 
@@ -190,6 +191,16 @@
           <div class="qc-center" id="qc-center">×</div>
           <div class="qc-pointer" id="qc-pointer"></div>
           <div class="qc-options" id="qc-options"></div>
+        </div>
+
+        <!-- Minecraft-style TAB Server Player List -->
+        <div id="tab-player-list" class="hidden" aria-live="polite">
+          <div class="tab-header">
+            <div class="tab-title" id="tab-srv-title">SERVER #1 • PUBLIC (1/8)</div>
+            <div class="tab-sub" id="tab-srv-sub">PC ↔ Mobile Cross-Play • Priority Fill #1–#99</div>
+          </div>
+          <div class="tab-rows" id="tab-rows"></div>
+          <div class="tab-footer" id="tab-footer">Hold TAB to view players • Click 🔒 Solo to play privately</div>
         </div>
       </div>
 

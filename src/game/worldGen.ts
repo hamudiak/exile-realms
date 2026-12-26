@@ -398,7 +398,8 @@ function bakeMinimap(
   return minimapCanvas;
 }
 
-export const SERVER_SHARD_COUNT = 3;
+export const SERVER_SHARD_COUNT = 99;
+export const MAX_PLAYERS_PER_SERVER = 8;
 
 export function getFixedMapSeed(mapId: MapId): number {
   let h = 2166136261;

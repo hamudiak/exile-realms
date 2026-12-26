@@ -16,6 +16,7 @@ import { QUESTS } from './quests';
 import { DEFAULT_EQUIPPED_SKILLS, SKILLS, SKILL_ORDER, SKILL_SLOT_KEYS } from './skills';
 import { SUMMON_ORDER, SUMMON_SKILLS, getSummonStats } from './summons';
 import {
+  leavePublicServer,
   sendPasswordResetEmail,
   signInAccount,
   signUpAccount,
@@ -73,6 +74,8 @@ export class GameUI {
   private chatDecayTimer: number | null = null;
   private chatPassiveFaded = true;
   private quickWheelOpen = false;
+  private tabListOpen = false;
+  private lastHudSnap: HudSnapshot | null = null;
   private closeQuickWheelFn: (() => void) | null = null;
 
   private tooltip = document.getElementById('item-tooltip')!;
@@ -698,12 +701,20 @@ export class GameUI {
     document.getElementById('btn-audio')!.addEventListener('click', () => this.showToast(this.engine.audio.toggleMute() ? 'Audio muted' : 'Audio enabled'));
     document.getElementById('btn-guide')!.addEventListener('click', () => this.toggleGuideOverlay());
     document.getElementById('btn-close-guide')!.addEventListener('click', () => this.toggleGuideOverlay(false));
+    document.getElementById('btn-server-mode')?.addEventListener('click', () => {
+      void this.engine.toggleSoloServerMode();
+    });
+    document.getElementById('territory-pill')?.addEventListener('click', () => {
+      if (this.engine.started) this.setTabPlayerList(!this.tabListOpen);
+    });
     document.getElementById('btn-leave-team')?.addEventListener('click', () => {
       void this.engine.net.leaveTeam(false);
     });
     document.getElementById('btn-logout')!.addEventListener('click', async () => {
       this.engine.saveGame();
       await this.engine.net.leaveTeam(true);
+      await leavePublicServer(this.engine.net.userId);
+      await this.engine.net.leaveServerChannel();
       await this.engine.net.leaveGlobalChat();
       await this.engine.net.leaveChannel();
       await supabase.auth.signOut();
@@ -719,15 +730,22 @@ export class GameUI {
     window.addEventListener('keydown', (e) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (!this.engine.started || tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.key === 'Tab' || e.code === 'Tab') {
+        e.preventDefault();
+        if (!e.repeat) this.setTabPlayerList(true);
+        return;
+      }
       const k = e.key.toLowerCase();
-      if (k === 'enter') {
-        if (!this.activeModal && !this.engine.activeTrade && !this.engine.dead) {
+      if (k === 'enter' || e.code === 'Enter' || e.code === 'NumpadEnter') {
+        if (!this.chatOpen && !this.activeModal && !this.engine.activeTrade && !this.engine.dead) {
           e.preventDefault();
+          e.stopPropagation();
           this.openChatInput();
         }
         return;
       }
       if (k === 'escape') {
+        this.setTabPlayerList(false);
         this.closeChatInput();
         this.closeQuickWheelFn?.();
         this.closeModal();
@@ -742,6 +760,77 @@ export class GameUI {
       else if (k === 'm') this.toggleModal('map');
       else if (k === 'n') this.showToast(this.engine.audio.toggleMute() ? 'Audio muted' : 'Audio enabled');
     });
+    window.addEventListener('keyup', (e) => {
+      if (e.key === 'Tab' || e.code === 'Tab') this.setTabPlayerList(false);
+    });
+    window.addEventListener('blur', () => {
+      this.setTabPlayerList(false);
+    });
+  }
+
+  private setTabPlayerList(show: boolean) {
+    this.tabListOpen = show;
+    const el = document.getElementById('tab-player-list');
+    if (!el) return;
+    el.classList.toggle('hidden', !show);
+    if (show && this.lastHudSnap) this.renderTabPlayerList(this.lastHudSnap);
+  }
+
+  private renderTabPlayerList(snap: HudSnapshot) {
+    const title = document.getElementById('tab-srv-title');
+    const sub = document.getElementById('tab-srv-sub');
+    const rows = document.getElementById('tab-rows');
+    const footer = document.getElementById('tab-footer');
+    if (!title || !sub || !rows || !footer) return;
+
+    if (snap.soloServerMode) {
+      title.textContent = 'PRIVATE SOLO SERVER (1/1)';
+      sub.textContent = 'Locked • Other players cannot join you';
+      footer.textContent = 'Click 🌐 Pub to rejoin Public Servers (#1–#99 • 8 players max)';
+    } else {
+      title.textContent = `SERVER #${snap.serverShard} • PUBLIC (${snap.serverPlayerCount}/${snap.serverMaxPlayers})`;
+      sub.textContent = 'PC ↔ Mobile Cross-Play • Priority Fill #1–#99';
+      footer.textContent = 'Hold TAB to view players • Click 🔒 Solo to play privately';
+    }
+
+    rows.innerHTML = '';
+    for (const p of snap.serverRoster) {
+      const row = document.createElement('div');
+      row.className = `tab-row ${p.isSelf ? 'self' : ''}`;
+
+      const plat = document.createElement('span');
+      plat.className = 'tab-plat';
+      plat.textContent = p.platform === 'mobile' ? '📱' : '🖥';
+      plat.title = p.platform === 'mobile' ? 'Mobile / Tablet' : 'PC / Desktop';
+
+      const cls = document.createElement('span');
+      const isSup = p.characterClass === 'support';
+      cls.className = `tab-cls ${isSup ? 'sup' : 'dps'}`;
+      cls.textContent = isSup ? '✨ SUP' : '⚔ DPS';
+
+      const name = document.createElement('span');
+      name.className = 'tab-name';
+      const prefix = p.isEnemy ? '⚠ ' : p.isAlly ? '🛡 ' : p.isTeammate ? '👥 ' : p.isFriend ? '★ ' : '';
+      name.textContent = `${prefix}${p.username}${p.isSelf ? ' (You)' : ''}`;
+      if (p.isEnemy) name.style.color = '#f87171';
+      else if (p.isAlly) name.style.color = '#4ade80';
+      else if (p.teamColor) name.style.color = p.teamColor;
+
+      const mapEl = document.createElement('span');
+      mapEl.className = 'tab-map';
+      mapEl.textContent = MAPS[p.mapId]?.name || p.mapId;
+
+      const lv = document.createElement('span');
+      lv.className = 'tab-lv';
+      lv.textContent = `Lv.${p.level}`;
+
+      const ping = document.createElement('span');
+      ping.className = 'tab-ping';
+      ping.innerHTML = '<i></i><i></i><i></i><i></i>';
+
+      row.append(plat, cls, name, mapEl, lv, ping);
+      rows.appendChild(row);
+    }
   }
 
   private toggleGuideOverlay(force?: boolean) {
@@ -781,6 +870,7 @@ export class GameUI {
   }
 
   private updateHud(snap: HudSnapshot) {
+    this.lastHudSnap = snap;
     document.getElementById('hp-fill')!.style.width = `${(snap.hp / Math.max(1, snap.maxHp)) * 100}%`;
     const shieldFill = document.getElementById('shield-fill');
     if (shieldFill) {
@@ -803,9 +893,28 @@ export class GameUI {
     document.getElementById('tp-dot')!.style.background = snap.territoryColor;
     document.getElementById('tp-name')!.textContent = snap.territoryName;
     document.getElementById('tp-lv')!.textContent = snap.territoryLv;
-    document.getElementById('tp-online')!.textContent = snap.online
-      ? `● Server #${snap.serverShard} • ${snap.remoteCount + 1} Online`
-      : `● Server #${snap.serverShard} (Solo)`;
+    document.getElementById('tp-online')!.textContent = snap.soloServerMode
+      ? `🔒 Private Solo (1/1)`
+      : `● Server #${snap.serverShard} • ${snap.serverPlayerCount}/${snap.serverMaxPlayers} Online`;
+
+    const srvBtn = document.getElementById('btn-server-mode');
+    if (srvBtn) {
+      srvBtn.classList.toggle('solo-active', snap.soloServerMode);
+      const ico = srvBtn.querySelector('span');
+      const lbl = document.getElementById('srv-mode-lbl');
+      if (snap.soloServerMode) {
+        if (ico) ico.textContent = '🌐';
+        if (lbl) lbl.textContent = 'Pub';
+        srvBtn.setAttribute('data-tip-title', 'Join Public Servers');
+        srvBtn.setAttribute('data-tip-body', 'Auto-join an active non-full server (#1–#99, 8 players max) or Server #1 with PC ↔ Mobile cross-play.');
+      } else {
+        if (ico) ico.textContent = '🔒';
+        if (lbl) lbl.textContent = 'Solo';
+        srvBtn.setAttribute('data-tip-title', 'Switch to Private Solo Server');
+        srvBtn.setAttribute('data-tip-body', 'Leave public servers and play privately where other players cannot join you.');
+      }
+    }
+    if (this.tabListOpen) this.renderTabPlayerList(snap);
 
     const teamPill = document.getElementById('team-pill');
     if (teamPill) {
@@ -2034,6 +2143,9 @@ export class GameUI {
     wrap.classList.add('hidden');
     btn.classList.remove('active');
     inp.blur();
+    btn.blur();
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active !== document.body && active.blur) active.blur();
     this.renderChatFeed();
     if (this.chatHistory.length > 0 && !this.chatPassiveFaded) {
       this.scheduleChatDecay();
@@ -2257,15 +2369,16 @@ export class GameUI {
     window.addEventListener('keydown', (e) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      if (e.key.toLowerCase() !== 'v' || e.repeat) return;
+      if (e.code !== 'KeyV' && e.key.toLowerCase() !== 'v') return;
       if (!this.engine.started || this.engine.dead || this.engine.isGuiUntargetable || this.chatOpen) return;
+      if (e.repeat) return;
       e.preventDefault();
       vHeld = true;
       openWheel(lastMouseX, lastMouseY);
     });
 
     window.addEventListener('keyup', (e) => {
-      if (e.key.toLowerCase() !== 'v') return;
+      if (e.code !== 'KeyV' && e.key.toLowerCase() !== 'v') return;
       if (vHeld || (this.quickWheelOpen && activeTouchId === null)) {
         vHeld = false;
         closeWheel(true);

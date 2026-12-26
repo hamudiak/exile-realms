@@ -687,6 +687,8 @@ export interface SaveData {
 }
 
 // ============ Multiplayer, Social, PvP & Trading Types ============
+export type PlayerPlatform = 'pc' | 'mobile';
+
 export interface RemotePlayer {
   id: string;
   username: string;
@@ -706,6 +708,23 @@ export interface RemotePlayer {
   lastSeen: number;
   anim: number;
   hitFlash: number;
+  platform?: PlayerPlatform;
+  characterClass?: CharacterClass;
+}
+
+export interface ServerPlayerInfo {
+  id: string;
+  username: string;
+  level: number;
+  mapId: MapId;
+  platform: PlayerPlatform;
+  characterClass: CharacterClass;
+  teamColor?: string | null;
+  isSelf?: boolean;
+  isTeammate?: boolean;
+  isAlly?: boolean;
+  isFriend?: boolean;
+  isEnemy?: boolean;
 }
 
 export type SocialRequestKind = 'friend' | 'team' | 'ally' | 'trade';

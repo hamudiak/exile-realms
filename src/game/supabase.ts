@@ -1,5 +1,5 @@
 import { createClient, Session } from '@supabase/supabase-js';
-import { CharacterClass, SaveData, ServerWorldState, WorldDropPayloadItem } from './types';
+import { CharacterClass, PlayerPlatform, SaveData, ServerPlayerInfo, ServerWorldState, WorldDropPayloadItem } from './types';
 
 export const SUPABASE_URL = 'https://muauaahwjhazumiarfkm.supabase.co';
 export const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_dALdfyZOiNG4-h_mM0xOcw_0G2Srdpw';
@@ -344,4 +344,98 @@ export async function claimNextGuestId(): Promise<string> {
   const id = String(next).padStart(8, '0');
   try { localStorage.setItem(GUEST_ID_KEY, id); } catch { /* ignore */ }
   return id;
+}
+
+export async function claimPublicServer(
+  playerId: string,
+  username: string,
+  mapId: string,
+  platform: PlayerPlatform,
+  characterClass: CharacterClass,
+  level: number
+): Promise<{ serverId: number; playerCount: number }> {
+  try {
+    const { data, error } = await supabase.rpc('claim_public_server', {
+      p_player_id: playerId,
+      p_username: username,
+      p_map_id: mapId,
+      p_platform: platform,
+      p_character_class: characterClass,
+      p_level: level
+    });
+    if (!error && Array.isArray(data) && data[0]?.server_id) {
+      return {
+        serverId: Number(data[0].server_id),
+        playerCount: Number(data[0].player_count || 1)
+      };
+    }
+  } catch { /* fallback below */ }
+  return { serverId: 1, playerCount: 1 };
+}
+
+export async function heartbeatPublicServer(
+  playerId: string,
+  username: string,
+  mapId: string,
+  serverId: number,
+  platform: PlayerPlatform,
+  characterClass: CharacterClass,
+  level: number
+): Promise<void> {
+  if (!playerId || serverId < 1 || serverId > 99) return;
+  try {
+    await supabase.from('server_players').upsert({
+      player_id: playerId,
+      username: username.slice(0, 28) || 'Exile',
+      map_id: mapId,
+      server_id: serverId,
+      platform,
+      character_class: characterClass,
+      level: Math.max(1, level),
+      last_seen: new Date().toISOString()
+    });
+  } catch { /* ignore */ }
+}
+
+export async function leavePublicServer(playerId: string): Promise<void> {
+  if (!playerId) return;
+  try {
+    await supabase.from('server_players').delete().eq('player_id', playerId);
+  } catch { /* ignore */ }
+}
+
+export function sendLeavePublicServerBeacon(playerId: string): void {
+  if (!playerId) return;
+  try {
+    fetch(`${SUPABASE_URL}/rest/v1/server_players?player_id=eq.${encodeURIComponent(playerId)}`, {
+      method: 'DELETE',
+      keepalive: true,
+      headers: {
+        apikey: SUPABASE_PUBLISHABLE_KEY,
+        Authorization: `Bearer ${SUPABASE_PUBLISHABLE_KEY}`
+      }
+    }).catch(() => {});
+  } catch { /* ignore */ }
+}
+
+export async function fetchServerPlayers(serverId: number): Promise<ServerPlayerInfo[]> {
+  try {
+    const cutoff = new Date(Date.now() - 45000).toISOString();
+    const { data, error } = await supabase
+      .from('server_players')
+      .select('player_id, username, map_id, platform, character_class, level')
+      .eq('server_id', serverId)
+      .gte('last_seen', cutoff);
+    if (error || !data) return [];
+    return data.map((row) => ({
+      id: row.player_id,
+      username: row.username,
+      mapId: row.map_id,
+      platform: row.platform === 'mobile' ? 'mobile' : 'pc',
+      characterClass: row.character_class === 'support' ? 'support' : 'damage_dealer',
+      level: row.level || 1
+    }));
+  } catch {
+    return [];
+  }
 }

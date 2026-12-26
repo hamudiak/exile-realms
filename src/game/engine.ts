@@ -17,13 +17,17 @@ import { SpriteBank } from './sprites';
 import { SUMMON_ORDER, SUMMON_SKILLS, getSummonStats } from './summons';
 import {
   claimNextGuestId,
+  claimPublicServer,
   claimWorldDrop,
   fetchFriendIds,
   fetchMapServerState,
   fetchOrCreateProfile,
+  fetchServerPlayers,
   fetchWorldDrops,
   getCachedGuestId,
   getLockedGuestClass,
+  heartbeatPublicServer,
+  leavePublicServer,
   lockAccountCharacterClass,
   lockGuestClass,
   pushCloudSave,
@@ -31,6 +35,7 @@ import {
   saveFriendship,
   saveMapServerState,
   sendCombatLogDrop,
+  sendLeavePublicServerBeacon,
   supabase
 } from './supabase';
 import {
@@ -58,6 +63,7 @@ import {
   QuestProgressState,
   RemotePlayer,
   SaveData,
+  ServerPlayerInfo,
   ServerWorldState,
   SkillId,
   SkillSlotState,
@@ -77,7 +83,7 @@ import {
   WorldHazard,
   WorldMap
 } from './types';
-import { SERVER_SHARD_COUNT, drawWorldTerrain, generateVoidSanctum, generateWorld, getFixedMapSeed, getTerritoryAt, isTileWalkable } from './worldGen';
+import { MAX_PLAYERS_PER_SERVER, SERVER_SHARD_COUNT, drawWorldTerrain, generateVoidSanctum, generateWorld, getFixedMapSeed, getTerritoryAt, isTileWalkable } from './worldGen';
 
 const SAVE_KEY = 'exile_realms_save_v2';
 const SHARD_KEY = 'exile_last_shards_v1';
@@ -130,7 +136,11 @@ export interface HudSnapshot {
   statusIcons: StatusIconInfo[];
   username: string;
   online: boolean;
+  soloServerMode: boolean;
   serverShard: number;
+  serverPlayerCount: number;
+  serverMaxPlayers: number;
+  serverRoster: ServerPlayerInfo[];
   remoteCount: number;
   teamColor: string | null;
   teamSize: number;
@@ -258,6 +268,9 @@ export class GameEngine {
   activeTrade: TradeSession | null = null;
   tradeSuccessTimer = 0;
   private cloudSaveTimer = 0;
+  private serverHeartbeatTimer = 0;
+  isAuthenticated = false;
+  soloServerMode = false;
   private dreadPulseTimer = 0;
   private touchMoveVec = { x: 0, y: 0 };
   mobileMode = false;
@@ -375,7 +388,7 @@ export class GameEngine {
         }
       },
       onFriendAccepted: (peerId, peerName) => {
-        if (this.net.online) saveFriendship(this.net.userId, peerId).catch(() => {});
+        if (this.isAuthenticated) saveFriendship(this.net.userId, peerId).catch(() => {});
         this.onToast(`You and ${peerName} are now Friends!`, 'level');
       },
       onTeamJoined: (_tid, color) => {
@@ -621,7 +634,98 @@ export class GameEngine {
     }
   }
 
+  async connectToPublicServer(mapId: MapId) {
+    if (!this.net.userId) return;
+    this.soloServerMode = false;
+    this.net.online = true;
+    const plat = this.mobileMode ? 'mobile' : 'pc';
+    this.net.setMeta(plat, this.characterClass);
+    const res = await claimPublicServer(this.net.userId, this.net.username, mapId, plat, this.characterClass, this.level);
+    this.serverShard = res.serverId;
+    this.serverHeartbeatTimer = 0;
+    await this.net.joinServerChannel(res.serverId, mapId, this.level);
+    const initialRows = await fetchServerPlayers(res.serverId);
+    for (const row of initialRows) {
+      if (!this.net.serverRoster.has(row.id)) this.net.serverRoster.set(row.id, row);
+    }
+    await this.net.joinMap(mapId, res.serverId, false);
+    this.onToast(`🌐 Public Server #${res.serverId} (${res.playerCount}/${MAX_PLAYERS_PER_SERVER} • PC ↔ Mobile Cross-Play)`, 'level');
+    this.onStateChange();
+  }
+
+  async toggleSoloServerMode() {
+    if (!this.soloServerMode) {
+      if (this.net.userId) await leavePublicServer(this.net.userId);
+      await this.net.leaveServerChannel();
+      await this.net.leaveChannel();
+      this.soloServerMode = true;
+      this.net.online = false;
+      this.net.remotePlayers.clear();
+      this.net.serverRoster.clear();
+      this.onToast('🔒 Switched to Private Solo Server — other players cannot join you.', 'level');
+      this.onStateChange();
+    } else {
+      await this.connectToPublicServer(this.world.id);
+    }
+  }
+
+  getServerRoster(): ServerPlayerInfo[] {
+    const selfInfo: ServerPlayerInfo = {
+      id: this.net.userId || '__local__',
+      username: this.net.username || 'Guest',
+      level: this.level,
+      mapId: this.world.id,
+      platform: this.mobileMode ? 'mobile' : 'pc',
+      characterClass: this.characterClass,
+      teamColor: this.net.teamColor,
+      isSelf: true
+    };
+    if (this.soloServerMode) return [selfInfo];
+
+    const byId = new Map<string, ServerPlayerInfo>();
+    byId.set(selfInfo.id, selfInfo);
+
+    for (const [id, info] of this.net.serverRoster.entries()) {
+      if (id === selfInfo.id) continue;
+      const rp = this.net.remotePlayers.get(id);
+      byId.set(id, {
+        ...info,
+        level: rp?.level ?? info.level,
+        platform: rp?.platform ?? info.platform,
+        characterClass: rp?.characterClass ?? info.characterClass,
+        teamColor: rp?.teamColor ?? info.teamColor,
+        isTeammate: !!(this.net.teamId && rp?.teamId === this.net.teamId),
+        isAlly: this.net.allies.has(id),
+        isFriend: this.net.friends.has(id),
+        isEnemy: this.net.flaggedByMe.has(id) || this.net.flaggedMe.has(id)
+      });
+    }
+    for (const rp of this.net.remotePlayers.values()) {
+      if (byId.has(rp.id) || rp.id === selfInfo.id) continue;
+      byId.set(rp.id, {
+        id: rp.id,
+        username: rp.username,
+        level: rp.level,
+        mapId: this.world.id,
+        platform: rp.platform ?? 'pc',
+        characterClass: rp.characterClass ?? 'damage_dealer',
+        teamColor: rp.teamColor,
+        isTeammate: !!(this.net.teamId && rp.teamId === this.net.teamId),
+        isAlly: this.net.allies.has(rp.id),
+        isFriend: this.net.friends.has(rp.id),
+        isEnemy: this.net.flaggedByMe.has(rp.id) || this.net.flaggedMe.has(rp.id)
+      });
+    }
+    return Array.from(byId.values()).sort((a, b) => {
+      if (a.isSelf) return -1;
+      if (b.isSelf) return 1;
+      return a.username.localeCompare(b.username);
+    });
+  }
+
   async setOnlineAccount(uid: string, username: string, accessToken: string): Promise<{ needsClassSelect: boolean }> {
+    this.isAuthenticated = true;
+    this.soloServerMode = false;
     this.net.setIdentity(uid, username);
     this.accessToken = accessToken;
     let targetMap: MapId = 'verdant_expanse';
@@ -659,19 +763,25 @@ export class GameEngine {
     this.net.friends = new Set(fids);
     if (!needsClassSelect) {
       this.travelToMap(targetMap, false, { forceReload: true, isRelogin: true });
+      void this.connectToPublicServer(targetMap);
     }
     this.onStateChange();
     return { needsClassSelect };
   }
 
   enterGuestSession(): { needsClassSelect: boolean } {
+    this.isAuthenticated = false;
+    this.soloServerMode = false;
     const cachedGuestId = getCachedGuestId();
     if (cachedGuestId) {
-      this.net.setGuestIdentity(cachedGuestId);
+      this.net.setGuestIdentity(cachedGuestId, true);
       this.guestIdReady = Promise.resolve(cachedGuestId);
     } else {
       this.guestIdReady = claimNextGuestId().then((id) => {
-        this.net.setGuestIdentity(id);
+        this.net.setGuestIdentity(id, !this.soloServerMode);
+        if (!this.soloServerMode && this.classLocked) {
+          void this.connectToPublicServer(this.world.id);
+        }
         this.onStateChange();
         return id;
       });
@@ -708,12 +818,7 @@ export class GameEngine {
     this.sessionShardStates.clear();
     if (!needsClassSelect) {
       this.travelToMap(targetMap, false, { forceReload: true, isRelogin: true });
-      this.onToast(
-        isNewServer
-          ? `✦ Lucky! Joined fresh Server #${shardId} on ${MAPS[targetMap].name} (bosses & chests reset!)`
-          : `Server #${shardId} reset for new session — bosses & chests refreshed!`,
-        'level'
-      );
+      if (this.net.userId) void this.connectToPublicServer(targetMap);
     }
     return { needsClassSelect };
   }
@@ -735,12 +840,14 @@ export class GameEngine {
     this.recomputeStats();
     this.player.hp = this.player.maxHp;
     this.player.mana = this.player.maxMana;
-    if (this.net.online && this.net.userId) {
+    if (this.isAuthenticated && this.net.userId) {
       void lockAccountCharacterClass(this.net.userId, cls);
     } else {
       lockGuestClass(cls);
     }
+    this.net.setMeta(this.mobileMode ? 'mobile' : 'pc', cls);
     this.travelToMap('verdant_expanse', false, { forceReload: true, isRelogin: false });
+    if (!this.soloServerMode && this.net.userId) void this.connectToPublicServer('verdant_expanse');
     this.saveGame();
     this.onToast(
       cls === 'support'
@@ -752,7 +859,7 @@ export class GameEngine {
   }
 
   private async loadMapWorldDrops(mapId: MapId) {
-    if (!this.net.online) return;
+    if (!this.isAuthenticated) return;
     const rows = await fetchWorldDrops(mapId);
     for (const row of rows) {
       for (const entry of row.payload || []) {
@@ -849,7 +956,7 @@ export class GameEngine {
   saveGame() {
     const data = this.buildSaveObject();
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); } catch { /* ignore */ }
-    if (this.net.online && this.net.userId) {
+    if (this.isAuthenticated && this.net.userId) {
       pushCloudSave(this.net.userId, this.net.username, data, this.tradeBanRemainingSec, this.tradeCancelCount).catch(() => {});
     }
   }
@@ -925,6 +1032,10 @@ export class GameEngine {
 
   setMobileMode(enabled: boolean) {
     this.mobileMode = enabled;
+    this.net.setMeta(enabled ? 'mobile' : 'pc', this.characterClass);
+    if (!this.soloServerMode && this.net.online) {
+      this.net.updateServerPresence(this.world.id, this.level);
+    }
     if (!enabled) {
       this.mobileAimTarget = null;
       this.mobileHoldFire = false;
@@ -1436,7 +1547,10 @@ export class GameEngine {
     this.audio.setScale('phrygian');
     this.audio.playVoidRift();
     this.pvpProtectTimer = 5.0;
-    this.net.joinMap('void_sanctum', this.serverShard, false);
+    if (!this.soloServerMode && this.net.online) {
+      this.net.joinMap('void_sanctum', this.serverShard, false);
+      this.net.updateServerPresence('void_sanctum', this.level);
+    }
     this.announceTerritory('void_sanctum_arena');
     this.onToast(`PULLED INTO VOID SANCTUM (Map Lv.${sourceBossLv} Scaled)! Defeat Azathul — or use the Cyan Escape Portal behind you to leave.`, 'void');
     this.onStateChange();
@@ -1471,7 +1585,10 @@ export class GameEngine {
     this.camY = this.player.y - this.logicalH / 2;
     this.audio.setScale(MAPS[this.world.id].musicScale);
     this.audio.playVoidRift();
-    this.net.joinMap(this.world.id, this.serverShard, false);
+    if (!this.soloServerMode && this.net.online) {
+      this.net.joinMap(this.world.id, this.serverShard, false);
+      this.net.updateServerPresence(this.world.id, this.level);
+    }
     this.loadMapWorldDrops(this.world.id);
     this.burstParticles(this.player.x, this.player.y - 8, escaped ? '#38bdf8' : '#c96bff', 24);
     this.announceTerritory(getTerritoryAt(this.world, this.player.x, this.player.y));
@@ -1529,7 +1646,11 @@ export class GameEngine {
     this.seedAmbientParticles();
     this.audio.setScale(MAPS[mapId].musicScale);
     this.audio.setBossMusic(null);
-    this.net.joinMap(mapId, this.serverShard, !!opts?.isRelogin);
+    if (!this.soloServerMode && this.net.online) {
+      this.net.joinMap(mapId, this.serverShard, !!opts?.isRelogin);
+      this.net.updateServerPresence(mapId, this.level);
+      void heartbeatPublicServer(this.net.userId, this.net.username, mapId, this.serverShard, this.mobileMode ? 'mobile' : 'pc', this.characterClass, this.level);
+    }
     this.loadMapWorldDrops(mapId);
     const tid = getTerritoryAt(this.world, this.player.x, this.player.y);
     this.lastTerritory = tid;
@@ -1671,7 +1792,7 @@ export class GameEngine {
   private bindEvents() {
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('beforeunload', () => {
-      if (this.net.online && this.inPvpCombatTimer > 0 && !this.dead && this.accessToken) {
+      if (this.isAuthenticated && this.inPvpCombatTimer > 0 && !this.dead && this.accessToken) {
         // Combat-log penalty: die on spot & drop 5% random inventory into persistent world_drops!
         const dropped = this.dropInventoryPercentage(0.05, 'Combat Log Penalty', true);
         sendCombatLogDrop(
@@ -1683,6 +1804,9 @@ export class GameEngine {
           dropped,
           this.buildSaveObject()
         );
+      }
+      if (!this.soloServerMode && this.net.userId) {
+        sendLeavePublicServerBeacon(this.net.userId);
       }
       void this.net.leaveTeam(true);
       this.net.broadcastLeave();
@@ -4023,9 +4147,18 @@ export class GameEngine {
       }
     }
     // Periodic cloud save so trade ban progress persists reliably
-    if (this.net.online) {
+    if (this.isAuthenticated) {
       this.cloudSaveTimer += dt;
       if (this.cloudSaveTimer >= 15) { this.cloudSaveTimer = 0; this.saveGame(); }
+    }
+    // Public Server heartbeat (keeps 8-player server roster alive within 45s TTL)
+    if (!this.soloServerMode && this.net.online && this.net.userId && this.started) {
+      this.serverHeartbeatTimer += dt;
+      if (this.serverHeartbeatTimer >= 18) {
+        this.serverHeartbeatTimer = 0;
+        void heartbeatPublicServer(this.net.userId, this.net.username, this.world.id, this.serverShard, this.mobileMode ? 'mobile' : 'pc', this.characterClass, this.level);
+        this.net.updateServerPresence(this.world.id, this.level);
+      }
     }
     // Social request 15s timers
     let reqChanged = false;
@@ -6738,8 +6871,12 @@ export class GameEngine {
       activeQuests,
       statusIcons,
       username: this.net.username,
-      online: this.net.online,
+      online: this.net.online && !this.soloServerMode,
+      soloServerMode: this.soloServerMode,
       serverShard: this.serverShard,
+      serverPlayerCount: this.soloServerMode ? 1 : this.getServerRoster().length,
+      serverMaxPlayers: this.soloServerMode ? 1 : MAX_PLAYERS_PER_SERVER,
+      serverRoster: this.getServerRoster(),
       remoteCount: this.net.remotePlayers.size,
       teamColor: this.net.teamColor,
       teamSize: this.net.getTeamMembers().length,
