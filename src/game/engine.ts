@@ -8282,25 +8282,6 @@ export class GameEngine {
       ng.addColorStop(1, `rgba(2, 4, 14, ${(0.92 * ni).toFixed(2)})`);
       octx.fillStyle = ng;
       octx.fillRect(0, 0, this.cssW, this.cssH);
-
-      // Undulating creeping night shade tendrils circling the edge of vision (optimized!)
-      if (ni > 0.25) {
-        const lobes = this.mobileMode ? 2 : 4;
-        for (let i = 0; i < lobes; i++) {
-          const ang = this.time * 0.22 + (i * Math.PI * 2) / lobes;
-          const dist = sightOuter * (0.76 + Math.sin(this.time * 1.4 + i * 2.1) * 0.12);
-          const lx = pscrX + Math.cos(ang) * dist;
-          const ly = pscrY + Math.sin(ang) * dist * 0.78;
-          const rad = 120 + Math.sin(this.time * 1.9 + i) * 20;
-          const sg = octx.createRadialGradient(lx, ly, 12, lx, ly, rad);
-          sg.addColorStop(0, `rgba(4, 2, 16, ${(0.5 * ni).toFixed(2)})`);
-          sg.addColorStop(1, 'rgba(4, 2, 16, 0)');
-          octx.fillStyle = sg;
-          octx.beginPath();
-          octx.arc(lx, ly, rad, 0, Math.PI * 2);
-          octx.fill();
-        }
-      }
     } else if (dnState.phase === 'morning' || dnState.phase === 'day') {
       octx.fillStyle = 'rgba(255, 224, 145, 0.045)';
       octx.fillRect(0, 0, this.cssW, this.cssH);
