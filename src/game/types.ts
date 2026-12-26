@@ -232,6 +232,12 @@ export interface GroundZone {
   grantInvis?: boolean;
   cleansePoison?: boolean;
   visualOnly?: boolean;
+  sourceSkillId?: SkillId;
+}
+
+export interface SkillProgress {
+  level: number;
+  kills: number;
 }
 
 export interface SkillSlotState {
@@ -287,6 +293,8 @@ export interface SummonUnit {
   anim: number;
   hitFlash: number;
   orbitAngle: number;
+  life: number;
+  maxLife: number;
   dead?: boolean;
 }
 
@@ -412,6 +420,10 @@ export interface Enemy {
   bossPattern?: number;
   aiStateTimer: number;
   dead?: boolean;
+  lastHitSkillId?: SkillId;
+  isNightThreat?: boolean;
+  attackAnim?: number;
+  specialAnim?: number;
 }
 
 export interface WorldProp {
@@ -497,6 +509,7 @@ export interface Projectile {
   startX?: number;
   startY?: number;
   visualOnly?: boolean;
+  sourceSkillId?: SkillId;
 }
 
 export interface Telegraph {
@@ -514,6 +527,7 @@ export interface Telegraph {
   angle?: number;
   affliction?: PlayerAfflictionPayload;
   visualOnly?: boolean;
+  sourceSkillId?: SkillId;
 }
 
 export interface LightningArc {
@@ -759,6 +773,7 @@ export interface SaveData {
   currency: Record<CurrencyType, number>;
   gemStash: SupportGemId[];
   skillGems: Record<SkillId, SupportGemId[]>;
+  skillProgress?: Partial<Record<SkillId, SkillProgress>>;
   equippedSkills?: SkillId[];
   equipPreference?: EquipPreference;
   ownedMounts?: MountItem[];

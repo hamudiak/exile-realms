@@ -14,6 +14,7 @@
   <body>
     <div id="app">
       <canvas id="game-canvas"></canvas>
+      <canvas id="three-canvas"></canvas>
       <canvas id="overlay-canvas"></canvas>
       <div id="screen-vignette"></div>
 
@@ -111,6 +112,12 @@
             <span id="tp-name">Whispering Meadows</span>
             <span class="tp-lv" id="tp-lv">Lv. 1–2</span>
             <span class="tp-online" id="tp-online">● 1 Online</span>
+          </div>
+
+          <div class="territory-pill daynight-pill" id="daynight-pill" data-tip-title="Day & Night Cycle" data-tip-body="Morning/Day grants +25% Luck (Item Rarity) & calmer wilds. Night shrouds vision in creeping shades, unleashes deadly chasing phantoms, and hides stalking threats from the minimap!">
+            <span id="dn-icon">☀</span>
+            <span id="dn-label">Morning</span>
+            <span class="dn-bonus" id="dn-bonus">+25% Luck</span>
           </div>
 
           <div class="territory-pill hidden" id="team-pill" data-tip-title="Active Team (Cross-Map Sync)" data-tip-body="Teams persist across maps and inside the Void Sanctum. If the leader leaves with 2+ players left, a random new leader is chosen.">

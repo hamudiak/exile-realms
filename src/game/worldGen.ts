@@ -894,8 +894,8 @@ export function generateWorld(
   const enemies: Enemy[] = [];
   let enemyId = 1;
   if (mapId === 'verdant_expanse') {
-    enemies.push(makeEnemyEntity(enemyId++, 'slime_green', spawnX - 88, spawnY - 26, 1, 'normal', 'whispering_meadows', modifier, rng));
-    enemies.push(makeEnemyEntity(enemyId++, 'slime_green', spawnX + 94, spawnY - 12, 1, 'normal', 'whispering_meadows', modifier, rng));
+    enemies.push(makeEnemyEntity(enemyId++, 'slime_green', spawnX - 118, spawnY - 28, 1, 'normal', 'whispering_meadows', modifier, rng));
+    enemies.push(makeEnemyEntity(enemyId++, 'slime_green', spawnX + 122, spawnY - 16, 1, 'normal', 'whispering_meadows', modifier, rng));
   }
 
   // 4 Territory Mini-Bosses positioned safely across the 10x expanse

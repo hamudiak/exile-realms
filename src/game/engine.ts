@@ -36,7 +36,8 @@ import { PASSIVE_MAP, canAllocateNode } from './passives';
 import { QUESTS } from './quests';
 import { DEFAULT_EQUIPPED_SKILLS, SKILLS, SKILL_ORDER, SKILL_SLOT_KEYS, getDefaultSkillsForClass } from './skills';
 import { SpriteBank } from './sprites';
-import { SUMMON_ORDER, SUMMON_SKILLS, getSummonStats } from './summons';
+import { SUMMON_DECAY_SEC, SUMMON_ORDER, SUMMON_POST_CD_SEC, SUMMON_SKILLS, getSummonStats } from './summons';
+import { ThreeEnemyRenderer } from './threeEnemies';
 import {
   claimNextGuestId,
   claimPublicServer,
@@ -94,6 +95,7 @@ import {
   ServerPlayerInfo,
   ServerWorldState,
   SkillId,
+  SkillProgress,
   SkillSlotState,
   SocialRequest,
   StatusIconInfo,
@@ -118,6 +120,20 @@ import { MAX_PLAYERS_PER_SERVER, SERVER_SHARD_COUNT, drawWorldTerrain, findRando
 
 const SAVE_KEY = 'exile_realms_save_v2';
 const SHARD_KEY = 'exile_last_shards_v1';
+export const WORLD_LOOT_LIFETIME_SEC = 60;
+export const SKILL_MAX_LEVEL = 15;
+export const DAY_NIGHT_CYCLE_SEC = 360;
+
+export type DayNightPhase = 'morning' | 'day' | 'dusk' | 'night' | 'dawn';
+
+export interface DayNightState {
+  phase: DayNightPhase;
+  isNight: boolean;
+  nightIntensity: number; // 0 = bright sunny, 1 = deep night
+  label: string;
+  luckBonusPct: number;
+  progressPct: number;
+}
 
 interface AfkAmbushEvent {
   kind: 'tree' | 'rock' | 'roots';
@@ -154,8 +170,9 @@ export interface HudSnapshot {
   mapName: string;
   buffs: ActiveBuff[];
   flasks: { charges: number; max: number }[];
-  skills: { slotIndex: number; keyLabel: string; id: SkillId; cd: number; maxCd: number; gems: SupportGemId[]; vaalReady: boolean; isVaal: boolean }[];
-  summonSlots: { id: SummonSkillId | null; level: number; cd: number; activeCount: number }[];
+  skills: { slotIndex: number; keyLabel: string; id: SkillId; cd: number; maxCd: number; gems: SupportGemId[]; vaalReady: boolean; isVaal: boolean; level: number }[];
+  summonSlots: { id: SummonSkillId | null; level: number; cd: number; activeCount: number; activeLifeSec: number; maxLifeSec: number }[];
+  dayNight: DayNightState;
   boss: { name: string; level: number; hp: number; maxHp: number; isElite: boolean; isUltra?: boolean; title?: string; passives?: string[]; actives?: string[] } | null;
   interactPrompt: string | null;
   muted: boolean;
@@ -196,8 +213,14 @@ export class GameEngine {
   octx: CanvasRenderingContext2D;
   minimapCanvas: HTMLCanvasElement;
   mctx: CanvasRenderingContext2D;
+  threeEnemies: ThreeEnemyRenderer;
   sprites: SpriteBank;
   audio: SoundEngine;
+  private lastFrameDt = 0.016;
+  private lastDayNightPhase: DayNightPhase = 'morning';
+  private nightThreatSpawnTimer = 8;
+  private recentSupportSkillId: SkillId | null = null;
+  private recentSupportSkillTimer = 0;
 
   baseLogicalH = 270;
   logicalW = 480;
@@ -282,6 +305,9 @@ export class GameEngine {
       }
     ])
   );
+  skillProgress: Record<SkillId, SkillProgress> = Object.fromEntries(
+    SKILL_ORDER.map((id) => [id, { level: 1, kills: 0 }])
+  ) as Record<SkillId, SkillProgress>;
 
   // Summoning skills & autonomous units
   summonLevels: Partial<Record<SummonSkillId, number>> = {};
@@ -431,6 +457,8 @@ export class GameEngine {
     this.octx = overlayCanvas.getContext('2d')!;
     this.minimapCanvas = minimapCanvas;
     this.mctx = minimapCanvas.getContext('2d')!;
+    const threeEl = document.getElementById('three-canvas') as HTMLCanvasElement | null;
+    this.threeEnemies = new ThreeEnemyRenderer(threeEl ?? document.createElement('canvas'), this.mobileMode);
     this.sprites = new SpriteBank();
     this.audio = new SoundEngine();
 
@@ -532,7 +560,7 @@ export class GameEngine {
             item, label: item.name,
             color: item.rarity === 'unique' ? '#ef7f32' : item.rarity === 'rare' ? '#f5d76e' : '#7ca4ff',
             beamColor: item.rarity === 'unique' ? '#ff7b29' : item.rarity === 'rare' ? '#ffe066' : undefined,
-            life: 75, landedTimer: 0,
+            life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0,
             ownerId: d.ownerId, ownerTeamId: d.ownerTeamId, ownerName: d.ownerName,
             isBossDrop: true, protectedUntil: Date.now() + 20000
           });
@@ -545,7 +573,7 @@ export class GameEngine {
             z: 8, vz: 78, vx: Math.cos(a) * 22, vy: Math.sin(a) * 22,
             currency: 'crypton', amount: d.cryptonAmount,
             label: `🔥 ${d.cryptonAmount} Crypton`, color: '#ff9800', beamColor: '#ff3d00',
-            life: 120, landedTimer: 0,
+            life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0,
             ownerId: d.ownerId, ownerTeamId: d.ownerTeamId, ownerName: d.ownerName,
             isBossDrop: true, protectedUntil: Date.now() + 30000
           });
@@ -640,9 +668,13 @@ export class GameEngine {
         if (e) {
           e.dead = false;
           e.dormant = false;
+          this.resetEnemyStatusEffects(e);
           e.x = data.x ?? e.homeX;
           e.y = data.y ?? e.homeY;
           e.hp = data.hp ?? e.maxHp;
+          if (e.opThreatKind === 'skinwalker') e.disguised = true;
+          if (e.opThreatKind === 'night_crawler') e.burrowed = true;
+          e.ghostAlerted = false;
           this.burstParticles(e.x, e.y - 6, '#38bdf8', 8);
         }
       },
@@ -1207,7 +1239,7 @@ export class GameEngine {
             z: 0, vz: 0, vx: 0, vy: 0,
             item: entry.item, label: `${entry.item.name} (${row.owner_name}'s Drop)`,
             color: entry.item.rarity === 'unique' ? '#ef7f32' : entry.item.rarity === 'rare' ? '#f5d76e' : '#cbd5e1',
-            beamColor: '#f87171', life: 300, landedTimer: 1, worldDropId: row.id
+            beamColor: '#f87171', life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 1, worldDropId: row.id
           });
         } else if (entry.kind === 'currency' && entry.currency) {
           this.groundLoot.push({
@@ -1216,7 +1248,7 @@ export class GameEngine {
             z: 0, vz: 0, vx: 0, vy: 0,
             currency: entry.currency, amount: entry.amount ?? 1,
             label: `${entry.amount ?? 1}× ${CURRENCY_INFO[entry.currency].short}`,
-            color: '#e0be7c', life: 300, landedTimer: 1, worldDropId: row.id
+            color: '#e0be7c', life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 1, worldDropId: row.id
           });
         }
       }
@@ -1225,14 +1257,17 @@ export class GameEngine {
 
   private buildSaveObject(): SaveData {
     const skillGems = {} as Record<SkillId, SupportGemId[]>;
+    const skillProgress: Partial<Record<SkillId, SkillProgress>> = {};
     for (const s of SKILL_ORDER) {
       if (this.skillSlots[s]?.gems?.length) skillGems[s] = [...this.skillSlots[s].gems];
+      const sp = this.skillProgress[s];
+      if (sp && (sp.level > 1 || sp.kills > 0)) skillProgress[s] = { level: sp.level, kills: sp.kills };
     }
     return {
       characterClass: this.characterClass,
       level: this.level, xp: this.xp, unspentPassives: this.unspentPassives,
       allocatedPassives: Array.from(this.allocatedPassives), equipped: this.equipped,
-      inventory: this.inventory, currency: this.currency, gemStash: this.gemStash, skillGems,
+      inventory: this.inventory, currency: this.currency, gemStash: this.gemStash, skillGems, skillProgress,
       equippedSkills: [...this.equippedSkills],
       equipPreference: this.equipPreference,
       ownedMounts: this.ownedMounts.map((m) => ({ ...m })),
@@ -1274,6 +1309,11 @@ export class GameEngine {
     this.gemStash = d.gemStash || [];
     for (const s of SKILL_ORDER) {
       this.skillSlots[s] = { id: s, cooldown: 0, gems: d.skillGems?.[s] ? [...d.skillGems[s]] : [] };
+      const savedP = d.skillProgress?.[s];
+      this.skillProgress[s] = {
+        level: Math.max(1, Math.min(SKILL_MAX_LEVEL, savedP?.level ?? 1)),
+        kills: Math.max(0, savedP?.kills ?? 0)
+      };
     }
     if (d.equippedSkills?.length === 5 && d.equippedSkills.every((sid) => !!SKILLS[sid])) {
       this.equippedSkills = [...d.equippedSkills];
@@ -1763,7 +1803,7 @@ export class GameEngine {
           x: this.player.x + (Math.random() - 0.5) * 26, y: this.player.y + (Math.random() - 0.5) * 20,
           z: 5, vz: 60, vx: 0, vy: 0, item, label: item.name,
           color: item.rarity === 'unique' ? '#ef7f32' : item.rarity === 'rare' ? '#f5d76e' : '#e2e8f0',
-          beamColor: '#ef4444', life: 120, landedTimer: 0
+          beamColor: '#ef4444', life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0
         });
       }
     }
@@ -1778,7 +1818,7 @@ export class GameEngine {
             id: this.nextEntityId++, kind: 'currency',
             x: this.player.x + (Math.random() - 0.5) * 26, y: this.player.y + (Math.random() - 0.5) * 20,
             z: 5, vz: 60, vx: 0, vy: 0, currency: c, amount: dropAmt,
-            label: `${dropAmt}× ${CURRENCY_INFO[c].short}`, color: '#e0be7c', life: 120, landedTimer: 0
+            label: `${dropAmt}× ${CURRENCY_INFO[c].short}`, color: '#e0be7c', life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0
           });
         }
       }
@@ -2526,6 +2566,7 @@ export class GameEngine {
     this.overlayCanvas.style.width = `${this.cssW}px`;
     this.overlayCanvas.style.height = `${this.cssH}px`;
     this.octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.threeEnemies.resize(this.cssW, this.cssH, this.mobileMode);
     this.applyLogicalSize();
   };
 
@@ -2539,6 +2580,223 @@ export class GameEngine {
       this.canvas.width = nextW;
       this.canvas.height = nextH;
       this.ctx.imageSmoothingEnabled = false;
+    }
+  }
+
+  private resetEnemyStatusEffects(e: Enemy) {
+    e.igniteTimer = 0;
+    e.igniteDps = 0;
+    e.poisonTimer = 0;
+    e.poisonDps = 0;
+    e.chillTimer = 0;
+    e.shockTimer = 0;
+    e.hitFlash = 0;
+    e.attackTimer = Math.max(0.65, e.attackTimer || 0.65);
+    e.attackAnim = 0;
+    e.specialAnim = 0;
+    e.vx = 0;
+    e.vy = 0;
+    e.lastHitSkillId = undefined;
+  }
+
+  getDayNightState(): DayNightState {
+    const t = ((Date.now() / 1000) % DAY_NIGHT_CYCLE_SEC + DAY_NIGHT_CYCLE_SEC) % DAY_NIGHT_CYCLE_SEC;
+    const progressPct = Math.round((t / DAY_NIGHT_CYCLE_SEC) * 100);
+    if (t < 108) return { phase: 'morning', isNight: false, nightIntensity: 0, label: 'Morning', luckBonusPct: 25, progressPct };
+    if (t < 210) return { phase: 'day', isNight: false, nightIntensity: 0, label: 'Sunny Day', luckBonusPct: 25, progressPct };
+    if (t < 240) {
+      const p = (t - 210) / 30;
+      return { phase: 'dusk', isNight: p > 0.5, nightIntensity: p, label: 'Dusk', luckBonusPct: Math.round(25 * (1 - p)), progressPct };
+    }
+    if (t < 340) return { phase: 'night', isNight: true, nightIntensity: 1, label: 'Deadly Night', luckBonusPct: 0, progressPct };
+    const p = (t - 340) / 20;
+    return { phase: 'dawn', isNight: p < 0.5, nightIntensity: 1 - p, label: 'Dawn', luckBonusPct: Math.round(15 * p), progressPct };
+  }
+
+  killsNeededForSkillLevel(level: number): number {
+    return Math.round(8 * Math.pow(1.38, Math.max(0, level - 1)));
+  }
+
+  getSkillLevelMultipliers(skillId: SkillId) {
+    const lv = Math.max(1, Math.min(SKILL_MAX_LEVEL, this.skillProgress[skillId]?.level ?? 1));
+    const b = lv - 1;
+    return {
+      level: lv,
+      dmgMult: 1 + b * 0.1,
+      healMult: 1 + b * 0.1,
+      cdMult: Math.max(0.75, 1 - b * 0.015),
+      aoeMult: 1 + b * 0.02
+    };
+  }
+
+  private awardSkillKills(skillId: SkillId, credit: number) {
+    if (!SKILLS[skillId]) return;
+    if (!this.skillProgress[skillId]) this.skillProgress[skillId] = { level: 1, kills: 0 };
+    const prog = this.skillProgress[skillId];
+    if (prog.level >= SKILL_MAX_LEVEL) return;
+    prog.kills += credit;
+    let leveled = false;
+    while (prog.level < SKILL_MAX_LEVEL) {
+      const need = this.killsNeededForSkillLevel(prog.level);
+      if (prog.kills < need) break;
+      prog.kills -= need;
+      prog.level += 1;
+      leveled = true;
+    }
+    if (prog.level >= SKILL_MAX_LEVEL) prog.kills = 0;
+    if (leveled) {
+      this.audio.playLevelUp();
+      this.burstParticles(this.player.x, this.player.y - 12, '#fde047', 18);
+      this.spawnFloat(this.player.x, this.player.y - 34, `★ ${SKILLS[skillId].name} LV.${prog.level}!`, '#fde047', 1.2);
+      this.onToast(`✦ ${SKILLS[skillId].name} reached Skill Lv.${prog.level}/${SKILL_MAX_LEVEL}!`, 'level');
+      this.saveGame();
+      this.onStateChange();
+    }
+  }
+
+  private scoreGemForSkill(skillId: SkillId, gemId: SupportGemId): number {
+    const def = SKILLS[skillId];
+    const gem = SUPPORT_GEMS[gemId];
+    if (!def || !gem || !gem.appliesTo.includes(skillId)) return -1;
+    const isProj = ['arrow_volley', 'pos_longshot', 'pos_pointblank', 'pos_ricochet', 'spell_fireball', 'spell_frost', 'spell_homing', 'spell_chaos', 'spell_venom', 'sup_radiant_bolt'].includes(def.mechanism);
+    const isChain = ['chain_lightning', 'spell_beam', 'pos_ricochet', 'arrow_volley', 'spell_homing'].includes(def.mechanism);
+    const isArea = def.category === 'aoe' || def.category === 'area' || def.mechanism === 'rain_telegraph' || def.mechanism === 'spell_starfall';
+    const isSupport = def.category === 'support' || def.mechanism.startsWith('sup_');
+
+    if (gemId === 'gmp') return isProj ? 120 : 12;
+    if (gemId === 'chain') return isChain ? 112 : isProj ? 86 : 15;
+    if (gemId === 'fork') return isProj ? 96 : 10;
+    if (gemId === 'conc_area') return isArea ? 118 : def.mechanism === 'pos_flank' || def.mechanism === 'pos_orbital' ? 92 : 38;
+    if (gemId === 'added_fire') return isSupport ? 22 : def.element === 'fire' ? 105 : 88;
+    if (gemId === 'faster_attacks') return isSupport ? 116 : 90;
+    if (gemId === 'hypothermia') return def.element === 'cold' ? 104 : isArea ? 78 : 66;
+    if (gemId === 'life_leech') return isSupport ? 48 : def.category === 'aoe' || def.mechanism === 'spell_drain' ? 84 : 62;
+    return 40;
+  }
+
+  autoLinkBestGems(): number {
+    // Pool all gems from gemStash + currently equipped active skills
+    const pool: SupportGemId[] = [...this.gemStash];
+    for (const sid of this.equippedSkills) {
+      const slot = this.skillSlots[sid];
+      if (!slot) continue;
+      pool.push(...slot.gems);
+      slot.gems = [];
+    }
+    if (pool.length === 0) {
+      this.onToast('No Support Gems available to auto-link!');
+      return 0;
+    }
+
+    let linkedCount = 0;
+    const slotOrder = [0, 1, 3, 4, 2];
+    for (let round = 0; round < 3; round++) {
+      for (const sIdx of slotOrder) {
+        const sid = this.equippedSkills[sIdx];
+        if (!sid || !SKILLS[sid]) continue;
+        const slot = this.skillSlots[sid] ?? (this.skillSlots[sid] = { id: sid, cooldown: 0, gems: [] });
+        if (slot.gems.length >= SKILLS[sid].maxSockets) continue;
+        let bestIdx = -1;
+        let bestScore = -1;
+        for (let i = 0; i < pool.length; i++) {
+          const g = pool[i];
+          if (slot.gems.includes(g)) continue;
+          const sc = this.scoreGemForSkill(sid, g);
+          if (sc > bestScore) { bestScore = sc; bestIdx = i; }
+        }
+        if (bestIdx >= 0 && bestScore > 0) {
+          const [picked] = pool.splice(bestIdx, 1);
+          slot.gems.push(picked);
+          linkedCount += 1;
+        }
+      }
+    }
+    this.gemStash = pool;
+    this.audio.playLoot('gem');
+    this.saveGame();
+    this.onStateChange();
+    this.onToast(`✦ Smart Auto-Link fitted ${linkedCount} optimal Support Gem${linkedCount === 1 ? '' : 's'}!`, 'level');
+    return linkedCount;
+  }
+
+  private damageSummon(u: SummonUnit, rawDamage: number) {
+    if (u.dead) return;
+    const dr = u.skillId === 'crystal_golems' ? 0.55 : u.skillId === 'ironforge_automata' ? 0.65 : 1;
+    u.hp -= rawDamage * dr;
+    u.hitFlash = 0.12;
+    if (u.hp <= 0) {
+      u.dead = true;
+      u.hp = 0;
+      this.summonCooldowns[u.skillId] = Math.max(this.summonCooldowns[u.skillId], SUMMON_POST_CD_SEC);
+      this.burstParticles(u.x, u.y - 6, '#ef4444', 10);
+      this.spawnFloat(u.x, u.y - 20, 'SUMMON SLAIN (45s CD)', '#fb7185', 0.95);
+    }
+  }
+
+  private updateDayNightCycle(dt: number) {
+    const dn = this.getDayNightState();
+    if (dn.phase !== this.lastDayNightPhase) {
+      const prev = this.lastDayNightPhase;
+      this.lastDayNightPhase = dn.phase;
+      if (dn.phase === 'night') {
+        this.audio.playReaperToll();
+        this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 3.0);
+        this.onToast('🌙 NIGHTFALL — Creeping shades close in! Deadly phantoms hunt you in the dark...', 'unique');
+      } else if (dn.phase === 'morning' && (prev === 'dawn' || prev === 'night')) {
+        this.audio.playLevelUp();
+        this.onToast('☀ MORNING DAWNS — Night phantoms burn away! +25% Luck active.', 'level');
+      }
+    }
+
+    if (dn.nightIntensity < 0.2) {
+      for (let i = this.world.enemies.length - 1; i >= 0; i--) {
+        const e = this.world.enemies[i];
+        if (e.isNightThreat) {
+          this.burstParticles(e.x, e.y - 8, '#fde047', 12);
+          this.world.enemies.splice(i, 1);
+        }
+      }
+      this.nightThreatSpawnTimer = 6;
+      return;
+    }
+
+    if (!dn.isNight || !this.started || this.dead || this.isGuiUntargetable || this.world.id === 'void_sanctum') return;
+    if (Math.hypot(this.player.x - this.world.spawnX, this.player.y - this.world.spawnY) < 160) return;
+
+    this.nightThreatSpawnTimer -= dt;
+    const activeNightCount = this.world.enemies.filter((e) => !e.dead && e.isNightThreat).length;
+    if (this.nightThreatSpawnTimer <= 0 && activeNightCount < 4) {
+      this.nightThreatSpawnTimer = 14 + Math.random() * 6;
+      const ang = Math.random() * Math.PI * 2;
+      const dist = 165 + Math.random() * 75;
+      const maxX = this.world.width * 16 - 32;
+      const maxY = this.world.height * 16 - 32;
+      const sx = Math.max(32, Math.min(maxX, this.player.x + Math.cos(ang) * dist));
+      const sy = Math.max(32, Math.min(maxY, this.player.y + Math.sin(ang) * dist));
+      const mDef = MAPS[this.world.id] ?? MAPS.verdant_expanse;
+      const lv = Math.max(this.level, mDef.levelRange[0] + 2);
+      const r = Math.random();
+      const gv = r < 0.5 ? 'phantom' : r < 0.8 ? 'banshee' : 'reaper';
+      const baseHp = Math.round((85 + lv * 38) * (gv === 'reaper' ? 2.1 : gv === 'banshee' ? 1.4 : 1.0));
+      const baseDmg = Math.round((14 + lv * 3.8) * (gv === 'reaper' ? 1.55 : gv === 'banshee' ? 1.25 : 1.1));
+      this.world.enemies.push({
+        id: this.nextEntityId++,
+        archetype: 'ashen_wraith',
+        name: gv === 'reaper' ? 'Nightmare Reaper' : gv === 'banshee' ? 'Nightfall Banshee' : 'Stalking Phantom',
+        level: lv,
+        rarity: gv === 'reaper' ? 'miniboss' : 'rare',
+        mods: ['Nightstalker', 'Lethal'],
+        territory: getTerritoryAt(this.world, sx, sy),
+        x: sx, y: sy, vx: 0, vy: 0, homeX: sx, homeY: sy,
+        hp: baseHp, maxHp: baseHp, damage: baseDmg,
+        speed: (gv === 'reaper' ? 84 : gv === 'phantom' ? 92 : 76) * 1.15,
+        radius: gv === 'reaper' ? 12 : 9,
+        aggroRange: 480, attackRange: gv === 'banshee' ? 95 : 22,
+        attackCooldown: gv === 'reaper' ? 1.05 : 1.2, attackTimer: 0.4,
+        behavior: 'ghost', ghostVariant: gv, isNightThreat: true, ghostAlerted: false,
+        phaseTimer: 2.0, animTimer: 0, hitFlash: 0, chillTimer: 0, igniteTimer: 0,
+        igniteDps: 0, shockTimer: 0, facing: 1, aiStateTimer: 0
+      });
     }
   }
 
@@ -2934,16 +3192,23 @@ export class GameEngine {
     const lv = this.summonLevels[id];
     if (!lv) return;
     const def = SUMMON_SKILLS[id];
-    if (this.summonCooldowns[id] > 0) return;
+    if (this.summonCooldowns[id] > 0) {
+      this.onToast(`${def.name} recharging (${Math.ceil(this.summonCooldowns[id])}s CD)`);
+      return;
+    }
+    const existing = this.summonUnits.filter((u) => u.skillId === id && !u.dead);
+    if (existing.length > 0) {
+      const rem = Math.max(0, Math.ceil(Math.max(...existing.map((u) => u.life))));
+      this.onToast(`${def.name} active (${rem}s until decay)`);
+      return;
+    }
     if (this.player.mana < def.manaCost) {
       this.onToast(`Not enough Mana (${def.manaCost} MP)`);
       return;
     }
     this.player.mana -= def.manaCost;
-    this.summonCooldowns[id] = def.cooldown * Math.max(0.55, 1 - this.stats.cooldownRed / 100);
+    // Cooldown starts ONLY after units decay (30s) or die from an enemy attack!
 
-    // Replace existing minions of this exact summon skill with scaled stats
-    this.summonUnits = this.summonUnits.filter((u) => u.skillId !== id);
     const mapLv = MAPS[this.world.id]?.bossLevel ?? 1;
     const st = getSummonStats(id, lv, this.level, mapLv, this.getPlayerBonusDmg());
     for (let i = 0; i < st.count; i++) {
@@ -2967,7 +3232,9 @@ export class GameEngine {
         facing: 1,
         anim: Math.random() * 5,
         hitFlash: 0,
-        orbitAngle: a
+        orbitAngle: a,
+        life: SUMMON_DECAY_SEC,
+        maxLife: SUMMON_DECAY_SEC
       });
     }
     this.audio.playSummon();
@@ -2979,7 +3246,7 @@ export class GameEngine {
         x: this.player.x, y: this.player.y, color: def.color, accentColor: def.accentColor, showTag: true
       });
     }
-    this.onToast(`Summoned ${st.count}× ${def.name} (Lv.${lv})!`, 'summon');
+    this.onToast(`Summoned ${st.count}× ${def.name} (Lv.${lv}) — 30s lifetime!`, 'summon');
   }
 
   getPlayerBonusDmg(): number {
@@ -3179,12 +3446,17 @@ export class GameEngine {
     } else if (this.player.mana < manaCost) return;
     else this.player.mana -= manaCost;
 
+    const skLv = this.getSkillLevelMultipliers(skillId);
     const haste = gems.includes('faster_attacks') ? 0.78 : 1;
     const clarityCd = (this.hasBuff('clarity') ? 0.65 : 1) * (this.hasBuff('speed_aura') ? 0.75 : 1);
-    const cdr = Math.max(0.35, (1 - this.stats.cooldownRed / 100) * clarityCd);
+    const cdr = Math.max(0.35, (1 - this.stats.cooldownRed / 100) * clarityCd * skLv.cdMult);
     const aspdBuff = (this.hasBuff('haste') ? 0.25 : 0) + (this.hasBuff('fury') ? 0.25 : 0) + (this.hasBuff('chrono') ? 0.35 : 0) + (this.hasBuff('speed_aura') ? 0.4 : 0) + (this.hasBuff('chorus_aura') ? 0.3 : 0);
     const aspd = Math.max(0.35, 1 / (1 + this.stats.attackSpeed / 100 + aspdBuff));
     slot.cooldown = ((skillId === 'split_arrow' || skillId === 'radiant_bolt') ? def.baseCooldown * aspd : def.baseCooldown * cdr) * haste;
+    if (def.category === 'support' || def.mechanism.startsWith('sup_')) {
+      this.recentSupportSkillId = skillId;
+      this.recentSupportSkillTimer = 12;
+    }
 
     const dx = this.mouse.wx - this.player.x;
     const dy = this.mouse.wy - (this.player.y - 6);
@@ -3198,11 +3470,11 @@ export class GameEngine {
     const vampBonus = this.hasBuff('vampiric') ? 0.16 : 0;
     const lifeLeech = (gems.includes('life_leech') ? 0.05 : this.stats.lifeLeech / 100) + vampBonus;
     const conc = gems.includes('conc_area') ? 1.4 : 1;
-    const aoeMult = 1 + this.stats.aoeScale / 100;
+    const aoeMult = (1 + this.stats.aoeScale / 100) * skLv.aoeMult;
     const extraProj = (gems.includes('gmp') ? 2 : 0) + Math.floor(this.stats.extraProj);
     const txCur = this.player.x + Math.cos(angle) * Math.min(155, Math.hypot(dx, dy));
     const tyCur = this.player.y + Math.sin(angle) * Math.min(155, Math.hypot(dx, dy));
-    const dmgM = (def.dmgMult ?? 1.5) * conc + (addFire ? 0.35 : 0);
+    const dmgM = ((def.dmgMult ?? 1.5) * conc + (addFire ? 0.35 : 0)) * skLv.dmgMult;
     const elemFire = def.element === 'fire' || addFire > 0;
     const elemCold = def.element === 'cold' || addCold;
     const elemPoison = def.element === 'poison';
@@ -3253,7 +3525,7 @@ export class GameEngine {
           hitAny = true; hitSet.add(best.id);
           this.spawnLightningArc(ox, oy, best.x, best.y - 6, addFire ? '#ffaa55' : def.color);
           const r = this.rollPlayerDamage(def.mechanism === 'spell_beam' ? dmgM : 1.35 * conc + (addFire ? 0.35 : 0));
-          this.damageEnemy(best, r.damage, r.crit, elemFire, elemCold, lifeLeech, true, elemPoison);
+          this.damageEnemy(best, r.damage, r.crit, elemFire, elemCold, lifeLeech, true, elemPoison, undefined, skillId);
           ox = best.x; oy = best.y - 6;
         }
         this.audio.playArc();
@@ -3273,7 +3545,7 @@ export class GameEngine {
         for (const e of this.world.enemies) {
           if (!e.dead && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= shockR) {
             const r = this.rollPlayerDamage(0.95 * conc);
-            this.damageEnemy(e, r.damage, r.crit, elemFire, elemCold, lifeLeech, elemShock, elemPoison);
+            this.damageEnemy(e, r.damage, r.crit, elemFire, elemCold, lifeLeech, elemShock, elemPoison, undefined, skillId);
           }
         }
         this.burstParticles(this.player.x, this.player.y - 4, '#a3e4ff', 10);
@@ -3306,7 +3578,7 @@ export class GameEngine {
         for (const e of this.world.enemies) {
           if (!e.dead && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= rad) {
             const r = this.rollPlayerDamage(dmgM);
-            this.damageEnemy(e, r.damage, r.crit, elemFire, elemCold, novaLeech, elemShock, elemPoison);
+            this.damageEnemy(e, r.damage, r.crit, elemFire, elemCold, novaLeech, elemShock, elemPoison, undefined, skillId);
           }
         }
         break;
@@ -3368,7 +3640,7 @@ export class GameEngine {
           this.player.iFrames = Math.max(this.player.iFrames, 0.3);
           const isBehind = (this.player.x - target.x) * target.facing < 0;
           const r = this.rollPlayerDamage(dmgM * (isBehind ? 2.1 : 1.0));
-          this.damageEnemy(target, r.damage, true, elemFire, elemCold, lifeLeech, elemShock, elemPoison);
+          this.damageEnemy(target, r.damage, true, elemFire, elemCold, lifeLeech, elemShock, elemPoison, undefined, skillId);
           this.spawnFloat(target.x, target.y - 26, isBehind ? 'BACKSTAB +110%!' : 'STRIKE!', '#e879f9', 1.2);
           this.burstParticles(target.x, target.y - 6, '#fae8ff', 14);
         } else {
@@ -3413,7 +3685,7 @@ export class GameEngine {
             const ea = Math.atan2(e.y - this.player.y, e.x - this.player.x);
             if (Math.abs(Math.atan2(Math.sin(ea - angle), Math.cos(ea - angle))) <= 0.72) {
               const r = this.rollPlayerDamage(dmgM * 1.9);
-              this.damageEnemy(e, r.damage, true, true, elemCold, lifeLeech, elemShock, elemPoison);
+              this.damageEnemy(e, r.damage, true, true, elemCold, lifeLeech, elemShock, elemPoison, undefined, skillId);
               this.spawnFloat(e.x, e.y - 24, 'POINT-BLANK!', '#fb7185', 1.15);
             }
           }
@@ -3432,7 +3704,7 @@ export class GameEngine {
             if (Math.abs(Math.atan2(Math.sin(ea - angle), Math.cos(ea - angle))) <= 1.25) {
               const flank = Math.abs(this.player.x - e.x) > Math.abs(this.player.y - e.y) * 0.45;
               const r = this.rollPlayerDamage(dmgM * (flank ? 1.75 : 1.0));
-              this.damageEnemy(e, r.damage, flank ? true : r.crit, elemFire, elemCold, lifeLeech, elemShock, elemPoison);
+              this.damageEnemy(e, r.damage, flank ? true : r.crit, elemFire, elemCold, lifeLeech, elemShock, elemPoison, undefined, skillId);
               if (flank) this.spawnFloat(e.x, e.y - 22, 'FLANK CRIT!', '#2dd4bf', 1.1);
             }
           }
@@ -3453,7 +3725,7 @@ export class GameEngine {
           if (Math.hypot(e.x - px, e.y - py) <= 24) {
             const exec = e.hp < e.maxHp * 0.5;
             const r = this.rollPlayerDamage(dmgM * (exec ? 1.85 : 1.0));
-            this.damageEnemy(e, r.damage, exec ? true : r.crit, elemFire, elemCold, lifeLeech, elemShock, elemPoison);
+            this.damageEnemy(e, r.damage, exec ? true : r.crit, elemFire, elemCold, lifeLeech, elemShock, elemPoison, undefined, skillId);
             if (exec) this.spawnFloat(e.x, e.y - 24, 'EXECUTE +85%!', '#ef4444', 1.2);
           }
         }
@@ -3479,7 +3751,7 @@ export class GameEngine {
           const d = Math.hypot(e.x - this.player.x, e.y - this.player.y);
           if (d >= 58 && d <= 118) {
             const r = this.rollPlayerDamage(dmgM * 1.7);
-            this.damageEnemy(e, r.damage, true, elemFire, elemCold, lifeLeech, elemShock, elemPoison);
+            this.damageEnemy(e, r.damage, true, elemFire, elemCold, lifeLeech, elemShock, elemPoison, undefined, skillId);
             this.spawnFloat(e.x, e.y - 22, 'SWEET SPOT!', '#67e8f9', 1.1);
           }
         }
@@ -3517,7 +3789,7 @@ export class GameEngine {
         hits.forEach((h, i) => {
           const isFar = i === hits.length - 1 && hits.length >= 2;
           const r = this.rollPlayerDamage(dmgM * (isFar ? 1.7 : 1.0));
-          this.damageEnemy(h.e, r.damage, isFar ? true : r.crit, elemFire, elemCold, lifeLeech, elemShock, elemPoison);
+          this.damageEnemy(h.e, r.damage, isFar ? true : r.crit, elemFire, elemCold, lifeLeech, elemShock, elemPoison, undefined, skillId);
           if (isFar) this.spawnFloat(h.e.x, h.e.y - 24, 'IMPALE +70%!', '#f43f5e', 1.15);
         });
         this.audio.playBow(); this.addShake(0.1, 1.8);
@@ -3576,7 +3848,7 @@ export class GameEngine {
           const perp = Math.abs((e.x - this.player.x) * -Math.sin(angle) + (e.y - this.player.y) * Math.cos(angle));
           if (perp <= 22) {
             const r = this.rollPlayerDamage(dmgM);
-            this.damageEnemy(e, r.damage, r.crit, elemFire, elemCold, lifeLeech + 0.18, elemShock, elemPoison);
+            this.damageEnemy(e, r.damage, r.crit, elemFire, elemCold, lifeLeech + 0.18, elemShock, elemPoison, undefined, skillId);
           }
         }
         this.audio.playArc();
@@ -3966,7 +4238,7 @@ export class GameEngine {
         for (const e of this.world.enemies) {
           if (!e.dead && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= rad) {
             const r = this.rollPlayerDamage(dmgM);
-            this.damageEnemy(e, r.damage, true, true, false, 0.08, false);
+            this.damageEnemy(e, r.damage, true, true, false, 0.08, false, false, undefined, skillId);
           }
         }
         this.addShake(0.38, 4.2); this.audio.playVaal(); this.audio.playBossRoar();
@@ -3978,7 +4250,7 @@ export class GameEngine {
         for (const e of this.world.enemies) {
           if (!e.dead && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= rad) {
             const r = this.rollPlayerDamage(dmgM);
-            this.damageEnemy(e, r.damage, true, false, true, 0, false);
+            this.damageEnemy(e, r.damage, true, false, true, 0, false, false, undefined, skillId);
             e.chillTimer = 6.0;
           }
         }
@@ -3996,7 +4268,7 @@ export class GameEngine {
         for (const e of this.world.enemies) {
           if (!e.dead && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= rad) {
             const r = this.rollPlayerDamage(dmgM);
-            this.damageEnemy(e, r.damage, true, false, false, 1.0, false, true);
+            this.damageEnemy(e, r.damage, true, false, false, 1.0, false, true, undefined, skillId);
           }
         }
         this.burstParticles(this.player.x, this.player.y - 8, '#e11d48', 32);
@@ -4015,6 +4287,11 @@ export class GameEngine {
         break;
       }
     }
+
+    // Tag newly spawned projectiles/telegraphs/zones with sourceSkillId for kill-based skill leveling!
+    for (let i = prevProjLen; i < this.projectiles.length; i++) this.projectiles[i].sourceSkillId = skillId;
+    for (let i = prevTeleLen; i < this.telegraphs.length; i++) this.telegraphs[i].sourceSkillId = skillId;
+    for (let i = prevZoneLen; i < this.groundZones.length; i++) this.groundZones[i].sourceSkillId = skillId;
 
     if (this.net.online && !this.soloServerMode) {
       const projs = this.projectiles.slice(prevProjLen, prevProjLen + 16).map((p) => ({
@@ -4283,7 +4560,7 @@ export class GameEngine {
         id: this.nextEntityId++, kind: 'currency',
         x, y, z: 5, vz: 66, vx: Math.cos(a) * 24, vy: Math.sin(a) * 24,
         currency: 'void_shard', amount: amt, label: `${amt}× Void Shards`,
-        color: '#d97aff', beamColor: isBoss ? '#e879f9' : '#c026d3', life: 90, landedTimer: 0
+        color: '#d97aff', beamColor: isBoss ? '#e879f9' : '#c026d3', life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0
       });
       this.audio.playLoot('currency');
     }
@@ -4297,14 +4574,15 @@ export class GameEngine {
       id: this.nextEntityId++, kind: 'summon_skill',
       x, y, z: 6, vz: 84, vx: Math.cos(a) * 28, vy: Math.sin(a) * 28,
       summonId: sid, label: `Tome: ${def.name}`, color: def.color, beamColor: def.color,
-      life: 90, landedTimer: 0
+      life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0
     });
     this.audio.playLoot('summon');
   }
 
   private dropLootAt(x: number, y: number, lv: number, count = 1, guaranteedRare = false, isBossDrop = false) {
     const itemLv = Math.max(1, Math.round(lv));
-    const rarityBonus = (this.stats.itemRarity + (this.hasBuff('fortune') ? 60 : 0)) / 100;
+    const dnLuck = this.getDayNightState().luckBonusPct;
+    const rarityBonus = (this.stats.itemRarity + dnLuck + (this.hasBuff('fortune') ? 60 : 0)) / 100;
     const mapR = this.world.modifier.rarityMult;
     const droppedItemsForTeam: EquipmentItem[] = [];
     const protectMs = isBossDrop ? 20000 : 10000;
@@ -4327,7 +4605,7 @@ export class GameEngine {
         id: this.nextEntityId++, kind: 'item',
         x, y, z: 4, vz: 68 + Math.random() * 26,
         vx: Math.cos(a) * (24 + Math.random() * 18), vy: Math.sin(a) * (24 + Math.random() * 18),
-        item, label: item.name, color, beamColor: beam, life: 75, landedTimer: 0,
+        item, label: item.name, color, beamColor: beam, life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0,
         ownerId: this.net.userId, ownerTeamId: this.net.teamId, ownerName: this.net.username,
         isBossDrop, protectedUntil: Date.now() + protectMs
       });
@@ -4346,7 +4624,7 @@ export class GameEngine {
         id: this.nextEntityId++, kind: 'currency',
         x, y, z: 4, vz: 62, vx: Math.cos(a) * 26, vy: Math.sin(a) * 26,
         currency: curr, amount: 1, label: CURRENCY_INFO[curr].short,
-        color: '#e0be7c', beamColor: curr === 'chaos' ? '#e8c468' : undefined, life: 75, landedTimer: 0
+        color: '#e0be7c', beamColor: curr === 'chaos' ? '#e8c468' : undefined, life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0
       });
     }
 
@@ -4356,7 +4634,7 @@ export class GameEngine {
       this.groundLoot.push({
         id: this.nextEntityId++, kind: 'gem',
         x, y, z: 4, vz: 72, vx: Math.cos(a) * 28, vy: Math.sin(a) * 28,
-        gemId, label: `${SUPPORT_GEMS[gemId].shortTag} Gem`, color: '#48d1b5', beamColor: '#48d1b5', life: 75, landedTimer: 0
+        gemId, label: `${SUPPORT_GEMS[gemId].shortTag} Gem`, color: '#48d1b5', beamColor: '#48d1b5', life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0
       });
     }
   }
@@ -4370,9 +4648,11 @@ export class GameEngine {
     lifeLeech: number,
     shock: boolean,
     poison = false,
-    sourceSummon?: SummonUnit
+    sourceSummon?: SummonUnit,
+    sourceSkillId?: SkillId
   ) {
     if (e.dead) return;
+    if (sourceSkillId) e.lastHitSkillId = sourceSkillId;
     if (e.opThreatKind === 'skinwalker' && e.disguised) {
       e.disguised = false;
       e.ghostAlerted = true;
@@ -4443,15 +4723,27 @@ export class GameEngine {
   }
 
   private killEnemy(e: Enemy) {
+    const creditedSkill = e.lastHitSkillId;
     e.dead = true;
+    e.hp = 0;
     this.kills += 1;
+    this.threeEnemies.triggerDeath(e);
+    this.resetEnemyStatusEffects(e);
+
     const isElite = e.rarity === 'elite_boss';
     const isMini = e.rarity === 'miniboss';
     const isUltra = !!e.isUltraMythical;
 
-    // Differentiated synced respawn timers: normal 15s, mini-boss 2m (120s), elite boss 5m (300s)
-    if (!isUltra && !e.chestBoss && !e.ghostVariant && !e.stealthCloak && this.world.id !== 'void_sanctum') {
-      const respawnSec = isElite ? 300 : isMini ? 120 : 15;
+    // Kill-based Skill Leveling (Lv.1 → Max Lv.15) — ONLY enemy kills grant skill XP!
+    const killCredit = isUltra ? 25 : isElite ? 12 : isMini ? 6 : e.rarity === 'rare' ? 3 : e.rarity === 'magic' ? 2 : 1;
+    if (creditedSkill) this.awardSkillKills(creditedSkill, killCredit);
+    if (this.recentSupportSkillId && this.recentSupportSkillTimer > 0 && this.recentSupportSkillId !== creditedSkill) {
+      this.awardSkillKills(this.recentSupportSkillId, killCredit);
+    }
+
+    // Differentiated synced respawn timers: normal/threats 1m (60s), mini-boss 2m (120s), elite boss 5m (300s)
+    if (!isUltra && !e.chestBoss && !e.isNightThreat && this.world.id !== 'void_sanctum') {
+      const respawnSec = isElite ? 300 : isMini ? 120 : 60;
       const respawnAt = Date.now() + respawnSec * 1000;
       this.respawnQueue.set(e.id, {
         respawnAt, archetype: e.archetype, name: e.name, level: e.level,
@@ -4478,7 +4770,7 @@ export class GameEngine {
         z: 10, vz: 96, vx: Math.cos(ca) * 26, vy: Math.sin(ca) * 26,
         currency: 'crypton', amount: cryptonAmt,
         label: `🔥 ${cryptonAmt} Crypton`, color: '#ff9800', beamColor: '#ff3d00',
-        life: 180, landedTimer: 0,
+        life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0,
         ownerId: this.net.userId, ownerTeamId: this.net.teamId, ownerName: this.net.username,
         isBossDrop: true, protectedUntil: Date.now() + 30000
       });
@@ -4492,7 +4784,7 @@ export class GameEngine {
           x: e.x + Math.cos(ma) * 22, y: e.y + Math.sin(ma) * 22,
           z: 9, vz: 88, vx: Math.cos(ma) * 32, vy: Math.sin(ma) * 32,
           item: mi, label: `★ ${mi.name}`, color: '#ff922b', beamColor: '#ff4fd8',
-          life: 180, landedTimer: 0,
+          life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0,
           ownerId: this.net.userId, ownerTeamId: this.net.teamId, ownerName: this.net.username,
           isBossDrop: true, protectedUntil: Date.now() + 30000
         });
@@ -4573,7 +4865,7 @@ export class GameEngine {
           id: this.nextEntityId++, kind: 'currency',
           x: e.x, y: e.y, z: 4, vz: 68, vx: Math.cos(a) * 32, vy: Math.sin(a) * 32,
           currency: curr, amount: 1, label: CURRENCY_INFO[curr].short,
-          color: '#e0be7c', beamColor: curr === 'chaos' ? '#e8c468' : undefined, life: 90, landedTimer: 0
+          color: '#e0be7c', beamColor: curr === 'chaos' ? '#e8c468' : undefined, life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0
         });
       }
       for (let g = 0; g < 2; g++) {
@@ -4582,7 +4874,7 @@ export class GameEngine {
         this.groundLoot.push({
           id: this.nextEntityId++, kind: 'gem',
           x: e.x, y: e.y, z: 4, vz: 76, vx: Math.cos(a) * 34, vy: Math.sin(a) * 34,
-          gemId, label: `${SUPPORT_GEMS[gemId].shortTag} Gem`, color: '#48d1b5', beamColor: '#48d1b5', life: 90, landedTimer: 0
+          gemId, label: `${SUPPORT_GEMS[gemId].shortTag} Gem`, color: '#48d1b5', beamColor: '#48d1b5', life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0
         });
       }
       this.tryDropVoidShard(e.x, e.y, true);
@@ -4594,7 +4886,7 @@ export class GameEngine {
         id: this.nextEntityId++, kind: 'item',
         x: e.x, y: e.y, z: 8, vz: 96, vx: Math.cos(ua) * 20, vy: Math.sin(ua) * 20,
         item: ultraItem, label: `★ ${ultraItem.name}`, color: '#ff922b', beamColor: '#ff4fd8',
-        life: 120, landedTimer: 0,
+        life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0,
         ownerId: this.net.userId, ownerTeamId: this.net.teamId, ownerName: this.net.username,
         isBossDrop: true, protectedUntil: Date.now() + 20000
       });
@@ -4626,7 +4918,7 @@ export class GameEngine {
         z: 8, vz: 78, vx: Math.cos(ca) * 24, vy: Math.sin(ca) * 24,
         currency: 'crypton', amount: cryptonAmt,
         label: `🔥 ${cryptonAmt} Crypton`, color: '#ff9800', beamColor: '#ff3d00',
-        life: 120, landedTimer: 0
+        life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0
       });
       this.groundLoot.push({
         id: this.nextEntityId++, kind: 'currency',
@@ -4634,7 +4926,7 @@ export class GameEngine {
         z: 6, vz: 68, vx: -Math.cos(ca) * 22, vy: -Math.sin(ca) * 22,
         currency: 'void_shard', amount: shardAmt,
         label: `${shardAmt} Void Shards`, color: '#d8b4fe', beamColor: '#a855f7',
-        life: 120, landedTimer: 0
+        life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0
       });
       this.dropLootAt(e.x, e.y, e.level + 2, 2, true, true);
       this.burstParticles(e.x, e.y - 10, '#ef4444', 24);
@@ -4654,7 +4946,7 @@ export class GameEngine {
         id: this.nextEntityId++, kind: 'currency',
         x: e.x, y: e.y, z: 4, vz: 68, vx: Math.cos(sa) * 28, vy: Math.sin(sa) * 28,
         currency: 'void_shard', amount: shardAmt, label: `${shardAmt} Void Shards`,
-        color: '#d8b4fe', beamColor: '#a855f7', life: 90, landedTimer: 0
+        color: '#d8b4fe', beamColor: '#a855f7', life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0
       });
       this.dropLootAt(e.x, e.y, e.level + 1, e.ghostVariant === 'reaper' ? 3 : 2, true);
       this.burstParticles(e.x, e.y - 8, e.ghostVariant === 'reaper' ? '#ef4444' : '#67e8f9', 24);
@@ -4936,6 +5228,7 @@ export class GameEngine {
   // ================= Loop =================
   private loop = (ts: number) => {
     const dt = Math.min(0.05, (ts - this.lastTs) / 1000);
+    this.lastFrameDt = dt;
     this.lastTs = ts;
     this.time += dt;
 
@@ -5241,8 +5534,12 @@ export class GameEngine {
           if (e) {
             e.dead = false;
             e.dormant = false;
+            this.resetEnemyStatusEffects(e);
             e.x = info.homeX; e.y = info.homeY;
             e.hp = e.maxHp;
+            if (e.opThreatKind === 'skinwalker') e.disguised = true;
+            if (e.opThreatKind === 'night_crawler') e.burrowed = true;
+            e.ghostAlerted = false;
             this.burstParticles(e.x, e.y - 6, e.rarity === 'normal' ? '#67e8f9' : '#f59e0b', 10);
             if (this.net.online && !this.soloServerMode && this.isAreaAuthority(e.x, e.y, 9999)) {
               this.net.broadcastEnemyRespawn(e.id, e.x, e.y, e.hp, e.maxHp);
@@ -5274,6 +5571,11 @@ export class GameEngine {
 
     for (const s of SKILL_ORDER) this.skillSlots[s].cooldown = Math.max(0, this.skillSlots[s].cooldown - dt);
     for (const sid of SUMMON_ORDER) this.summonCooldowns[sid] = Math.max(0, this.summonCooldowns[sid] - dt);
+    if (this.recentSupportSkillTimer > 0) {
+      this.recentSupportSkillTimer = Math.max(0, this.recentSupportSkillTimer - dt);
+      if (this.recentSupportSkillTimer <= 0) this.recentSupportSkillId = null;
+    }
+    this.updateDayNightCycle(dt);
     for (let i = this.buffs.length - 1; i >= 0; i--) {
       this.buffs[i].remaining -= dt;
       if (this.buffs[i].remaining <= 0) this.buffs.splice(i, 1);
@@ -5477,13 +5779,13 @@ export class GameEngine {
               hitDmg = Math.round(pr.damage * (1 + bonus));
               if (bonus > 0.45) this.spawnFloat(e.x, e.y - 24, `LONGSHOT +${Math.round(bonus * 100)}%!`, '#facc15', 1.12);
             }
-            this.damageEnemy(e, hitDmg, pr.crit, pr.addFire > 0, pr.addCold, pr.lifeLeech, !!pr.addShock, !!pr.addPoison, srcSummon);
+            this.damageEnemy(e, hitDmg, pr.crit, pr.addFire > 0, pr.addCold, pr.lifeLeech, !!pr.addShock, !!pr.addPoison, srcSummon, pr.sourceSkillId);
             if (pr.splashRadius) {
               this.burstParticles(pr.x, pr.y, pr.color, 8);
               for (const o of this.world.enemies) {
                 if (o.dead || o.id === e.id) continue;
                 if (Math.hypot(o.x - pr.x, o.y - pr.y) <= pr.splashRadius) {
-                  this.damageEnemy(o, Math.round(pr.damage * 0.6), false, pr.addFire > 0, pr.addCold, 0, false);
+                  this.damageEnemy(o, Math.round(pr.damage * 0.6), false, pr.addFire > 0, pr.addCold, 0, false, false, undefined, pr.sourceSkillId);
                 }
               }
             }
@@ -5547,9 +5849,7 @@ export class GameEngine {
         for (const u of this.summonUnits) {
           if (u.dead) continue;
           if (Math.hypot(u.x - pr.x, u.y - 6 - pr.y) <= 8 + pr.radius) {
-            const dr = u.skillId === 'crystal_golems' ? 0.55 : u.skillId === 'ironforge_automata' ? 0.65 : 1;
-            u.hp -= pr.damage * dr; u.hitFlash = 0.1;
-            if (u.hp <= 0) u.dead = true;
+            this.damageSummon(u, pr.damage);
             hit = true; break;
           }
         }
@@ -5594,7 +5894,7 @@ export class GameEngine {
           this.burstParticles(tg.x, tg.y, tg.color, 18); this.addShake(0.12, 2); this.audio.playHit(true);
           for (const e of this.world.enemies) {
             if (!e.dead && Math.hypot(e.x - tg.x, e.y - tg.y) <= tg.radius) {
-              this.damageEnemy(e, tg.damage, Math.random() < 0.25, tg.color === '#ff8b3d', false, 0, false);
+              this.damageEnemy(e, tg.damage, Math.random() < 0.25, tg.color === '#ff8b3d', false, 0, false, false, undefined, tg.sourceSkillId);
             }
           }
         } else if (tg.kind === 'boss_nova' || tg.kind === 'meteor' || tg.kind === 'void_beam' || tg.kind === 'shrine_ring') {
@@ -5695,6 +5995,8 @@ export class GameEngine {
       e.hitFlash = Math.max(0, e.hitFlash - dt);
       e.chillTimer = Math.max(0, e.chillTimer - dt);
       e.shockTimer = Math.max(0, e.shockTimer - dt);
+      if (e.attackAnim && e.attackAnim > 0) e.attackAnim = Math.max(0, e.attackAnim - dt * 2.4);
+      if (e.specialAnim && e.specialAnim > 0) e.specialAnim = Math.max(0, e.specialAnim - dt * 1.4);
       if (e.igniteTimer > 0) {
         e.igniteTimer -= dt; e.hp -= e.igniteDps * dt;
         if (Math.random() < 0.14) this.burstParticles(e.x, e.y - 8, '#ff7e30', 1);
@@ -5855,6 +6157,7 @@ export class GameEngine {
           e.bossPhaseTimer = (e.bossPhaseTimer ?? 3.5) - dt;
           if (e.bossPhaseTimer <= 0) {
             const isUltra = !!e.isUltraMythical;
+            e.specialAnim = 1.0;
             const maxPatterns = isUltra ? 12 : isVoidBoss ? 8 : isElite ? (e.hp < e.maxHp * 0.75 ? 8 : 7) : 6;
             const baseCd = isUltra ? 2.55 : isVoidBoss ? 3.08 : isElite ? 3.41 : 4.51;
             e.bossPhaseTimer = baseCd * (enraged ? 0.78 : 1);
@@ -6080,7 +6383,9 @@ export class GameEngine {
           const maxY = this.world.height * 16 - 24;
           if (!e.ghostAlerted) {
             e.ghostAlerted = true;
-            if (e.ghostVariant === 'reaper') {
+            if (this.getDayNightState().isNight && d < 120) {
+              this.triggerJumpscare('shadow_wraith', 'LURKING IN THE NIGHT!', 540);
+            } else if (e.ghostVariant === 'reaper') {
               this.audio.playReaperToll();
               this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 3.6);
               this.onToast('☠ A GRIM REAPER HAS FOUND YOU!', 'unique');
@@ -6170,6 +6475,7 @@ export class GameEngine {
             e.x = res.x; e.y = res.y;
           } else if (e.attackTimer <= 0) {
             e.attackTimer = e.attackCooldown;
+            e.attackAnim = 1.0;
             if (e.opThreatKind === 'weeping_statue') {
               this.triggerJumpscare('weeping_face', "DON'T BLINK!", 560);
               this.damagePlayer(Math.max(e.damage, Math.round(this.player.maxHp * 0.58)));
@@ -6198,6 +6504,18 @@ export class GameEngine {
               if (hitCount % 3 === 0) this.applyPlayerAffliction({ kind: 'silenced', duration: 2.0 });
             } else {
               this.damagePlayer(e.damage);
+            }
+          }
+          // Enemies can also strike nearby summons (killing one triggers 45s CD immediately!)
+          if (e.attackTimer <= 0.15) {
+            for (const u of this.summonUnits) {
+              if (u.dead) continue;
+              if (Math.hypot(u.x - e.x, u.y - e.y) <= e.attackRange + 8) {
+                e.attackTimer = e.attackCooldown;
+                e.attackAnim = 1.0;
+                this.damageSummon(u, e.damage * 0.85);
+                break;
+              }
             }
           }
         }
@@ -6261,6 +6579,15 @@ export class GameEngine {
       const u = this.summonUnits[i];
       if (u.dead) { this.summonUnits.splice(i, 1); continue; }
       const def = SUMMON_SKILLS[u.skillId];
+      u.life -= dt;
+      if (u.life <= 0) {
+        u.dead = true;
+        this.summonCooldowns[u.skillId] = Math.max(this.summonCooldowns[u.skillId], SUMMON_POST_CD_SEC);
+        this.burstParticles(u.x, u.y - 6, def.color, 10);
+        this.spawnFloat(u.x, u.y - 20, 'DECAYED (45s CD)', '#cbd5e1', 0.9);
+        this.summonUnits.splice(i, 1);
+        continue;
+      }
       u.anim += dt * 7;
       u.hitFlash = Math.max(0, u.hitFlash - dt);
       u.attackTimer = Math.max(0, u.attackTimer - dt);
@@ -6276,15 +6603,17 @@ export class GameEngine {
         this.player.mana = Math.min(this.player.maxMana, this.player.mana + this.player.maxMana * 0.045 * dt);
       }
 
-      // Autonomous threat acquisition: attacks ANY enemy within 180px of player OR 140px of unit!
+      // Autonomous threat acquisition: skips while GUI is open/untargetable!
       let target: Enemy | null = null;
       let bestD = Infinity;
-      for (const e of this.world.enemies) {
-        if (e.dead) continue;
-        const dp = Math.hypot(e.x - this.player.x, e.y - this.player.y);
-        const du = Math.hypot(e.x - u.x, e.y - u.y);
-        if (dp < 185 || du < 140) {
-          if (du < bestD) { bestD = du; target = e; }
+      if (!this.isGuiUntargetable) {
+        for (const e of this.world.enemies) {
+          if (e.dead) continue;
+          const dp = Math.hypot(e.x - this.player.x, e.y - this.player.y);
+          const du = Math.hypot(e.x - u.x, e.y - u.y);
+          if (dp < 185 || du < 140) {
+            if (du < bestD) { bestD = du; target = e; }
+          }
         }
       }
 
@@ -6429,7 +6758,7 @@ export class GameEngine {
         for (const e of this.world.enemies) {
           if (e.dead) continue;
           if (Math.hypot(e.x - z.x, e.y - z.y) <= z.radius) {
-            this.damageEnemy(e, z.damage, false, !!z.ignite, !!z.chill, 0, !!z.shock, !!z.poison);
+            this.damageEnemy(e, z.damage, false, !!z.ignite, !!z.chill, 0, !!z.shock, !!z.poison, undefined, z.sourceSkillId);
           }
         }
       }
@@ -6632,10 +6961,13 @@ export class GameEngine {
         y: l.y - 1,
         draw: () => {
           const lx = Math.round(l.x - cx), ly = Math.round(l.y - cy - l.z);
+          const blinkAlpha = l.life < 5 ? 0.35 + 0.65 * Math.abs(Math.sin(this.time * 10)) : 1;
+          ctx.save();
+          if (blinkAlpha < 0.99) ctx.globalAlpha = blinkAlpha;
           if (l.beamColor) {
             ctx.save(); ctx.fillStyle = l.beamColor;
-            ctx.globalAlpha = 0.28 + Math.sin(this.time * 6) * 0.1; ctx.fillRect(lx - 2, ly - 58, 4, 58);
-            ctx.globalAlpha = 0.55; ctx.fillRect(lx - 1, ly - 58, 2, 58); ctx.restore();
+            ctx.globalAlpha = (0.28 + Math.sin(this.time * 6) * 0.1) * blinkAlpha; ctx.fillRect(lx - 2, ly - 58, 4, 58);
+            ctx.globalAlpha = 0.55 * blinkAlpha; ctx.fillRect(lx - 1, ly - 58, 2, 58); ctx.restore();
           }
           if (l.kind === 'hp_globe') { ctx.fillStyle = '#e04248'; ctx.fillRect(lx - 2, ly - 4, 4, 4); }
           else if (l.kind === 'mana_globe') { ctx.fillStyle = '#3c8ce8'; ctx.fillRect(lx - 2, ly - 4, 4, 4); }
@@ -6643,6 +6975,7 @@ export class GameEngine {
           else if (l.kind === 'currency' && l.currency) ctx.drawImage(this.sprites.icons[CURRENCY_INFO[l.currency].iconKey], lx - 6, ly - 10, 12, 12);
           else if (l.kind === 'gem') ctx.drawImage(this.sprites.icons.gem_support, lx - 6, ly - 10, 12, 12);
           else if (l.item) ctx.drawImage(this.sprites.icons[l.item.iconKey], lx - 6, ly - 10, 12, 12);
+          ctx.restore();
         }
       });
     }
@@ -6665,13 +6998,28 @@ export class GameEngine {
       });
     }
 
-    // Enemies (with bespoke Ultra Mythical Bosses, spectral Ghosts, Cloaked Stalkers & Giant Chest Boss!)
+    // Enemies — Three.js 3D models render on #three-canvas; 2D canvas keeps ground shadow / ring & graceful fallback!
+    const useThreeEnemies = this.threeEnemies.isActive();
     for (const e of this.world.enemies) {
       if (e.dead || e.dormant || e.x < cx - 56 || e.x > cx + this.logicalW + 56 || e.y < cy - 72 || e.y > cy + this.logicalH + 56) continue;
       drawList.push({
         y: e.y,
         draw: () => {
           const dx = Math.round(e.x - cx), dy = Math.round(e.y - cy);
+          if (useThreeEnemies) {
+            ctx.save();
+            ctx.fillStyle = 'rgba(0,0,0,0.42)';
+            ctx.beginPath();
+            ctx.ellipse(dx, dy + 2, Math.max(7, e.radius * (e.isUltraMythical ? 2.1 : e.rarity === 'elite_boss' ? 1.7 : e.rarity === 'miniboss' ? 1.35 : 0.95)), Math.max(4, e.radius * 0.5), 0, 0, Math.PI * 2);
+            ctx.fill();
+            if (!e.stealthCloak && (e.rarity === 'rare' || e.rarity === 'miniboss' || e.rarity === 'elite_boss' || e.isUltraMythical)) {
+              ctx.strokeStyle = e.isUltraMythical ? 'rgba(255,120,0,0.88)' : e.rarity === 'elite_boss' ? 'rgba(255,95,120,0.82)' : e.rarity === 'miniboss' ? 'rgba(255,175,65,0.78)' : 'rgba(245,215,110,0.6)';
+              ctx.lineWidth = e.isUltraMythical ? 2 : 1.3;
+              ctx.beginPath(); ctx.ellipse(dx, dy + 2, e.radius + (e.isUltraMythical ? 14 : e.rarity === 'elite_boss' ? 9 : 4), (e.radius + 4) * 0.55, 0, 0, Math.PI * 2); ctx.stroke();
+            }
+            ctx.restore();
+            return;
+          }
           if (e.isUltraMythical) {
             renderUltraMythicalBoss(ctx, e, dx, dy, this.time);
             return;
@@ -6873,6 +7221,11 @@ export class GameEngine {
 
     drawList.sort((a, b) => a.y - b.y);
     for (const item of drawList) item.draw();
+
+    const dnState = this.getDayNightState();
+    if (this.threeEnemies.isActive()) {
+      this.threeEnemies.render(this.world.enemies, cx, cy, this.logicalW, this.logicalH, this.time, this.lastFrameDt, dnState.nightIntensity, this.mobileMode);
+    }
 
     // Falling 3D Dragon Abomination / Cataclysm / Maelstrom Targeted Strikes!
     for (const st of this.dragonStrikes) {
@@ -7159,6 +7512,41 @@ export class GameEngine {
       bg.addColorStop(0.65, 'rgba(3, 5, 10, 0.72)');
       bg.addColorStop(1, 'rgba(3, 5, 10, 0.94)');
       octx.fillStyle = bg;
+      octx.fillRect(0, 0, this.cssW, this.cssH);
+    }
+
+    // Day / Night Cycle Atmospheric Tint & Creeping Night Shades Vision Shroud
+    if (dnState.nightIntensity > 0.02) {
+      const ni = dnState.nightIntensity;
+      const sightInner = (this.mobileMode ? 90 : 115) * (1.28 - 0.28 * ni);
+      const sightOuter = (this.mobileMode ? 220 : 285) * (1.55 - 0.55 * ni);
+      const ng = octx.createRadialGradient(pscrX, pscrY, sightInner, pscrX, pscrY, sightOuter);
+      ng.addColorStop(0, `rgba(6, 10, 26, ${(0.06 * ni).toFixed(2)})`);
+      ng.addColorStop(0.55, `rgba(4, 7, 22, ${(0.62 * ni).toFixed(2)})`);
+      ng.addColorStop(1, `rgba(2, 4, 14, ${(0.92 * ni).toFixed(2)})`);
+      octx.fillStyle = ng;
+      octx.fillRect(0, 0, this.cssW, this.cssH);
+
+      // Undulating creeping night shade tendrils circling the edge of vision
+      if (ni > 0.25) {
+        const lobes = this.mobileMode ? 6 : 9;
+        for (let i = 0; i < lobes; i++) {
+          const ang = this.time * 0.22 + (i * Math.PI * 2) / lobes;
+          const dist = sightOuter * (0.76 + Math.sin(this.time * 1.4 + i * 2.1) * 0.12);
+          const lx = pscrX + Math.cos(ang) * dist;
+          const ly = pscrY + Math.sin(ang) * dist * 0.78;
+          const rad = 115 + Math.sin(this.time * 1.9 + i) * 24;
+          const sg = octx.createRadialGradient(lx, ly, 12, lx, ly, rad);
+          sg.addColorStop(0, `rgba(4, 2, 16, ${(0.52 * ni).toFixed(2)})`);
+          sg.addColorStop(1, 'rgba(4, 2, 16, 0)');
+          octx.fillStyle = sg;
+          octx.beginPath();
+          octx.arc(lx, ly, rad, 0, Math.PI * 2);
+          octx.fill();
+        }
+      }
+    } else if (dnState.phase === 'morning' || dnState.phase === 'day') {
+      octx.fillStyle = 'rgba(255, 224, 145, 0.045)';
       octx.fillRect(0, 0, this.cssW, this.cssH);
     }
 
@@ -8286,8 +8674,9 @@ export class GameEngine {
       }
     }
 
-    // Untriggered Cursed Dread Ambush Zones (pulsing crimson-violet skull dots)
-    if (this.world.dreadZones && !this.isGuiUntargetable) {
+    // Untriggered Cursed Dread Ambush Zones (hidden at Night for sudden jumpscares!)
+    const isNightNow = this.getDayNightState().isNight;
+    if (!isNightNow && this.world.dreadZones && !this.isGuiUntargetable) {
       mc.fillStyle = Math.sin(this.time * 5) > 0 ? '#f43f5e' : '#c084fc';
       for (const z of this.world.dreadZones) {
         if (z.triggered) continue;
@@ -8295,8 +8684,8 @@ export class GameEngine {
       }
     }
 
-    // Cursed Blood-Eye Totem markers (dark crimson dots)
-    if (this.world.worldHazards) {
+    // Cursed Blood-Eye Totem markers (hidden at Night!)
+    if (!isNightNow && this.world.worldHazards) {
       mc.fillStyle = '#b91c1c';
       for (const h of this.world.worldHazards) {
         if (h.kind !== 'blood_totem') continue;
@@ -8305,10 +8694,11 @@ export class GameEngine {
     }
 
     // Mini-boss diamonds (orange), Chest Boss (gold/red), Wandering Ghosts (flickering cyan), Elite Boss skull (red/gold)
-    // Stealth Night-Stalkers stay hidden until alerted!
+    // Stealth Night-Stalkers & ALL stalking threats stay hidden at Night until faced!
     for (const e of this.world.enemies) {
       if (e.dead || e.dormant) continue;
       if (e.stealthCloak && !e.ghostAlerted) continue;
+      if (isNightNow && (e.isNightThreat || e.ghostVariant || e.opThreatKind) && !e.ghostAlerted) continue;
       if (e.opThreatKind && (e.disguised || e.burrowed || !e.ghostAlerted)) continue;
       const ex = (e.x / 16) * sx, ey = (e.y / 16) * sy;
       if (e.opThreatKind) {
@@ -8579,13 +8969,20 @@ export class GameEngine {
         maxCd: SKILLS[id]?.baseCooldown ?? 1,
         gems: [...(this.skillSlots[id]?.gems ?? [])],
         isVaal: !!SKILLS[id]?.isVaal,
-        vaalReady: SKILLS[id]?.isVaal ? this.vaalSouls >= (SKILLS[id].vaalCost ?? 100) : false
+        vaalReady: SKILLS[id]?.isVaal ? this.vaalSouls >= (SKILLS[id].vaalCost ?? 100) : false,
+        level: this.skillProgress[id]?.level ?? 1
       })),
-      summonSlots: this.equippedSummons.map((id) => ({
-        id, level: id ? this.summonLevels[id] ?? 0 : 0,
-        cd: id ? this.summonCooldowns[id] : 0,
-        activeCount: id ? this.summonUnits.filter((u) => u.skillId === id && !u.dead).length : 0
-      })),
+      summonSlots: this.equippedSummons.map((id) => {
+        const alive = id ? this.summonUnits.filter((u) => u.skillId === id && !u.dead) : [];
+        return {
+          id, level: id ? this.summonLevels[id] ?? 0 : 0,
+          cd: id ? this.summonCooldowns[id] : 0,
+          activeCount: alive.length,
+          activeLifeSec: alive.length > 0 ? Math.max(...alive.map((u) => u.life)) : 0,
+          maxLifeSec: SUMMON_DECAY_SEC
+        };
+      }),
+      dayNight: this.getDayNightState(),
       boss: this.activeBoss
         ? {
             name: this.activeBoss.name, level: this.activeBoss.level,
@@ -8651,5 +9048,6 @@ export class GameEngine {
 
   destroy() {
     cancelAnimationFrame(this.rafId);
+    this.threeEnemies.destroy();
   }
 }

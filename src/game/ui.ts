@@ -967,6 +967,18 @@ export class GameUI {
       ? `🔒 Private Solo (1/1)`
       : `● Server #${snap.serverShard} • ${snap.serverPlayerCount}/${snap.serverMaxPlayers} Online`;
 
+    const dnPill = document.getElementById('daynight-pill');
+    if (dnPill && snap.dayNight) {
+      const dn = snap.dayNight;
+      dnPill.classList.toggle('night-active', dn.isNight);
+      const ico = document.getElementById('dn-icon');
+      const lbl = document.getElementById('dn-label');
+      const bon = document.getElementById('dn-bonus');
+      if (ico) ico.textContent = dn.phase === 'night' ? '🌙' : dn.phase === 'dusk' ? '🌇' : dn.phase === 'dawn' ? '🌅' : '☀';
+      if (lbl) lbl.textContent = dn.label;
+      if (bon) bon.textContent = dn.isNight ? 'Shades • Hidden Threats' : `+${dn.luckBonusPct}% Luck`;
+    }
+
     const srvBtn = document.getElementById('btn-server-mode');
     if (srvBtn) {
       srvBtn.classList.toggle('solo-active', snap.soloServerMode);
@@ -1155,8 +1167,16 @@ export class GameUI {
       else {
         const def = SUMMON_SKILLS[s.id]; el.classList.remove('empty'); el.style.borderColor = def.color;
         if (ico.getAttribute('data-sid') !== s.id) { ico.innerHTML = ''; ico.appendChild(this.iconEl(`summon_${s.id}`)); ico.setAttribute('data-sid', s.id); }
-        cd.classList.toggle('hidden', s.cd <= 0.1); if (s.cd > 0.1) cd.textContent = s.cd.toFixed(0);
-        cnt.classList.toggle('hidden', s.activeCount <= 0); cnt.textContent = `×${s.activeCount}`;
+        el.setAttribute('data-tip-title', `${def.name} [Key ${i + 4}]`);
+        el.setAttribute('data-tip-body', s.activeCount > 0
+          ? `Active: ${s.activeCount} unit(s) • ${Math.ceil(s.activeLifeSec)}s until decay (then 45s CD).`
+          : s.cd > 0.1
+          ? `Recharging: ${Math.ceil(s.cd)}s cooldown remaining.`
+          : `Ready! Lasts 30s, then 45s CD after decay or death.`);
+        cd.classList.toggle('hidden', s.cd <= 0.1);
+        if (s.cd > 0.1) cd.textContent = `${Math.ceil(s.cd)}s`;
+        cnt.classList.toggle('hidden', s.activeCount <= 0);
+        if (s.activeCount > 0) cnt.textContent = `×${s.activeCount} ${Math.ceil(s.activeLifeSec)}s`;
       }
     });
 
@@ -1410,7 +1430,7 @@ export class GameUI {
 
   private renderSummonsModal() {
     this.modalTitle.textContent = `Summons & Legions — ${SUMMON_ORDER.length} Races`;
-    this.modalSubtitle.textContent = '10% drop on Mini-Bosses • 20% on Elite Bosses • Duplicates level up & add +1 unit at Lv.5+';
+    this.modalSubtitle.textContent = '10% drop on Mini-Bosses • 20% on Elite Bosses • 30s active decay • 45s CD after decay or death • +1 unit at Lv.5+';
     const grid = document.createElement('div'); grid.className = 'summons-grid';
     SUMMON_ORDER.forEach((sid) => {
       const def = SUMMON_SKILLS[sid], lv = this.engine.summonLevels[sid] ?? 0, owned = lv > 0;
@@ -2292,7 +2312,16 @@ export class GameUI {
     sInp.type = 'text'; sInp.className = 'atlas-search-input';
     sInp.placeholder = `Search ${SKILL_ORDER.length} active skills (backstab, nova, heal, blizzard, vaal...)`;
     sInp.value = this.skillSearch;
-    ctrl.appendChild(sInp);
+    const autoBtn = document.createElement('button');
+    autoBtn.type = 'button';
+    autoBtn.className = 'autolink-btn';
+    autoBtn.textContent = '✦ Smart Auto-Link Best Fit';
+    autoBtn.title = 'Automatically links the highest-value Support Gems across your equipped active skills for maximum stats';
+    autoBtn.addEventListener('click', () => {
+      this.engine.autoLinkBestGems();
+      this.renderModal();
+    });
+    ctrl.append(sInp, autoBtn);
     this.modalBody.appendChild(ctrl);
 
     // Current 5-slot hotbar preview strip
@@ -2300,10 +2329,12 @@ export class GameUI {
     hotbar.className = 'hotbar-preview';
     this.engine.equippedSkills.forEach((sid, idx) => {
       const def = SKILLS[sid] ?? SKILLS.split_arrow;
+      const slv = this.engine.skillProgress[sid]?.level ?? 1;
       const chip = document.createElement('div');
       chip.className = 'hotbar-chip';
       chip.style.borderColor = def.color;
-      chip.innerHTML = `<span class="hc-key">${SKILL_SLOT_KEYS[idx]}</span><span class="hc-ico"></span><span class="hc-name">${def.name}</span>`;
+      chip.style.position = 'relative';
+      chip.innerHTML = `<span class="hc-key">${SKILL_SLOT_KEYS[idx]}</span><span class="hc-ico"></span><span class="hc-name">${def.name}</span><span class="hc-lv">Lv.${slv}</span>`;
       chip.querySelector('.hc-ico')!.appendChild(this.iconEl(`skill_${def.id}`));
       chip.addEventListener('click', () => { this.selectedSkill = def.id; this.renderModal(); });
       hotbar.appendChild(chip);
@@ -2333,6 +2364,14 @@ export class GameUI {
         const def = SKILLS[sid];
         const slot = this.engine.skillSlots[sid] ?? { id: sid, cooldown: 0, gems: [] };
         const eqIdx = this.engine.equippedSkills.indexOf(sid);
+        const prog = this.engine.skillProgress[sid] ?? { level: 1, kills: 0 };
+        const isMax = prog.level >= 15;
+        const need = isMax ? 1 : this.engine.killsNeededForSkillLevel(prog.level);
+        const pct = isMax ? 100 : Math.min(100, Math.round((prog.kills / Math.max(1, need)) * 100));
+        const mults = this.engine.getSkillLevelMultipliers(sid);
+        const bonusTxt = prog.level > 1
+          ? `+${Math.round((mults.dmgMult - 1) * 100)}% Pwr • -${Math.round((1 - mults.cdMult) * 100)}% CD • +${Math.round((mults.aoeMult - 1) * 100)}% AoE`
+          : 'Kill enemies with this skill to level up';
         const card = document.createElement('div');
         card.className = `skill-card ${this.selectedSkill === sid ? 'selected' : ''}`;
         card.style.borderLeftColor = def.color;
@@ -2341,9 +2380,13 @@ export class GameUI {
           <div class="skill-card-head">
             <div class="item-icon"></div>
             <div style="flex:1">
-              <div class="skill-card-name" style="color:${def.color}">${def.name} <span class="skill-cat-pill">${def.category.toUpperCase()}</span></div>
+              <div class="skill-card-name" style="color:${def.color}">${def.name} <span class="skill-cat-pill">${def.category.toUpperCase()}</span><span class="skill-lv-badge ${isMax ? 'max' : ''}">${isMax ? '★ MAX LV.15' : `LV.${prog.level}/15`}</span></div>
               <div class="skill-card-meta">${def.isVaal ? '100 Vaal Souls' : `${def.manaCost} MP`} • ${def.baseCooldown}s CD • ${slot.gems.length}/${def.maxSockets} gems${eqIdx >= 0 ? ` • <b style="color:#6ee7b7">[${SKILL_SLOT_KEYS[eqIdx]}]</b>` : ''}</div>
             </div>
+          </div>
+          <div class="skill-xp-wrap">
+            <div class="skill-xp-bar"><div class="skill-xp-fill ${isMax ? 'max' : ''}" style="width:${pct}%"></div></div>
+            <div class="skill-xp-meta"><span>${isMax ? 'Mastered (Max Level 15)' : `${prog.kills}/${need} kills to Lv.${prog.level + 1}`}</span><span>${bonusTxt}</span></div>
           </div>
           <div style="font-size:10.5px;color:#cbd5e1;margin:3px 0">${def.description}</div>
           <div class="skill-equip-row"></div>
