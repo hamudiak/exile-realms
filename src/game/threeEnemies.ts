@@ -57,7 +57,7 @@ interface DyingEntry {
   rig: RigJoints;
   x: number;
   y: number;
-  facing: number;
+  yaw: number;
   timer: number;
   duration: number;
   scale: number;
@@ -248,6 +248,7 @@ export class ThreeEnemyRenderer {
   private pools = new Map<string, RigJoints[]>();
   private dying: DyingEntry[] = [];
   private activeIds = new Map<number, RigJoints>();
+  private motionCache = new Map<number, { x: number; y: number; yaw: number }>();
   private enabled = false;
   private hadVisible = true;
   private lastW = 1;
@@ -618,42 +619,55 @@ export class ThreeEnemyRenderer {
       body.add(bell, core, eL, eR, mouth);
       rig.head.add(core);
     } else if (spec.family === 'beast') {
-      // Sculpted quadruped with chest, haunches, snout, ears/tusks, 4 articulated legs & tail
+      // Sculpted quadruped normalized to canonical +Z forward (matching all other families!)
       const chest = new THREE.Mesh(this.geoTorso, mPrimary);
-      chest.rotation.z = Math.PI / 2;
-      chest.scale.set(0.9, 1.35, 0.95);
-      chest.position.set(0, 7.2, 0);
+      chest.rotation.x = Math.PI / 2;
+      chest.scale.set(0.95, 1.32, 0.9);
+      chest.position.set(0, 7.2, 0.2);
+      const rump = new THREE.Mesh(this.geoHead, mPrimary);
+      rump.scale.set(1.22, 0.85, 1.15);
+      rump.position.set(0, 7.2, -4.5);
+      const shoulders = new THREE.Mesh(this.geoHead, mPrimary);
+      shoulders.scale.set(1.28, 0.92, 1.1);
+      shoulders.position.set(0, 7.6, 3.8);
       const mane = new THREE.Mesh(this.geoPauldron, mSecondary);
-      mane.scale.set(1.5, 1.5, 1.4);
-      mane.position.set(3.2, 9.5, 0);
-      mane.rotation.z = -0.5;
-      body.add(chest, mane);
+      mane.scale.set(1.4, 1.45, 1.5);
+      mane.position.set(0, 9.4, 3.2);
+      mane.rotation.x = 0.45;
+      body.add(chest, rump, shoulders, mane);
 
-      head.position.set(6.5, 9.2, 0);
+      head.position.set(0, 9.0, 6.2);
       const skull = new THREE.Mesh(this.geoHead, mPrimary);
-      skull.rotation.z = Math.PI / 2;
-      skull.scale.setScalar(0.95);
+      skull.rotation.x = Math.PI / 2;
+      skull.scale.setScalar(0.96);
       const snout = new THREE.Mesh(this.geoHorn, mSecondary);
-      snout.rotation.z = -Math.PI / 2;
-      snout.position.set(3.2, -0.4, 0);
-      snout.scale.set(1.4, 0.9, 1.4);
+      snout.rotation.x = Math.PI / 2;
+      snout.position.set(0, -0.4, 3.1);
+      snout.scale.set(1.38, 0.92, 1.38);
       const eL = new THREE.Mesh(this.geoEye, mEye);
-      eL.position.set(1.8, 1.1, 1.8);
+      eL.position.set(-1.6, 1.0, 1.85);
       const eR = new THREE.Mesh(this.geoEye, mEye);
-      eR.position.set(1.8, 1.1, -1.8);
+      eR.position.set(1.6, 1.0, 1.85);
       const earL = new THREE.Mesh(this.geoHorn, mSecondary);
       earL.scale.set(0.65, 0.55, 0.65);
-      earL.position.set(-0.5, 2.8, 1.7);
+      earL.position.set(-1.7, 2.7, -0.4);
       const earR = new THREE.Mesh(this.geoHorn, mSecondary);
       earR.scale.set(0.65, 0.55, 0.65);
-      earR.position.set(-0.5, 2.8, -1.7);
+      earR.position.set(1.7, 2.7, -0.4);
       head.add(skull, snout, eL, eR, earL, earR);
       if (spec.hasHorns) {
         const h1 = new THREE.Mesh(this.geoHorn, mAccent);
-        h1.position.set(0.5, 3.6, 1.8); h1.rotation.z = 0.5;
+        h1.position.set(-1.6, 3.2, 0.4); h1.rotation.x = -0.45;
         const h2 = new THREE.Mesh(this.geoHorn, mAccent);
-        h2.position.set(0.5, 3.6, -1.8); h2.rotation.z = 0.5;
+        h2.position.set(1.6, 3.2, 0.4); h2.rotation.x = -0.45;
         head.add(h1, h2);
+      } else {
+        // Forward-curving tusks for boars / wolves
+        const tL = new THREE.Mesh(this.geoHorn, mAccent);
+        tL.scale.set(0.45, 0.55, 0.45); tL.position.set(-1.45, -0.85, 3.2); tL.rotation.x = 0.85;
+        const tR = new THREE.Mesh(this.geoHorn, mAccent);
+        tR.scale.set(0.45, 0.55, 0.45); tR.position.set(1.45, -0.85, 3.2); tR.rotation.x = 0.85;
+        head.add(tL, tR);
       }
       body.add(head);
 
@@ -670,18 +684,18 @@ export class ThreeEnemyRenderer {
         body.add(lg);
         return lg;
       };
-      rig.leftLeg = makeLeg(4.2, 2.4);
-      rig.rightLeg = makeLeg(4.2, -2.4);
-      rig.backLeftLeg = makeLeg(-4.2, 2.4);
-      rig.backRightLeg = makeLeg(-4.2, -2.4);
+      rig.leftLeg = makeLeg(-2.4, 4.0);
+      rig.rightLeg = makeLeg(2.4, 4.0);
+      rig.backLeftLeg = makeLeg(-2.4, -4.0);
+      rig.backRightLeg = makeLeg(2.4, -4.0);
 
       if (spec.hasTail) {
         const tail = new THREE.Group();
-        tail.position.set(-6.0, 8.2, 0);
+        tail.position.set(0, 8.0, -5.8);
         const tMesh = new THREE.Mesh(this.geoHorn, mAccent);
-        tMesh.rotation.z = 1.1;
-        tMesh.scale.set(0.8, 1.1, 0.8);
-        tMesh.position.set(-2.5, 1.0, 0);
+        tMesh.rotation.x = -1.1;
+        tMesh.scale.set(0.75, 1.05, 0.75);
+        tMesh.position.set(0, 0.8, -2.2);
         tail.add(tMesh);
         body.add(tail);
         rig.tail = tail;
@@ -947,8 +961,11 @@ export class ThreeEnemyRenderer {
     if (!this.isActive()) return;
     const key = this.getVisualKey(e);
     const rig = this.acquireRig(key, e);
+    const cached = this.motionCache.get(e.id);
+    const yaw = cached?.yaw ?? (e.lookAngle !== undefined ? Math.atan2(Math.cos(e.lookAngle), Math.sin(e.lookAngle)) : e.facing < 0 ? -Math.PI / 2 : Math.PI / 2);
+    this.motionCache.delete(e.id);
     this.dying.push({
-      rig, x: e.x, y: e.y, facing: e.facing || 1,
+      rig, x: e.x, y: e.y, yaw,
       timer: 0, duration: 0.65,
       scale: rig.spec.scaleMult
     });
@@ -1007,21 +1024,49 @@ export class ThreeEnemyRenderer {
       const sc = rig.spec.scaleMult;
       rig.root.position.set(sx, sy, depthZ);
       rig.root.scale.setScalar(sc);
-      rig.tiltGroup.rotation.y = e.facing < 0 ? Math.PI * 0.82 : Math.PI * 0.18;
+      // Fixed isometric camera pitch ONLY — never flip tiltGroup.rotation.y!
+      rig.tiltGroup.rotation.set(0.5, 0, 0);
 
-      const moving = Math.hypot(e.vx, e.vy) > 4 || e.behavior === 'ghost' || e.behavior === 'charge';
+      // Compute true 360° yaw from actual movement displacement / lookAngle / velocity (+Z forward = South/+dy)
+      let mc = this.motionCache.get(e.id);
+      if (!mc) {
+        const initYaw = e.lookAngle !== undefined
+          ? Math.atan2(Math.cos(e.lookAngle), Math.sin(e.lookAngle))
+          : (e.facing < 0 ? -Math.PI / 2 : Math.PI / 2);
+        mc = { x: e.x, y: e.y, yaw: initYaw };
+        this.motionCache.set(e.id, mc);
+      }
+      const ddx = e.x - mc.x;
+      const ddy = e.y - mc.y;
+      const stepDist = Math.hypot(ddx, ddy);
+      let desiredYaw = mc.yaw;
+      if (stepDist > 0.06 && stepDist < 90) {
+        desiredYaw = Math.atan2(ddx, ddy);
+      } else if (e.lookAngle !== undefined) {
+        desiredYaw = Math.atan2(Math.cos(e.lookAngle), Math.sin(e.lookAngle));
+      } else if (Math.hypot(e.vx, e.vy) > 4) {
+        desiredYaw = Math.atan2(e.vx, e.vy);
+      }
+      const yawDiff = Math.atan2(Math.sin(desiredYaw - mc.yaw), Math.cos(desiredYaw - mc.yaw));
+      mc.yaw += yawDiff * Math.min(1, dt * 13);
+      mc.x = e.x;
+      mc.y = e.y;
+      rig.body.rotation.y = mc.yaw;
+
+      const moving = stepDist > 0.06 || Math.hypot(e.vx, e.vy) > 4;
       const stride = moving ? Math.sin(e.animTimer * 2.1) : 0;
       const breath = Math.sin(time * 3.1 + e.id) * 0.04;
       const atk = e.attackAnim ?? 0;
       const spc = e.specialAnim ?? 0;
 
-      // Idle breathing + Walk bob + Attack lunge + Special boss lift
+      // Idle breathing + Walk bob + forward lunge attack / backward recoil hit
       rig.body.scale.set(1 - breath * 0.35, 1 + breath, 1 - breath * 0.35);
       rig.body.position.y =
         Math.abs(stride) * (rig.spec.family === 'slime' ? 2.4 : 1.0) +
         (spc > 0 ? Math.sin(spc * Math.PI) * 5.2 : 0) +
         (rig.spec.family === 'ghost' ? Math.sin(time * 3.8 + e.id) * 2.2 : 0);
-      rig.body.rotation.z = atk > 0 ? -Math.sin(atk * Math.PI) * 0.24 : e.hitFlash > 0 ? 0.22 : 0;
+      rig.body.rotation.x = atk > 0 ? Math.sin(atk * Math.PI) * 0.24 : e.hitFlash > 0 ? -0.22 : 0;
+      rig.body.rotation.z = 0;
 
       // Head animation
       rig.head.rotation.y = Math.sin(time * 1.8 + e.id) * 0.18;
@@ -1080,8 +1125,8 @@ export class ThreeEnemyRenderer {
       const sy = -(d.y - camY);
       d.rig.root.position.set(sx, sy - p * 4, 0);
       d.rig.root.scale.setScalar(d.scale * (1 - p * 0.25));
-      d.rig.tiltGroup.rotation.y = d.facing < 0 ? Math.PI * 0.82 : Math.PI * 0.18;
-      d.rig.tiltGroup.rotation.x = 0.5 + p * 1.45;
+      d.rig.tiltGroup.rotation.set(0.5 + p * 1.45, 0, 0);
+      d.rig.body.rotation.y = d.yaw;
       for (let m = 0; m < d.rig.materials.length; m++) {
         d.rig.materials[m].transparent = true;
         d.rig.materials[m].opacity = d.rig.baseOpacity[m] * (1 - p);
@@ -1113,6 +1158,7 @@ export class ThreeEnemyRenderer {
     this.pools.clear();
     this.dying = [];
     this.activeIds.clear();
+    this.motionCache.clear();
     Object.values(this.textures).forEach((t) => t.dispose());
     this.geoSlimeBody.dispose();
     this.geoCloak.dispose();

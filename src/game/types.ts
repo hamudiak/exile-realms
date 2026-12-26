@@ -424,6 +424,7 @@ export interface Enemy {
   isNightThreat?: boolean;
   attackAnim?: number;
   specialAnim?: number;
+  lookAngle?: number;
   netTargetX?: number;
   netTargetY?: number;
   dynamicSpawn?: boolean;
@@ -728,6 +729,8 @@ export interface WorldHazard {
   maxCharge: number;
   cooldown: number;
   active: boolean;
+  targetIds?: string[];
+  fireFlash?: number;
 }
 
 export interface WorldMap {
@@ -998,6 +1001,8 @@ export type WorldEventSyncPayload =
       active: boolean;
       cooldown: number;
       charge: number;
+      targetIds?: string[];
+      fired?: boolean;
     }
   | {
       kind: 'void_portal_close';

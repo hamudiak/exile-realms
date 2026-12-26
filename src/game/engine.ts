@@ -226,6 +226,7 @@ export class GameEngine {
   private minimapTimer = 0;
   private enemyBatchTimer = 0;
   private summonsSyncTimer = 0;
+  private hazardSyncTimer = 0;
   private lastDayNightPhase: DayNightPhase = 'morning';
   private nightThreatSpawnTimer = 8;
   private recentSupportSkillId: SkillId | null = null;
@@ -992,7 +993,52 @@ export class GameEngine {
       this.onStateChange();
     } else if (ev.kind === 'hazard_state' && this.world.worldHazards) {
       const h = this.world.worldHazards.find((hz) => hz.id === ev.hazardId);
-      if (h) { h.active = ev.active; h.cooldown = ev.cooldown; h.charge = ev.charge; }
+      if (!h) return;
+      if (ev.fired) {
+        h.active = false;
+        h.charge = 0;
+        h.cooldown = ev.cooldown;
+        h.targetIds = [];
+        h.fireFlash = 0.28;
+        const mDef = MAPS[this.world.id] ?? MAPS.verdant_expanse;
+        const hScale = getMapThreatScale(mDef, Math.floor((mDef.order ?? 0) / 8)).dmgMult;
+        const scaleBoost = Math.min(2.4, 0.9 + hScale * 0.08);
+        const ids = ev.targetIds ?? [];
+        const myId = this.net.userId || 'local';
+        if (Math.hypot(this.player.x - h.x, this.player.y - h.y) <= 460) {
+          this.audio.playHorrorShriek();
+        }
+        for (const tid of ids) {
+          if (tid === myId) {
+            if (!this.hasBuff('threat_ward') && !this.hasBuff('invis') && !this.hasBuff('team_invuln') && !this.isGuiUntargetable && !this.dead && this.pvpProtectTimer <= 0) {
+              const dmg = Math.max(48, Math.round(this.player.maxHp * 0.55 * scaleBoost));
+              this.damagePlayer(dmg);
+              this.applyPlayerAffliction({ kind: 'no_healing', duration: 5.0 });
+              this.applyPlayerAffliction({ kind: 'blindness', duration: 3.0 });
+              this.addShake(0.38, 4.2);
+              this.burstParticles(this.player.x, this.player.y - 6, '#ef4444', 16);
+              this.spawnFloat(this.player.x, this.player.y - 28, 'BLOOD-EYE BEAM!', '#ef4444', 1.15);
+            }
+          } else {
+            const rp = this.net.remotePlayers.get(tid);
+            if (rp) {
+              rp.hitFlash = 0.2;
+              this.burstParticles(rp.x, rp.y - 6, '#ef4444', 14);
+              this.spawnFloat(rp.x, rp.y - 28, 'BLOOD-EYE BEAM!', '#ef4444', 1.05);
+            }
+          }
+        }
+      } else {
+        if (!h.active && ev.active && Math.hypot(this.player.x - h.x, this.player.y - h.y) <= 460) {
+          this.audio.playReaperToll();
+          const cnt = ev.targetIds?.length ?? 0;
+          this.spawnFloat(h.x, h.y - 26, cnt > 1 ? `👁 MULTI-LOCK (×${cnt})!` : '👁 BLOOD-EYE LOCKED!', '#ef4444', 1.1);
+        }
+        h.active = ev.active;
+        h.cooldown = ev.cooldown;
+        h.charge = ev.charge;
+        h.targetIds = ev.targetIds ? [...ev.targetIds] : [];
+      }
     } else if (ev.kind === 'void_portal_close' && this.voidState.activePortal) {
       const pid = this.voidState.activePortal.propId;
       this.world.props = this.world.props.filter((p) => p.id !== pid);
@@ -4515,7 +4561,16 @@ export class GameEngine {
         this.playerDebuffs.blindness = 0; this.playerDebuffs.dizziness = 0;
         this.playerDebuffs.nausea = 0; this.playerDebuffs.silenced = 0;
         if (this.world.worldHazards) {
-          for (const h of this.world.worldHazards) if (h.kind === 'blood_totem') { h.active = false; h.charge = 0; }
+          const myId = this.net.userId || 'local';
+          for (const h of this.world.worldHazards) {
+            if (h.kind !== 'blood_totem') continue;
+            if (h.targetIds?.length) {
+              h.targetIds = h.targetIds.filter((id) => id !== myId);
+              if (h.targetIds.length === 0) { h.active = false; h.charge = 0; }
+            } else {
+              h.active = false; h.charge = 0;
+            }
+          }
         }
         this.burstParticles(this.player.x, this.player.y - 8, '#e879f9', 26);
         this.audio.playLevelUp();
@@ -6526,6 +6581,7 @@ export class GameEngine {
         const ang = Math.atan2(tgtY - e.y, tgtX - e.x);
         const effD = bossActive ? bossCtx!.primary!.dist : nearestTgt!.dist;
         e.facing = Math.cos(ang) < 0 ? -1 : 1;
+        e.lookAngle = ang;
 
         if (e.behavior === 'ranged' || e.behavior === 'caster') {
           if (d < 62) {
@@ -6974,6 +7030,8 @@ export class GameEngine {
             const distHome = Math.hypot(e.homeX - e.x, e.homeY - e.y);
             const a = distHome > 48 ? Math.atan2(e.homeY - e.y, e.homeX - e.x) : Math.random() * Math.PI * 2;
             e.vx = Math.cos(a) * spd * 0.3; e.vy = Math.sin(a) * spd * 0.3;
+            e.facing = e.vx < 0 ? -1 : 1;
+            e.lookAngle = a;
           }
           const res = this.resolveSolidMove(e.x, e.y, e.vx * dt, e.vy * dt, e.radius * 0.55);
           e.x = res.x; e.y = res.y;
@@ -8209,7 +8267,121 @@ export class GameEngine {
     const mDef = MAPS[this.world.id] ?? MAPS.verdant_expanse;
     const hScale = getMapThreatScale(mDef, Math.floor((mDef.order ?? 0) / 8)).dmgMult;
     const scaleBoost = Math.min(2.4, 0.9 + hScale * 0.08);
+    const myId = this.net.userId || 'local';
+    const syncActive = this.net.online && !this.soloServerMode && this.net.remotePlayers.size > 0;
+    this.hazardSyncTimer += dt;
+    const sendTick = this.hazardSyncTimer >= 0.16;
+    if (sendTick) this.hazardSyncTimer = 0;
+
     for (const h of this.world.worldHazards) {
+      if (h.fireFlash && h.fireFlash > 0) h.fireFlash = Math.max(0, h.fireFlash - dt);
+
+      // Multi-Target Live-Synced Blood-Eye Totem (spectators & teammates see every locked beam live!)
+      if (h.kind === 'blood_totem') {
+        if (h.cooldown > 0) {
+          h.cooldown = Math.max(0, h.cooldown - dt);
+          h.active = false; h.charge = 0; h.targetIds = [];
+          continue;
+        }
+        const localDist = Math.hypot(this.player.x - h.x, this.player.y - h.y);
+        let anyNear = localDist <= 520;
+        if (!anyNear && syncActive) {
+          for (const rp of this.net.remotePlayers.values()) {
+            if (Math.hypot(rp.x - h.x, rp.y - h.y) <= 520) { anyNear = true; break; }
+          }
+        }
+        if (!anyNear) continue;
+
+        const isAuth = !syncActive || this.isAreaAuthority(h.x, h.y, 520) || (localDist > 520 && this.isMapHost());
+        if (isAuth) {
+          const lockRange = h.active ? h.radius + 28 : h.radius;
+          const targets: { id: string; isLocal: boolean; x: number; y: number }[] = [];
+          if (!this.dead && !this.isGuiUntargetable && !this.hasBuff('invis') && !this.hasBuff('team_invuln') && !this.hasBuff('threat_ward') && this.pvpProtectTimer <= 0 && localDist <= lockRange) {
+            targets.push({ id: myId, isLocal: true, x: this.player.x, y: this.player.y });
+          }
+          if (syncActive) {
+            for (const rp of this.net.remotePlayers.values()) {
+              if (!rp.alive || rp.pvpProtected) continue;
+              if (Math.hypot(rp.x - h.x, rp.y - h.y) <= lockRange) {
+                targets.push({ id: rp.id, isLocal: false, x: rp.x, y: rp.y });
+              }
+            }
+          }
+          const nextIds = targets.map((t) => t.id);
+          const prevIds = h.targetIds ?? [];
+          const targetsChanged = nextIds.length !== prevIds.length || nextIds.some((id, idx) => id !== prevIds[idx]);
+
+          if (targets.length > 0) {
+            if (!h.active) {
+              h.active = true; h.charge = 0; h.targetIds = nextIds;
+              if (localDist <= 460) this.audio.playReaperToll();
+              this.spawnFloat(h.x, h.y - 26, targets.length > 1 ? `👁 MULTI-LOCK (×${targets.length})!` : '👁 BLOOD-EYE LOCKED!', '#ef4444', 1.1);
+              if (syncActive) {
+                this.net.broadcastWorldEvent({ kind: 'hazard_state', fromId: myId, hazardId: h.id, active: true, cooldown: 0, charge: 0, targetIds: nextIds });
+              }
+            } else {
+              h.targetIds = nextIds;
+              if (syncActive && (targetsChanged || sendTick)) {
+                this.net.broadcastWorldEvent({ kind: 'hazard_state', fromId: myId, hazardId: h.id, active: true, cooldown: 0, charge: h.charge, targetIds: nextIds });
+              }
+            }
+            h.charge += dt;
+            if (targets.some((t) => t.isLocal)) {
+              this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 0.7);
+            }
+            if (Math.random() < 0.25) {
+              for (const t of targets) {
+                const tt = Math.random();
+                this.burstParticles(h.x + (t.x - h.x) * tt, (h.y - 18) + (t.y - 8 - (h.y - 18)) * tt, '#ef4444', 1);
+              }
+            }
+            if (h.charge >= h.maxCharge) {
+              if (localDist <= 460) this.audio.playHorrorShriek();
+              for (const t of targets) {
+                if (t.isLocal) {
+                  const dmg = Math.max(48, Math.round(this.player.maxHp * 0.55 * scaleBoost));
+                  this.damagePlayer(dmg);
+                  this.applyPlayerAffliction({ kind: 'no_healing', duration: 5.0 });
+                  this.applyPlayerAffliction({ kind: 'blindness', duration: 3.0 });
+                  this.addShake(0.38, 4.2);
+                  this.burstParticles(this.player.x, this.player.y - 6, '#ef4444', 16);
+                  this.spawnFloat(this.player.x, this.player.y - 28, 'BLOOD-EYE BEAM!', '#ef4444', 1.15);
+                } else {
+                  const rp = this.net.remotePlayers.get(t.id);
+                  if (rp) rp.hitFlash = 0.2;
+                  this.burstParticles(t.x, t.y - 6, '#ef4444', 14);
+                  this.spawnFloat(t.x, t.y - 28, 'BLOOD-EYE BEAM!', '#ef4444', 1.05);
+                }
+              }
+              h.active = false; h.charge = 0; h.cooldown = 5.2; h.fireFlash = 0.28; h.targetIds = [];
+              if (syncActive) {
+                this.net.broadcastWorldEvent({ kind: 'hazard_state', fromId: myId, hazardId: h.id, active: false, cooldown: h.cooldown, charge: 0, targetIds: nextIds, fired: true });
+              }
+            }
+          } else if (h.active) {
+            h.active = false; h.charge = 0; h.targetIds = [];
+            if (syncActive) {
+              this.net.broadcastWorldEvent({ kind: 'hazard_state', fromId: myId, hazardId: h.id, active: false, cooldown: 0, charge: 0, targetIds: [] });
+            }
+          }
+        } else if (h.active) {
+          h.charge = Math.min(h.maxCharge, h.charge + dt);
+          const tIds = h.targetIds ?? [];
+          if (tIds.includes(myId)) {
+            this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 0.7);
+          }
+          if (Math.random() < 0.22) {
+            for (const tid of tIds) {
+              const tp = tid === myId ? { x: this.player.x, y: this.player.y } : this.net.remotePlayers.get(tid);
+              if (!tp) continue;
+              const tt = Math.random();
+              this.burstParticles(h.x + (tp.x - h.x) * tt, (h.y - 18) + (tp.y - 8 - (h.y - 18)) * tt, '#ef4444', 1);
+            }
+          }
+        }
+        continue;
+      }
+
       if (Math.abs(h.x - this.player.x) > 320 || Math.abs(h.y - this.player.y) > 320) continue;
       if (this.isGuiUntargetable || this.hasBuff('invis') || this.hasBuff('team_invuln')) {
         h.active = false; h.charge = 0;
@@ -8221,40 +8393,7 @@ export class GameEngine {
         continue;
       }
       const d = Math.hypot(this.player.x - h.x, this.player.y - h.y);
-      if (h.kind === 'blood_totem') {
-        if (this.hasBuff('threat_ward')) { h.active = false; h.charge = 0; continue; }
-        if (!h.active && d <= h.radius) {
-          h.active = true; h.charge = 0;
-          this.audio.playReaperToll();
-          this.spawnFloat(h.x, h.y - 26, '👁 BLOOD-EYE LOCKED!', '#ef4444', 1.1);
-        }
-        if (h.active) {
-          if (d > h.radius + 28) {
-            h.active = false; h.charge = 0;
-          } else {
-            h.charge += dt;
-            this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 0.7);
-            if (Math.random() < 0.28) {
-              const t = Math.random();
-              this.burstParticles(h.x + (this.player.x - h.x) * t, (h.y - 18) + (this.player.y - 8 - (h.y - 18)) * t, '#ef4444', 1);
-            }
-            if (h.charge >= h.maxCharge) {
-              const dmg = Math.max(48, Math.round(this.player.maxHp * 0.55 * scaleBoost));
-              this.damagePlayer(dmg);
-              this.applyPlayerAffliction({ kind: 'no_healing', duration: 5.0 });
-              this.applyPlayerAffliction({ kind: 'blindness', duration: 3.0 });
-              this.audio.playHorrorShriek();
-              this.addShake(0.38, 4.2);
-              this.burstParticles(this.player.x, this.player.y - 6, '#ef4444', 24);
-              this.spawnFloat(this.player.x, this.player.y - 28, 'BLOOD-EYE BEAM!', '#ef4444', 1.2);
-              h.active = false; h.charge = 0; h.cooldown = 5.2;
-              if (this.net.online && !this.soloServerMode) {
-                this.net.broadcastWorldEvent({ kind: 'hazard_state', fromId: this.net.userId, hazardId: h.id, active: false, cooldown: h.cooldown, charge: 0 });
-              }
-            }
-          }
-        }
-      } else if (h.kind === 'cursed_mirror') {
+      if (h.kind === 'cursed_mirror') {
         if (this.hasBuff('threat_ward')) continue;
         if (d <= h.radius) {
           h.cooldown = 28;
@@ -8667,15 +8806,45 @@ export class GameEngine {
       ctx.fillStyle = '#ef4444';
       ctx.beginPath(); ctx.arc(sx, sy - 19, 1.5 + pct * 2, 0, Math.PI * 2); ctx.fill();
     }
-    // Crackling tracking Death-Ray while locked on!
+    // Multi-Target Synced Blood-Eye Death-Rays (all locked players + pulsing halos!)
+    const flash = h.fireFlash ?? 0;
+    const tIds = h.targetIds ?? [];
+    if (h.active || flash > 0) {
+      if (tIds.length >= 2 || flash > 0) {
+        const haloR = flash > 0 ? 12 + (0.28 - flash) * 42 : 9 + pct * 6 + Math.sin(this.time * 16) * 2;
+        ctx.strokeStyle = `rgba(248, 113, 113, ${(flash > 0 ? flash * 3 : 0.45 + pct * 0.4).toFixed(2)})`;
+        ctx.lineWidth = flash > 0 ? 2.5 : 1.6;
+        ctx.beginPath(); ctx.arc(sx, sy - 19, haloR, 0, Math.PI * 2); ctx.stroke();
+      }
+    }
     if (h.active) {
-      const px = Math.round(this.player.x - cx), py = Math.round(this.player.y - 8 - cy);
-      ctx.strokeStyle = `rgba(239, 68, 68, ${(0.35 + pct * 0.65).toFixed(2)})`;
-      ctx.lineWidth = 1.2 + pct * 3.4;
-      ctx.beginPath(); ctx.moveTo(sx, sy - 19); ctx.lineTo(px, py); ctx.stroke();
-      ctx.strokeStyle = '#fef2f2';
-      ctx.lineWidth = Math.max(0.6, pct * 1.4);
-      ctx.beginPath(); ctx.moveTo(sx, sy - 19); ctx.lineTo(px, py); ctx.stroke();
+      const myId = this.net.userId || 'local';
+      const pts: { x: number; y: number }[] = [];
+      for (const tid of tIds) {
+        if (tid === myId) {
+          pts.push({ x: this.player.x, y: this.player.y });
+        } else {
+          const rp = this.net.remotePlayers.get(tid);
+          if (rp && rp.alive) pts.push({ x: rp.x, y: rp.y });
+        }
+      }
+      if (pts.length === 0 && (!this.net.online || this.soloServerMode)) {
+        pts.push({ x: this.player.x, y: this.player.y });
+      }
+      for (const pt of pts) {
+        const px = Math.round(pt.x - cx), py = Math.round(pt.y - 8 - cy);
+        // Crimson lock-on ring at each target's feet
+        ctx.strokeStyle = `rgba(239, 68, 68, ${(0.4 + pct * 0.55).toFixed(2)})`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.ellipse(px, py + 8, 11 + (1 - pct) * 5, 6 + (1 - pct) * 3, 0, 0, Math.PI * 2); ctx.stroke();
+        // Outer crackling crimson beam + white-hot core
+        ctx.strokeStyle = `rgba(239, 68, 68, ${(0.35 + pct * 0.65).toFixed(2)})`;
+        ctx.lineWidth = 1.2 + pct * 3.4;
+        ctx.beginPath(); ctx.moveTo(sx, sy - 19); ctx.lineTo(px, py); ctx.stroke();
+        ctx.strokeStyle = '#fef2f2';
+        ctx.lineWidth = Math.max(0.6, pct * 1.4);
+        ctx.beginPath(); ctx.moveTo(sx, sy - 19); ctx.lineTo(px, py); ctx.stroke();
+      }
     }
     ctx.restore();
   }
