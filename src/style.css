@@ -315,7 +315,7 @@ html, body {
 .trade-col-head { font-family: var(--font-display); font-size: 14px; color: var(--border-gold); border-bottom: 1px solid var(--border-dim); padding-bottom: 4px; }
 .trade-items { min-height: 54px; display: flex; flex-wrap: wrap; gap: 5px; }
 .trade-chip { padding: 3px 8px; border-radius: 6px; background: rgba(34,42,64,0.9); border: 1px solid var(--border-brass); font-size: 11px; cursor: pointer; }
-.trade-curr-inputs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; font-size: 10.5px; }
+.trade-curr-inputs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; font-size: 10px; }
 .trade-curr-inputs input { width: 100%; padding: 4px; border-radius: 5px; border: 1px solid var(--border-dim); background: #0d101a; color: #fff; user-select: text; }
 .trade-pick-label { font-size: 10.5px; color: var(--text-muted); }
 .trade-bag-strip { display: flex; flex-wrap: wrap; gap: 4px; max-height: 90px; overflow-y: auto; }

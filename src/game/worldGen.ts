@@ -74,9 +74,9 @@ function makeEnemyEntity(
   const tpl = ENEMY_TEMPLATES[arch];
   const lvScale = 1 + (lv - 1) * 0.22;
   const rHp =
-    rarity === 'elite_boss' ? 1.25 : rarity === 'miniboss' ? 4.2 : rarity === 'rare' ? 2.4 : rarity === 'magic' ? 1.5 : 1;
+    rarity === 'elite_boss' ? 3.75 : rarity === 'miniboss' ? 12.6 : rarity === 'rare' ? 2.4 : rarity === 'magic' ? 1.5 : 1;
   const rDmg =
-    rarity === 'elite_boss' ? 1.15 : rarity === 'miniboss' ? 1.65 : rarity === 'rare' ? 1.4 : rarity === 'magic' ? 1.2 : 1;
+    rarity === 'elite_boss' ? 3.45 : rarity === 'miniboss' ? 4.95 : rarity === 'rare' ? 1.4 : rarity === 'magic' ? 1.2 : 1;
   const maxHp = Math.round(tpl.hp * lvScale * rHp * modifier.monsterHpMult);
   const damage = Math.round(tpl.damage * (1 + (lv - 1) * 0.14) * rDmg * modifier.monsterDmgMult);
   const mods: string[] = [];
@@ -361,7 +361,8 @@ export function getFixedMapSeed(mapId: MapId): number {
 export function generateVoidSanctum(
   seed = getFixedMapSeed('void_sanctum'),
   modifier: MapModifier = NORMAL_MAP_MOD,
-  playerLevel = 1
+  playerLevel = 1,
+  sourceMapId: MapId = 'verdant_expanse'
 ): WorldMap {
   const width = 56;
   const height = 56;
@@ -436,29 +437,38 @@ export function generateVoidSanctum(
     glowRadius: 48
   });
 
-  const baseLv = Math.max(8, playerLevel + 1);
+  const src = MAPS[sourceMapId] ?? MAPS.verdant_expanse;
+  const mapLvDelta = Math.max(0, src.bossLevel - 6);
+  const scaledMod: MapModifier = {
+    ...modifier,
+    monsterHpMult: +(modifier.monsterHpMult * (1 + mapLvDelta * 0.14)).toFixed(2),
+    monsterDmgMult: +(modifier.monsterDmgMult * (1 + mapLvDelta * 0.1)).toFixed(2),
+    rarityMult: +(modifier.rarityMult * (1 + mapLvDelta * 0.09)).toFixed(2),
+    xpMult: +(modifier.xpMult * (1 + mapLvDelta * 0.1)).toFixed(2)
+  };
+  const baseLv = Math.max(src.bossLevel + 2, playerLevel + 1);
   const enemies: Enemy[] = [];
   let eid = 1;
-  // 2 Normal Void Mini-Boss Guardians
-  enemies.push(makeEnemyEntity(eid++, 'void_stalker', (cx - 8) * tileSize, (cy + 2) * tileSize, baseLv, 'miniboss', 'void_sanctum_arena', modifier, rng, 'Void Warden Kael'));
-  enemies.push(makeEnemyEntity(eid++, 'chaos_weaver', (cx + 8) * tileSize, (cy + 2) * tileSize, baseLv, 'miniboss', 'void_sanctum_arena', modifier, rng, 'Rift Herald Xyr'));
+  // 2 Normal Void Mini-Boss Guardians (3x boss stats + map-level Void scaling)
+  enemies.push(makeEnemyEntity(eid++, 'void_stalker', (cx - 8) * tileSize, (cy + 2) * tileSize, baseLv, 'miniboss', 'void_sanctum_arena', scaledMod, rng, 'Void Warden Kael'));
+  enemies.push(makeEnemyEntity(eid++, 'chaos_weaver', (cx + 8) * tileSize, (cy + 2) * tileSize, baseLv, 'miniboss', 'void_sanctum_arena', scaledMod, rng, 'Rift Herald Xyr'));
   // Void pack minions
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2;
     const ex = (cx + Math.cos(a) * 11) * tileSize;
     const ey = (cy + Math.sin(a) * 10) * tileSize;
     const arch: EnemyArchetype = i % 3 === 0 ? 'slime_void' : i % 2 === 0 ? 'void_stalker' : 'chaos_weaver';
-    enemies.push(makeEnemyEntity(eid++, arch, ex, ey, baseLv - 1, i % 3 === 0 ? 'magic' : 'normal', 'void_sanctum_arena', modifier, rng));
+    enemies.push(makeEnemyEntity(eid++, arch, ex, ey, baseLv - 1, i % 3 === 0 ? 'magic' : 'normal', 'void_sanctum_arena', scaledMod, rng));
   }
-  // Final Void Sanctum Elite Boss
-  enemies.push(makeEnemyEntity(eid++, 'boss_azathul', bossArenaX, bossArenaY, baseLv + 2, 'elite_boss', 'void_sanctum_arena', modifier, rng, 'Azathul, Sovereign of the Breach'));
+  // Final Void Sanctum Elite Boss (3x boss stats + map-level Void scaling)
+  enemies.push(makeEnemyEntity(eid++, 'boss_azathul', bossArenaX, bossArenaY, baseLv + 2, 'elite_boss', 'void_sanctum_arena', scaledMod, rng, 'Azathul, Sovereign of the Breach'));
 
   const { terrainCanvas, minimapCanvas } = bakeTerrain(width, height, tileSize, tiles, territories, 'void_sanctum', seed);
 
   return {
     id: 'void_sanctum',
     seed,
-    modifier,
+    modifier: scaledMod,
     width,
     height,
     tileSize,

@@ -150,7 +150,7 @@ export class GameEngine {
   allocatedPassives = new Set<string>(['origin']);
   equipped: Partial<Record<EquipSlot, EquipmentItem>> = createStarterGear();
   inventory: EquipmentItem[] = [];
-  currency: Record<CurrencyType, number> = { transmutation: 3, alchemy: 1, chaos: 2 };
+  currency: Record<CurrencyType, number> = { transmutation: 3, alchemy: 1, chaos: 2, void_shard: 0 };
   gemStash: SupportGemId[] = ['gmp', 'added_fire', 'fork'];
   skillSlots: Record<SkillId, SkillSlotState> = {
     split_arrow: { id: 'split_arrow', cooldown: 0, gems: ['gmp'] },
@@ -613,7 +613,12 @@ export class GameEngine {
     this.allocatedPassives = new Set(d.allocatedPassives?.length ? d.allocatedPassives : ['origin']);
     this.equipped = d.equipped || createStarterGear();
     this.inventory = d.inventory || [];
-    this.currency = d.currency || { transmutation: 2, alchemy: 1, chaos: 1 };
+    this.currency = {
+      transmutation: d.currency?.transmutation ?? 2,
+      alchemy: d.currency?.alchemy ?? 1,
+      chaos: d.currency?.chaos ?? 1,
+      void_shard: d.currency?.void_shard ?? 0
+    };
     this.gemStash = d.gemStash || [];
     for (const s of SKILL_ORDER) this.skillSlots[s].gems = d.skillGems?.[s] ? [...d.skillGems[s]] : [];
     this.summonLevels = d.summonLevels || {};
@@ -659,7 +664,7 @@ export class GameEngine {
     this.allocatedPassives = new Set(['origin']);
     this.equipped = createStarterGear();
     this.inventory = [];
-    this.currency = { transmutation: 3, alchemy: 1, chaos: 2 };
+    this.currency = { transmutation: 3, alchemy: 1, chaos: 2, void_shard: 0 };
     this.gemStash = ['gmp', 'added_fire', 'fork'];
     this.skillSlots = {
       split_arrow: { id: 'split_arrow', cooldown: 0, gems: ['gmp'] },
@@ -790,8 +795,8 @@ export class GameEngine {
     // Remove my offered items & currency
     const offeredIds = new Set(t.myOffer.items.map((x) => x.id));
     this.inventory = this.inventory.filter((it) => !offeredIds.has(it.id));
-    (['transmutation', 'alchemy', 'chaos'] as CurrencyType[]).forEach((c) => {
-      this.currency[c] = Math.max(0, this.currency[c] - (t.myOffer.currency[c] || 0));
+    (['transmutation', 'alchemy', 'chaos', 'void_shard'] as CurrencyType[]).forEach((c) => {
+      this.currency[c] = Math.max(0, (this.currency[c] || 0) - (t.myOffer.currency[c] || 0));
       this.currency[c] += t.theirOffer.currency[c] || 0;
     });
     // Receive their offered items
@@ -825,7 +830,7 @@ export class GameEngine {
       }
     }
     // Stackable currency
-    (['transmutation', 'alchemy', 'chaos'] as CurrencyType[]).forEach((c) => {
+    (['transmutation', 'alchemy', 'chaos', 'void_shard'] as CurrencyType[]).forEach((c) => {
       const dropAmt = Math.floor((this.currency[c] || 0) * pct);
       if (dropAmt > 0) {
         this.currency[c] -= dropAmt;
@@ -896,15 +901,16 @@ export class GameEngine {
   }
 
   xpNeededForLevel(lv: number): number {
-    return Math.round(80 + (lv - 1) * 55 + Math.pow(lv - 1, 1.45) * 20);
+    const base = 80 + (lv - 1) * 55 + Math.pow(lv - 1, 1.45) * 20;
+    return Math.round(base / 0.3);
   }
 
   recomputeStats() {
     const prevMaxHp = this.player.maxHp || 100;
     const prevMaxMana = this.player.maxMana || 60;
     const s: ComputedStats = {
-      maxHp: 100 + (this.level - 1) * 14, maxMana: 60 + (this.level - 1) * 6,
-      physDmg: 8 + (this.level - 1) * 2, fireDmg: 0, coldDmg: 0, lightDmg: 0,
+      maxHp: Math.round(100 + (this.level - 1) * 4.2), maxMana: Math.round(60 + (this.level - 1) * 1.8),
+      physDmg: Math.round(8 + (this.level - 1) * 0.6), fireDmg: 0, coldDmg: 0, lightDmg: 0,
       attackSpeed: 0, critChance: 8, moveSpeed: 0, armor: 10, eleResist: 0,
       lifeOnKill: 2, itemRarity: 0, manaRegen: 5, lifeRegen: 1.5, extraProj: 0,
       aoeScale: 0, cooldownRed: 0, lifeLeech: 0, vaalChargeRate: 0
@@ -949,7 +955,7 @@ export class GameEngine {
     return choices[Math.floor(Math.random() * choices.length)];
   }
 
-  triggerVoidBreach(forceCostChaos = false): boolean {
+  triggerVoidBreach(forceCostShards = false): boolean {
     if (this.voidState.inVoidRealm) {
       this.onToast('Already inside the Void Sanctum!', 'void');
       return false;
@@ -958,12 +964,15 @@ export class GameEngine {
       this.onToast('A Void Breach Portal is already active on the minimap!', 'void');
       return false;
     }
-    if (forceCostChaos) {
-      if (this.currency.chaos < 1) {
-        this.onToast('Requires 1 Chaos Orb to tear open a Void Breach.');
+    if (forceCostShards) {
+      if ((this.currency.void_shard ?? 0) < 100) {
+        this.onToast(
+          `Requires 100 Void Shards (${this.currency.void_shard ?? 0}/100) — 5% drop from map enemies & chests.`,
+          'void'
+        );
         return false;
       }
-      this.currency.chaos -= 1;
+      this.currency.void_shard -= 100;
     }
     // Find random walkable tile within 160–340px of player
     let px = this.player.x + 96;
@@ -1011,8 +1020,10 @@ export class GameEngine {
     this.voidState.inVoidRealm = true;
     this.voidState.voidReturnTimer = 0;
 
+    const sourceMapId = this.world.id;
+    const sourceBossLv = MAPS[sourceMapId]?.bossLevel ?? 6;
     const mod = rollMapModifier('rare');
-    this.world = generateVoidSanctum(getFixedMapSeed('void_sanctum'), mod, this.level);
+    this.world = generateVoidSanctum(getFixedMapSeed('void_sanctum'), mod, this.level, sourceMapId);
     this.projectiles = [];
     this.telegraphs = [];
     this.lightningArcs = [];
@@ -1027,7 +1038,7 @@ export class GameEngine {
     this.pvpProtectTimer = 5.0;
     this.net.joinMap('void_sanctum', this.serverShard, false);
     this.announceTerritory('void_sanctum_arena');
-    this.onToast('PULLED INTO THE CO-OP VOID SANCTUM! Defeat Azathul to return!', 'void');
+    this.onToast(`PULLED INTO VOID SANCTUM (Map Lv.${sourceBossLv} Scaled)! Defeat Azathul to return!`, 'void');
     this.onStateChange();
   }
 
@@ -1728,6 +1739,7 @@ export class GameEngine {
         this.audio.playLoot('rare');
         this.burstParticles(p.x, p.y - 6, '#ffe066', 14);
         this.dropLootAt(p.x, p.y, this.level + (MAPS[this.world.id].levelRange[0] - 1) * 0.5, 2, true);
+        this.tryDropVoidShard(p.x, p.y);
         return;
       }
       if (p.type.startsWith('shrine_') && !p.used) {
@@ -1800,6 +1812,19 @@ export class GameEngine {
     }
     this.saveGame();
     this.onStateChange();
+  }
+
+  private tryDropVoidShard(x: number, y: number) {
+    if (this.world.id === 'void_sanctum') return;
+    if (Math.random() < 0.05) {
+      const a = Math.random() * Math.PI * 2;
+      this.groundLoot.push({
+        id: this.nextEntityId++, kind: 'currency',
+        x, y, z: 5, vz: 66, vx: Math.cos(a) * 24, vy: Math.sin(a) * 24,
+        currency: 'void_shard', amount: 1, label: 'Void Shard',
+        color: '#d97aff', beamColor: '#c026d3', life: 90, landedTimer: 0
+      });
+    }
   }
 
   private dropSummonTomeAt(x: number, y: number) {
@@ -1941,6 +1966,9 @@ export class GameEngine {
       const f = this.flasks[Math.floor(Math.random() * this.flasks.length)];
       f.charges = Math.min(f.max, f.charges + 1);
     }
+
+    // 5% Void Shard drop from map enemies (100 shards open a Void Breach Portal)
+    this.tryDropVoidShard(e.x, e.y);
 
     // Summoning Skill Drop Chance: 10% from normal bosses (miniboss), 20% from elite bosses!
     if (isMini && Math.random() < 0.1) this.dropSummonTomeAt(e.x, e.y);

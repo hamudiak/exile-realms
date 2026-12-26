@@ -37,6 +37,12 @@ export const CURRENCY_INFO: Record<
     short: 'Chaos',
     desc: 'Reforges a Rare item with brand new random affixes.',
     iconKey: 'orb_chaos'
+  },
+  void_shard: {
+    name: 'Void Shard',
+    short: 'Void Shard',
+    desc: 'Dropped from map enemies & chests (5% chance). Collect 100 Void Shards to open a Void Breach Portal.',
+    iconKey: 'orb_void_shard'
   }
 };
 
@@ -449,6 +455,9 @@ export function applyCurrencyToItem(item: EquipmentItem, currency: CurrencyType)
     const n2 = RARE_NAME_2[Math.floor(Math.random() * RARE_NAME_2.length)];
     item.name = `${n1} ${n2}`;
     return { ok: true, msg: `Chaos reforged into ${item.name}!` };
+  }
+  if (currency === 'void_shard') {
+    return { ok: false, msg: 'Void Shards open Void Breach Portals in the Atlas [M] (100 required).' };
   }
   return { ok: false, msg: 'Invalid orb.' };
 }

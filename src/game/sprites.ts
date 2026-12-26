@@ -715,6 +715,15 @@ function buildIcon(key: string): HTMLCanvasElement {
       px(ctx, 6, 8, 1, 2, '#241a0d');
       px(ctx, 9, 8, 1, 2, '#241a0d');
       break;
+    case 'orb_void_shard':
+      px(ctx, 7, 2, 2, 2, o);
+      px(ctx, 5, 4, 6, 8, o);
+      px(ctx, 7, 12, 2, 2, o);
+      px(ctx, 7, 3, 2, 10, '#d946ef');
+      px(ctx, 6, 5, 4, 6, '#9333ea');
+      px(ctx, 7, 4, 1, 5, '#f5d0fe');
+      px(ctx, 8, 8, 1, 3, '#e879f9');
+      break;
     case 'gem_support':
       px(ctx, 4, 3, 8, 10, o);
       px(ctx, 5, 4, 6, 8, '#38c7a9');
@@ -883,7 +892,7 @@ export class SpriteBank {
 
     const iconKeys = [
       'slot_weapon', 'slot_armor', 'slot_helm', 'slot_boots', 'slot_ring', 'slot_amulet',
-      'orb_transmute', 'orb_alchemy', 'orb_chaos', 'gem_support',
+      'orb_transmute', 'orb_alchemy', 'orb_chaos', 'orb_void_shard', 'gem_support',
       'flask_life', 'flask_mana', 'flask_quick',
       'skill_split_arrow', 'skill_arc_shot', 'skill_whirling_dash', 'skill_rain_of_arrows', 'skill_vaal_tempest',
       'summon_necrosouls', 'summon_solar_seraphim', 'summon_ironforge_automata', 'summon_sylvan_dryads',

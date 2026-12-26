@@ -511,14 +511,15 @@ export class NetManager {
 
   // Helper to compute currency swap delta
   static emptyOffer(): TradeOffer {
-    return { items: [], currency: { transmutation: 0, alchemy: 0, chaos: 0 }, agreed: false };
+    return { items: [], currency: { transmutation: 0, alchemy: 0, chaos: 0, void_shard: 0 }, agreed: false };
   }
 
   static sanitizeCurrency(c: Record<CurrencyType, number>): Record<CurrencyType, number> {
     return {
       transmutation: Math.max(0, Math.floor(c.transmutation || 0)),
       alchemy: Math.max(0, Math.floor(c.alchemy || 0)),
-      chaos: Math.max(0, Math.floor(c.chaos || 0))
+      chaos: Math.max(0, Math.floor(c.chaos || 0)),
+      void_shard: Math.max(0, Math.floor(c.void_shard || 0))
     };
   }
 }

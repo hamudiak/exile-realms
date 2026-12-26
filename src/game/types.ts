@@ -74,7 +74,7 @@ export interface EquipmentItem {
   flavor?: string;
 }
 
-export type CurrencyType = 'transmutation' | 'alchemy' | 'chaos';
+export type CurrencyType = 'transmutation' | 'alchemy' | 'chaos' | 'void_shard';
 
 export type SupportGemId =
   | 'gmp' | 'fork' | 'chain' | 'added_fire'

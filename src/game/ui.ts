@@ -334,11 +334,12 @@ export class GameUI {
 
     const myCurr = document.getElementById('trade-my-curr')!;
     myCurr.innerHTML = '';
-    (['transmutation', 'alchemy', 'chaos'] as CurrencyType[]).forEach((c) => {
+    (['transmutation', 'alchemy', 'chaos', 'void_shard'] as CurrencyType[]).forEach((c) => {
       const lab = document.createElement('label');
-      lab.innerHTML = `${CURRENCY_INFO[c].short} (max ${this.engine.currency[c]})`;
+      const have = this.engine.currency[c] || 0;
+      lab.innerHTML = `${CURRENCY_INFO[c].short} (max ${have})`;
       const inp = document.createElement('input');
-      inp.type = 'number'; inp.min = '0'; inp.max = String(this.engine.currency[c]); inp.value = String(tr.myOffer.currency[c] || 0);
+      inp.type = 'number'; inp.min = '0'; inp.max = String(have); inp.value = String(tr.myOffer.currency[c] || 0);
       inp.addEventListener('change', () => this.engine.tradeSetCurrency(c, Number(inp.value)));
       lab.appendChild(inp); myCurr.appendChild(lab);
     });
@@ -359,7 +360,7 @@ export class GameUI {
       : '<span style="font-size:11px;color:#94a3b8">Nothing offered yet</span>';
 
     document.getElementById('trade-their-curr')!.innerHTML =
-      `<div style="font-size:11px;color:#e8c780">Transmute: ${tr.theirOffer.currency.transmutation} • Alchemy: ${tr.theirOffer.currency.alchemy} • Chaos: ${tr.theirOffer.currency.chaos}</div>`;
+      `<div style="font-size:11px;color:#e8c780">Transmute: ${tr.theirOffer.currency.transmutation} • Alchemy: ${tr.theirOffer.currency.alchemy} • Chaos: ${tr.theirOffer.currency.chaos} • Shards: ${tr.theirOffer.currency.void_shard || 0}</div>`;
     document.getElementById('trade-their-status')!.textContent = tr.theirOffer.agreed ? '✓ Partner Agreed!' : 'Waiting for agreement...';
     document.getElementById('trade-countdown-label')!.textContent =
       tr.status === 'countdown' && tr.countdown !== null ? `Completing trade in ${Math.max(0, tr.countdown).toFixed(1)}s...` : '';
@@ -667,11 +668,22 @@ export class GameUI {
     const right = document.createElement('div'); right.className = 'panel-box';
     right.innerHTML = `<div class="panel-title">Currency Orbs & Unlimited Backpack</div>`;
     const cBar = document.createElement('div'); cBar.className = 'currency-bar';
-    (['transmutation', 'alchemy', 'chaos'] as CurrencyType[]).forEach((c) => {
-      const btn = document.createElement('button'); btn.className = `curr-btn ${this.selectedCurrency === c ? 'selected' : ''}`;
+    (['transmutation', 'alchemy', 'chaos', 'void_shard'] as CurrencyType[]).forEach((c) => {
+      const btn = document.createElement('button');
+      btn.className = `curr-btn ${this.selectedCurrency === c ? 'selected' : ''}`;
+      if (c === 'void_shard') btn.style.borderColor = '#c026d3';
+      btn.setAttribute('data-tip-title', CURRENCY_INFO[c].name);
+      btn.setAttribute('data-tip-body', CURRENCY_INFO[c].desc);
       const ic = document.createElement('span'); ic.className = 'item-icon'; ic.appendChild(this.iconEl(CURRENCY_INFO[c].iconKey));
-      btn.append(ic, document.createTextNode(`${CURRENCY_INFO[c].short} (${this.engine.currency[c]})`));
-      btn.addEventListener('click', () => { this.selectedCurrency = this.selectedCurrency === c ? null : c; this.renderModal(); });
+      btn.append(ic, document.createTextNode(`${CURRENCY_INFO[c].short} (${this.engine.currency[c] || 0})`));
+      btn.addEventListener('click', () => {
+        if (c === 'void_shard') {
+          this.showToast(`Void Shards (${this.engine.currency.void_shard || 0}/100): Open a Void Breach Portal in Atlas [M].`, 'void');
+          return;
+        }
+        this.selectedCurrency = this.selectedCurrency === c ? null : c;
+        this.renderModal();
+      });
       cBar.appendChild(btn);
     });
     const sa = document.createElement('button'); sa.className = 'btn-secondary'; sa.style.marginLeft = 'auto'; sa.style.padding = '4px 9px'; sa.style.fontSize = '11px'; sa.textContent = 'Salvage Normals';
@@ -1272,8 +1284,10 @@ export class GameUI {
     });
 
     const nm = Math.floor(this.engine.voidState.nextSpawnTimer / 60), ns = Math.floor(this.engine.voidState.nextSpawnTimer % 60);
+    const shards = this.engine.currency.void_shard ?? 0;
+    const voidLv = MAPS[this.engine.world.id]?.bossLevel ?? 6;
     const mb = document.createElement('div'); mb.className = 'map-mod-bar';
-    mb.innerHTML = `<div><div style="font-weight:700;color:#7dd3fc">Active Realm: Server #${this.engine.serverShard} • Persistent Shared Map</div><div style="font-size:10.5px;color:#d97aff">Random Void Breach in ${nm}m ${String(ns).padStart(2, '0')}s (Co-op!) • Maps reset on fresh server relogin</div></div><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn-primary" id="btn-force-void" style="background:linear-gradient(180deg,#8b34cc,#521882);border-color:#e06bff">Tear Void Breach (1 Chaos)</button></div>`;
+    mb.innerHTML = `<div><div style="font-weight:700;color:#7dd3fc">Active Realm: Server #${this.engine.serverShard} • Persistent Shared Map</div><div style="font-size:10.5px;color:#d97aff">Random Void Breach in ${nm}m ${String(ns).padStart(2, '0')}s • Void Scales to Map Lv.${voidLv} • 5% Shard Drop in Maps</div></div><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn-primary" id="btn-force-void" style="background:linear-gradient(180deg,#8b34cc,#521882);border-color:#e06bff">Open Void Breach (${shards}/100 Void Shards)</button></div>`;
     this.modalBody.append(grid, mb);
     mb.querySelector('#btn-force-void')!.addEventListener('click', () => { if (this.engine.triggerVoidBreach(true)) this.closeModal(); });
   }
