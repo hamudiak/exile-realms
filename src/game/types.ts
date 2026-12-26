@@ -160,15 +160,44 @@ export interface SummonUnit {
 
 export type PassiveWing = 'origin' | 'deadeye' | 'juggernaut' | 'elementalist';
 
+export type PassiveIconId =
+  | 'atlas_star'
+  | 'bow_arrow'
+  | 'wing_boot'
+  | 'eagle_eye'
+  | 'heart_arrow'
+  | 'twin_daggers'
+  | 'wind_cyclone'
+  | 'triple_volley'
+  | 'falcon'
+  | 'iron_shield'
+  | 'blood_chalice'
+  | 'granite_plate'
+  | 'vaal_gem'
+  | 'jugg_helm'
+  | 'titan_heart'
+  | 'fortune_crown'
+  | 'lightning_bolt'
+  | 'mana_well'
+  | 'pyre_frost'
+  | 'frost_crystal'
+  | 'rune_hourglass'
+  | 'tri_element'
+  | 'arcane_star';
+
 export interface PassiveNode {
   id: string;
   name: string;
   wing: PassiveWing;
+  tier: 'origin' | 'notable' | 'keystone';
+  icon: PassiveIconId;
   x: number;
   y: number;
   isKeystone?: boolean;
   isStart?: boolean;
   stats: Partial<Record<StatKey, number>>;
+  statLines: string[];
+  summary: string;
   description: string;
   connections: string[];
 }
@@ -591,4 +620,10 @@ export interface WorldDropPayloadItem {
   item?: EquipmentItem;
   currency?: CurrencyType;
   amount?: number;
+}
+
+export interface ServerWorldState {
+  openedProps: number[];
+  slainBosses: number[];
+  bossDefeated: boolean;
 }

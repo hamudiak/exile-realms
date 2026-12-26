@@ -1,7 +1,7 @@
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { TEAM_COLORS } from './mapCatalog';
 import { supabase } from './supabase';
-import { CurrencyType, EquipmentItem, MapId, RemotePlayer, SocialRequest, TradeOffer } from './types';
+import { CurrencyType, EquipmentItem, MapId, RemotePlayer, ServerWorldState, SocialRequest, TradeOffer } from './types';
 
 export interface NetCallbacks {
   onToast: (msg: string, cls?: string) => void;
@@ -24,6 +24,10 @@ export interface NetCallbacks {
     isBoss: boolean;
     items: EquipmentItem[];
   }) => void;
+  onShardSynced: (info: { mapId: MapId; shardId: number; peerCount: number; isRelogin: boolean }) => void;
+  onWorldStateDelta: (delta: { openedPropId?: number; slainBossId?: number; bossDefeated?: boolean }) => void;
+  onWorldStateSyncReceived: (state: ServerWorldState) => void;
+  getLocalWorldState: () => ServerWorldState;
   onStateChange: () => void;
 }
 
@@ -33,6 +37,7 @@ export class NetManager {
   online = false;
 
   currentMap: MapId = 'verdant_expanse';
+  currentShard = 1;
   channel: RealtimeChannel | null = null;
   remotePlayers = new Map<string, RemotePlayer>();
 
@@ -94,17 +99,29 @@ export class NetManager {
     return this.flaggedByMe.has(targetId) && this.flaggedMe.has(targetId);
   }
 
-  async joinMap(mapId: MapId) {
+  async leaveChannel() {
+    if (!this.channel) return;
+    const ch = this.channel;
+    this.channel = null;
+    try {
+      this.remotePlayers.clear();
+      await ch.send({ type: 'broadcast', event: 'leave', payload: { id: this.userId } });
+      await ch.untrack();
+    } catch { /* ignore */ }
+    try {
+      await supabase.removeChannel(ch);
+    } catch { /* ignore */ }
+  }
+
+  async joinMap(mapId: MapId, shardId = 1, isRelogin = false) {
     if (!this.online) return;
-    if (this.channel) {
-      await supabase.removeChannel(this.channel);
-      this.channel = null;
-    }
+    await this.leaveChannel();
     this.currentMap = mapId;
+    this.currentShard = shardId;
     this.remotePlayers.clear();
 
-    const ch = supabase.channel(`map:${mapId}`, {
-      config: { broadcast: { self: false } }
+    const ch = supabase.channel(`map:${mapId}:shard:${shardId}`, {
+      config: { broadcast: { self: false }, presence: { key: this.userId } }
     });
 
     ch.on('broadcast', { event: 'pos' }, ({ payload }) => {
@@ -229,8 +246,63 @@ export class NetManager {
       this.cb.onBossDropSpawn(payload);
     });
 
+    ch.on('broadcast', { event: 'world_delta' }, ({ payload }) => {
+      if (!payload) return;
+      this.cb.onWorldStateDelta(payload);
+    });
+
+    ch.on('broadcast', { event: 'world_sync_req' }, ({ payload }) => {
+      if (!payload || payload.fromId === this.userId) return;
+      ch.send({
+        type: 'broadcast',
+        event: 'world_sync_res',
+        payload: { toId: payload.fromId, state: this.cb.getLocalWorldState() }
+      }).catch(() => {});
+    });
+
+    ch.on('broadcast', { event: 'world_sync_res' }, ({ payload }) => {
+      if (!payload || payload.toId !== this.userId || !payload.state) return;
+      this.cb.onWorldStateSyncReceived(payload.state);
+    });
+
+    let settled = false;
+    let syncTimer: ReturnType<typeof setTimeout> | null = null;
+    const settlePresence = () => {
+      if (settled || this.channel !== ch) return;
+      settled = true;
+      if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
+      const keys = Object.keys(ch.presenceState()).filter((k) => k !== this.userId);
+      this.cb.onShardSynced({ mapId, shardId, peerCount: keys.length, isRelogin });
+      if (keys.length > 0) this.requestWorldSync();
+    };
+
+    ch.on('presence', { event: 'sync' }, () => {
+      settlePresence();
+    });
+
     this.channel = ch;
-    await ch.subscribe();
+    await ch.subscribe((status) => {
+      if (status === 'SUBSCRIBED') {
+        ch.track({ id: this.userId, username: this.username }).catch(() => {});
+        if (!settled) {
+          syncTimer = setTimeout(settlePresence, 900);
+        }
+      }
+    });
+  }
+
+  broadcastWorldDelta(delta: { openedPropId?: number; slainBossId?: number; bossDefeated?: boolean }) {
+    if (!this.channel || !this.online) return;
+    this.channel.send({ type: 'broadcast', event: 'world_delta', payload: delta }).catch(() => {});
+  }
+
+  requestWorldSync() {
+    if (!this.channel || !this.online) return;
+    this.channel.send({
+      type: 'broadcast',
+      event: 'world_sync_req',
+      payload: { fromId: this.userId }
+    }).catch(() => {});
   }
 
   broadcastPos(state: {

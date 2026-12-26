@@ -1,5 +1,5 @@
 import { createClient, Session } from '@supabase/supabase-js';
-import { SaveData, WorldDropPayloadItem } from './types';
+import { SaveData, ServerWorldState, WorldDropPayloadItem } from './types';
 
 export const SUPABASE_URL = 'https://muauaahwjhazumiarfkm.supabase.co';
 export const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_dALdfyZOiNG4-h_mM0xOcw_0G2Srdpw';
@@ -241,4 +241,37 @@ export async function saveFriendship(userA: string, userB: string) {
     user_b: userB,
     status: 'accepted'
   });
+}
+
+export async function fetchMapServerState(mapId: string, shardId: number): Promise<ServerWorldState | null> {
+  const { data, error } = await supabase
+    .from('map_servers')
+    .select('opened_props, slain_bosses, boss_defeated')
+    .eq('map_id', mapId)
+    .eq('shard_id', shardId)
+    .maybeSingle();
+  if (error || !data) return null;
+  return {
+    openedProps: Array.isArray(data.opened_props) ? data.opened_props : [],
+    slainBosses: Array.isArray(data.slain_bosses) ? data.slain_bosses : [],
+    bossDefeated: !!data.boss_defeated
+  };
+}
+
+export async function saveMapServerState(mapId: string, shardId: number, state: ServerWorldState): Promise<void> {
+  await supabase.from('map_servers').upsert(
+    {
+      map_id: mapId,
+      shard_id: shardId,
+      opened_props: state.openedProps,
+      slain_bosses: state.slainBosses,
+      boss_defeated: state.bossDefeated,
+      updated_at: new Date().toISOString()
+    },
+    { onConflict: 'map_id,shard_id' }
+  );
+}
+
+export async function resetMapServerState(mapId: string, shardId: number): Promise<void> {
+  await saveMapServerState(mapId, shardId, { openedProps: [], slainBosses: [], bossDefeated: false });
 }

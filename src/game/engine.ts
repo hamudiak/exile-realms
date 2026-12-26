@@ -17,10 +17,13 @@ import { SUMMON_ORDER, SUMMON_SKILLS, getSummonStats } from './summons';
 import {
   claimWorldDrop,
   fetchFriendIds,
+  fetchMapServerState,
   fetchOrCreateProfile,
   fetchWorldDrops,
   pushCloudSave,
+  resetMapServerState,
   saveFriendship,
+  saveMapServerState,
   sendCombatLogDrop,
   supabase
 } from './supabase';
@@ -42,6 +45,7 @@ import {
   QuestProgressState,
   RemotePlayer,
   SaveData,
+  ServerWorldState,
   SkillId,
   SkillSlotState,
   SocialRequest,
@@ -57,9 +61,10 @@ import {
   WorldDropPayloadItem,
   WorldMap
 } from './types';
-import { generateVoidSanctum, generateWorld, getTerritoryAt, isTileWalkable } from './worldGen';
+import { SERVER_SHARD_COUNT, generateVoidSanctum, generateWorld, getFixedMapSeed, getTerritoryAt, isTileWalkable } from './worldGen';
 
 const SAVE_KEY = 'exile_realms_save_v2';
+const SHARD_KEY = 'exile_last_shards_v1';
 
 export interface HudSnapshot {
   hp: number;
@@ -90,6 +95,7 @@ export interface HudSnapshot {
   statusIcons: StatusIconInfo[];
   username: string;
   online: boolean;
+  serverShard: number;
   remoteCount: number;
   teamColor: string | null;
   teamSize: number;
@@ -186,6 +192,9 @@ export class GameEngine {
   // Multiplayer, PvP, Trading & Status state
   net: NetManager;
   accessToken = '';
+  serverShard = 1;
+  private enteredNewServerOnLogin = false;
+  private sessionShardStates = new Map<string, ServerWorldState>();
   pvpProtectTimer = 5.0; // 5s PvPvE protection on map/portal entry!
   inPvpCombatTimer = 0; // Active mid-fight timer for 5% combat-log penalty
   tradeBanRemainingSec = 0; // Persisted in Supabase — only counts down while online playing!
@@ -343,12 +352,64 @@ export class GameEngine {
           });
         }
       },
+      onShardSynced: ({ mapId, shardId, peerCount, isRelogin }) => {
+        if (mapId !== this.world.id || shardId !== this.serverShard) return;
+        const key = `${mapId}:${shardId}`;
+        if (peerCount > 0) {
+          fetchMapServerState(mapId, shardId).then((st) => {
+            if (st && mapId === this.world.id && shardId === this.serverShard) {
+              this.applyServerWorldState(st);
+            }
+          }).catch(() => {});
+          this.net.requestWorldSync();
+          if (isRelogin) {
+            this.onToast(
+              `Connected to Server #${shardId} on ${MAPS[mapId].name} (${peerCount + 1} players active).`,
+              'level'
+            );
+          }
+        } else if (isRelogin) {
+          resetMapServerState(mapId, shardId).catch(() => {});
+          this.sessionShardStates.delete(key);
+          this.onToast(
+            this.enteredNewServerOnLogin
+              ? `✦ Lucky! Joined fresh Server #${shardId} on ${MAPS[mapId].name} (bosses & chests reset!)`
+              : `Server #${shardId} reset after logoff — bosses & chests refreshed!`,
+            'level'
+          );
+        } else {
+          fetchMapServerState(mapId, shardId).then((st) => {
+            if (st && mapId === this.world.id && shardId === this.serverShard) {
+              this.applyServerWorldState(st);
+            }
+          }).catch(() => {});
+        }
+        this.onStateChange();
+      },
+      onWorldStateDelta: (delta) => {
+        if (delta.openedPropId !== undefined) {
+          const prop = this.world.props.find((p) => p.id === delta.openedPropId);
+          if (prop) prop.used = true;
+        }
+        if (delta.slainBossId !== undefined) {
+          const boss = this.world.enemies.find((e) => e.id === delta.slainBossId);
+          if (boss) { boss.dead = true; boss.hp = 0; }
+        }
+        if (delta.bossDefeated) {
+          this.applyBossDefeatedState();
+        }
+        this.sessionShardStates.set(`${this.world.id}:${this.serverShard}`, this.getLocalWorldState());
+      },
+      onWorldStateSyncReceived: (state) => {
+        this.applyServerWorldState(state);
+      },
+      getLocalWorldState: () => this.getLocalWorldState(),
       onStateChange: () => this.onStateChange()
     });
 
     this.initQuests();
     this.recomputeStats();
-    this.world = generateWorld('verdant_expanse', 1337, { ...NORMAL_MAP_MOD });
+    this.world = generateWorld('verdant_expanse', getFixedMapSeed('verdant_expanse'), { ...NORMAL_MAP_MOD });
     this.placePlayerAtSpawn();
     const t0 = getTerritoryAt(this.world, this.player.x, this.player.y);
     this.lastTerritory = t0;
@@ -374,23 +435,132 @@ export class GameEngine {
     return m > 0 ? `${m}m ${String(rem).padStart(2, '0')}s` : `${rem}s`;
   }
 
+  private chooseLoginShard(mapId: MapId): { shardId: number; isNewServer: boolean } {
+    let saved: Record<string, number> = {};
+    try {
+      const raw = localStorage.getItem(SHARD_KEY);
+      if (raw) saved = JSON.parse(raw) as Record<string, number>;
+    } catch { /* ignore */ }
+    const hasPrev = typeof saved[mapId] === 'number' && saved[mapId] >= 1 && saved[mapId] <= SERVER_SHARD_COUNT;
+    const prev = hasPrev ? saved[mapId] : 1;
+    const allShards = Array.from({ length: SERVER_SHARD_COUNT }, (_, i) => i + 1);
+    let chosen: number;
+    if (!hasPrev) {
+      chosen = allShards[Math.floor(Math.random() * allShards.length)];
+    } else if (Math.random() < 0.45) {
+      const others = allShards.filter((s) => s !== prev);
+      chosen = others[Math.floor(Math.random() * others.length)] ?? prev;
+    } else {
+      chosen = prev;
+    }
+    saved[mapId] = chosen;
+    try { localStorage.setItem(SHARD_KEY, JSON.stringify(saved)); } catch { /* ignore */ }
+    return { shardId: chosen, isNewServer: hasPrev && chosen !== prev };
+  }
+
+  getLocalWorldState(): ServerWorldState {
+    const openedProps = this.world.props.filter((p) => p.used).map((p) => p.id);
+    const slainBosses = this.world.enemies
+      .filter((e) => (e.rarity === 'miniboss' || e.rarity === 'elite_boss') && e.dead)
+      .map((e) => e.id);
+    return { openedProps, slainBosses, bossDefeated: this.world.bossDefeated };
+  }
+
+  private applyBossDefeatedState() {
+    this.world.bossDefeated = true;
+    const elite = this.world.enemies.find((e) => e.rarity === 'elite_boss');
+    if (elite) { elite.dead = true; elite.hp = 0; }
+    if (this.world.id !== 'void_sanctum') {
+      const hasBossPortal = this.world.props.some(
+        (p) => p.type === 'map_portal' && Math.hypot(p.x - this.world.bossArenaX, p.y - (this.world.bossArenaY - 26)) < 64
+      );
+      if (!hasBossPortal) {
+        this.world.props.push({
+          id: this.nextEntityId++, type: 'map_portal',
+          x: this.world.bossArenaX, y: this.world.bossArenaY - 26,
+          solid: true, radius: 10, variant: 0,
+          territory: getTerritoryAt(this.world, this.world.bossArenaX, this.world.bossArenaY),
+          glowColor: '#5fd4ff', glowRadius: 72
+        });
+      }
+    }
+  }
+
+  applyServerWorldState(state: ServerWorldState) {
+    if (!state) return;
+    if (Array.isArray(state.openedProps) && state.openedProps.length > 0) {
+      const set = new Set(state.openedProps);
+      for (const p of this.world.props) {
+        if (set.has(p.id)) p.used = true;
+      }
+    }
+    if (Array.isArray(state.slainBosses) && state.slainBosses.length > 0) {
+      const set = new Set(state.slainBosses);
+      for (const e of this.world.enemies) {
+        if (set.has(e.id) && (e.rarity === 'miniboss' || e.rarity === 'elite_boss')) {
+          e.dead = true;
+          e.hp = 0;
+        }
+      }
+    }
+    if (state.bossDefeated) {
+      this.applyBossDefeatedState();
+    }
+    this.sessionShardStates.set(`${this.world.id}:${this.serverShard}`, this.getLocalWorldState());
+  }
+
+  private recordWorldMutation(delta: { openedPropId?: number; slainBossId?: number; bossDefeated?: boolean }) {
+    const state = this.getLocalWorldState();
+    this.sessionShardStates.set(`${this.world.id}:${this.serverShard}`, state);
+    if (this.net.online) {
+      this.net.broadcastWorldDelta(delta);
+      saveMapServerState(this.world.id, this.serverShard, state).catch(() => {});
+    }
+  }
+
   async setOnlineAccount(uid: string, username: string, accessToken: string) {
     this.net.setIdentity(uid, username);
     this.accessToken = accessToken;
+    let targetMap: MapId = 'verdant_expanse';
     const prof = await fetchOrCreateProfile(uid, username);
     if (prof) {
       this.net.username = prof.username;
       this.tradeBanRemainingSec = prof.trade_ban_remaining_sec || 0;
       this.tradeCancelCount = prof.trade_cancel_count || 0;
       if (prof.save_data && typeof prof.save_data === 'object' && prof.save_data.level) {
-        this.applySaveData(prof.save_data as SaveData);
+        targetMap = this.applySaveData(prof.save_data as SaveData);
       }
     }
+    const { shardId, isNewServer } = this.chooseLoginShard(targetMap);
+    this.serverShard = shardId;
+    this.enteredNewServerOnLogin = isNewServer;
+    this.sessionShardStates.clear();
+
     const fids = await fetchFriendIds(uid);
     this.net.friends = new Set(fids);
-    await this.net.joinMap(this.world.id);
-    await this.loadMapWorldDrops(this.world.id);
+    this.travelToMap(targetMap, false, { forceReload: true, isRelogin: true });
     this.onStateChange();
+  }
+
+  enterGuestSession() {
+    let targetMap: MapId = 'verdant_expanse';
+    if (this.hasSave()) {
+      try {
+        const raw = localStorage.getItem(SAVE_KEY);
+        if (raw) targetMap = this.applySaveData(JSON.parse(raw) as SaveData);
+      } catch { /* ignore */ }
+    }
+    const { shardId, isNewServer } = this.chooseLoginShard(targetMap);
+    this.serverShard = shardId;
+    this.enteredNewServerOnLogin = isNewServer;
+    this.sessionShardStates.clear();
+    this.travelToMap(targetMap, false, { forceReload: true, isRelogin: true });
+    this.onToast(
+      isNewServer
+        ? `✦ Lucky! Joined fresh Server #${shardId} on ${MAPS[targetMap].name} (bosses & chests reset!)`
+        : `Server #${shardId} reset for new session — bosses & chests refreshed!`,
+      'level'
+    );
   }
 
   private async loadMapWorldDrops(mapId: MapId) {
@@ -436,7 +606,7 @@ export class GameEngine {
     };
   }
 
-  private applySaveData(d: Partial<SaveData>) {
+  private applySaveData(d: Partial<SaveData>): MapId {
     this.level = d.level || 1;
     this.xp = d.xp || 0;
     this.unspentPassives = d.unspentPassives ?? 0;
@@ -457,9 +627,7 @@ export class GameEngine {
     this.defeatedBosses = new Set(d.defeatedBosses || []);
     this.kills = d.kills || 0;
     this.recomputeStats();
-    if (d.currentMap && MAPS[d.currentMap] && d.currentMap !== this.world.id) {
-      this.travelToMap(d.currentMap, { ...NORMAL_MAP_MOD }, false);
-    }
+    return d.currentMap && MAPS[d.currentMap] && d.currentMap !== 'void_sanctum' ? d.currentMap : 'verdant_expanse';
   }
 
   hasSave(): boolean {
@@ -518,8 +686,9 @@ export class GameEngine {
     this.kills = 0;
     this.vaalSouls = 40;
     this.net.clearSessionRelations();
+    this.sessionShardStates.clear();
     this.recomputeStats();
-    this.travelToMap('verdant_expanse', { ...NORMAL_MAP_MOD }, false);
+    this.travelToMap('verdant_expanse', false, { forceReload: true, isRelogin: true });
   }
 
   startGame() {
@@ -843,7 +1012,7 @@ export class GameEngine {
     this.voidState.voidReturnTimer = 0;
 
     const mod = rollMapModifier('rare');
-    this.world = generateVoidSanctum(Date.now() % 999999, mod, this.level);
+    this.world = generateVoidSanctum(getFixedMapSeed('void_sanctum'), mod, this.level);
     this.projectiles = [];
     this.telegraphs = [];
     this.lightningArcs = [];
@@ -856,7 +1025,7 @@ export class GameEngine {
     this.audio.setScale('phrygian');
     this.audio.playVoidRift();
     this.pvpProtectTimer = 5.0;
-    this.net.joinMap('void_sanctum');
+    this.net.joinMap('void_sanctum', this.serverShard, false);
     this.announceTerritory('void_sanctum_arena');
     this.onToast('PULLED INTO THE CO-OP VOID SANCTUM! Defeat Azathul to return!', 'void');
     this.onStateChange();
@@ -883,7 +1052,7 @@ export class GameEngine {
     this.camY = this.player.y - this.logicalH / 2;
     this.audio.setScale(MAPS[this.world.id].musicScale);
     this.audio.playVoidRift();
-    this.net.joinMap(this.world.id);
+    this.net.joinMap(this.world.id, this.serverShard, false);
     this.loadMapWorldDrops(this.world.id);
     this.burstParticles(this.player.x, this.player.y - 8, '#c96bff', 24);
     this.announceTerritory(getTerritoryAt(this.world, this.player.x, this.player.y));
@@ -900,14 +1069,23 @@ export class GameEngine {
     });
   }
 
-  travelToMap(mapId: MapId, modifier?: MapModifier, announce = true) {
+  travelToMap(mapId: MapId, announce = true, opts?: { forceReload?: boolean; isRelogin?: boolean }) {
     if (this.voidState.inVoidRealm) {
       this.onToast('Cannot leave the Void Sanctum until Azathul is defeated!', 'void');
       return;
     }
-    const mod = modifier ?? { ...NORMAL_MAP_MOD };
-    const seed = Math.floor(Math.random() * 999999) + MAPS[mapId].order * 10000;
-    this.world = generateWorld(mapId, seed, mod);
+    if (mapId === this.world.id && !opts?.forceReload) {
+      this.onToast('You are already on this map — maps cannot be regenerated.');
+      return;
+    }
+    if (!opts?.isRelogin) {
+      this.sessionShardStates.set(`${this.world.id}:${this.serverShard}`, this.getLocalWorldState());
+    }
+    this.world = generateWorld(mapId, getFixedMapSeed(mapId), { ...NORMAL_MAP_MOD });
+    if (!opts?.isRelogin) {
+      const cached = this.sessionShardStates.get(`${mapId}:${this.serverShard}`);
+      if (cached) this.applyServerWorldState(cached);
+    }
     this.voidState.activePortal = null;
     this.projectiles = [];
     this.telegraphs = [];
@@ -926,14 +1104,14 @@ export class GameEngine {
     this.seedAmbientParticles();
     this.audio.setScale(MAPS[mapId].musicScale);
     this.audio.setBossMusic(null);
-    this.net.joinMap(mapId);
+    this.net.joinMap(mapId, this.serverShard, !!opts?.isRelogin);
     this.loadMapWorldDrops(mapId);
     const tid = getTerritoryAt(this.world, this.player.x, this.player.y);
     this.lastTerritory = tid;
     this.recordTerritoryDiscovery(tid);
     if (announce) {
       this.announceTerritory(tid);
-      this.onToast(`Entered ${MAPS[mapId].name} (${mod.name})`, mod.rarity === 'rare' ? 'rare' : undefined);
+      this.onToast(`Entered ${MAPS[mapId].name} (Server #${this.serverShard})`);
     }
     this.saveGame();
     this.onStateChange();
@@ -1055,9 +1233,10 @@ export class GameEngine {
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
     this.canvas.addEventListener('mousemove', (e) => {
-      const rect = this.canvas.getBoundingClientRect();
-      this.mouse.sx = ((e.clientX - rect.left) / rect.width) * this.logicalW;
-      this.mouse.sy = ((e.clientY - rect.top) / rect.height) * this.logicalH;
+      this.updateMouseWorldFromClient(e.clientX, e.clientY);
+      if (this.started && !this.dead && !this.paused) {
+        this.canvas.style.cursor = this.getRemotePlayerAtWorld(this.mouse.wx, this.mouse.wy) ? 'pointer' : 'crosshair';
+      }
     });
     this.canvas.addEventListener(
       'wheel',
@@ -1073,6 +1252,7 @@ export class GameEngine {
     this.canvas.addEventListener('mousedown', (e) => {
       this.audio.unlock();
       if (!this.started || this.dead || this.paused) return;
+      this.updateMouseWorldFromClient(e.clientX, e.clientY);
       if (e.button === 0) {
         if (this.hoveredLoot && Math.hypot(this.hoveredLoot.x - this.player.x, this.hoveredLoot.y - this.player.y) < 120) {
           this.pickupLoot(this.hoveredLoot);
@@ -1081,9 +1261,11 @@ export class GameEngine {
         this.mouse.downL = true;
       }
       if (e.button === 2) {
+        e.preventDefault();
         // Check if right-clicking a remote player to open Social/PvP/Trade context menu!
         const hitPeer = this.getRemotePlayerAtWorld(this.mouse.wx, this.mouse.wy);
         if (hitPeer) {
+          this.mouse.downR = false;
           this.onRemotePlayerContext(hitPeer, e.clientX, e.clientY);
           return;
         }
@@ -1098,11 +1280,27 @@ export class GameEngine {
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
+  private updateMouseWorldFromClient(clientX: number, clientY: number) {
+    const rect = this.canvas.getBoundingClientRect();
+    this.mouse.sx = ((clientX - rect.left) / Math.max(1, rect.width)) * this.logicalW;
+    this.mouse.sy = ((clientY - rect.top) / Math.max(1, rect.height)) * this.logicalH;
+    this.mouse.wx = this.mouse.sx + this.camX;
+    this.mouse.wy = this.mouse.sy + this.camY;
+  }
+
   getRemotePlayerAtWorld(wx: number, wy: number): RemotePlayer | null {
+    let best: RemotePlayer | null = null;
+    let bestDist = Infinity;
     for (const p of this.net.remotePlayers.values()) {
-      if (Math.hypot(p.x - wx, p.y - 10 - wy) <= 16) return p;
+      if (Math.abs(p.x - wx) <= 24 && wy >= p.y - 40 && wy <= p.y + 10) {
+        const d = Math.hypot(p.x - wx, p.y - 12 - wy);
+        if (d < bestDist) {
+          bestDist = d;
+          best = p;
+        }
+      }
     }
-    return null;
+    return best;
   }
 
   handleResize = () => {
@@ -1526,6 +1724,7 @@ export class GameEngine {
       if (p.type === 'map_portal') { this.onOpenPortalModal(); return; }
       if (p.type === 'chest' && !p.used) {
         p.used = true;
+        this.recordWorldMutation({ openedPropId: p.id });
         this.audio.playLoot('rare');
         this.burstParticles(p.x, p.y - 6, '#ffe066', 14);
         this.dropLootAt(p.x, p.y, this.level + (MAPS[this.world.id].levelRange[0] - 1) * 0.5, 2, true);
@@ -1533,6 +1732,7 @@ export class GameEngine {
       }
       if (p.type.startsWith('shrine_') && !p.used) {
         p.used = true;
+        this.recordWorldMutation({ openedPropId: p.id });
         this.audio.playLevelUp();
         if (p.type === 'shrine_regen') { this.addBuff('regen', 'Rejuvenation', 14, '#5ef27c'); this.player.hp = this.player.maxHp; this.onToast('Shrine of Life: Full heal + Regen!', 'level'); }
         else if (p.type === 'shrine_haste') { this.addBuff('haste', 'Haste Shrine', 14, '#66b8ff'); this.onToast('Shrine of Haste: +25% Speed!', 'level'); }
@@ -1749,6 +1949,7 @@ export class GameEngine {
     if (isElite) {
       this.world.bossDefeated = true;
       this.activeBoss = null;
+      this.recordWorldMutation({ slainBossId: e.id, bossDefeated: true });
       this.dropLootAt(e.x, e.y, e.level + 2, this.world.id === 'void_sanctum' ? 6 : 5, true, true);
       this.addShake(0.35, 4);
       this.burstParticles(e.x, e.y - 10, '#ffd452', 32);
@@ -1776,6 +1977,7 @@ export class GameEngine {
       this.saveGame();
       this.onStateChange();
     } else if (isMini) {
+      this.recordWorldMutation({ slainBossId: e.id });
       this.dropLootAt(e.x, e.y, e.level + 1, 3, true, true);
       this.addShake(0.22, 2.5);
       this.audio.playLoot('rare');
@@ -2144,7 +2346,7 @@ export class GameEngine {
     }
 
     if (this.mouse.downL) this.castSkill('split_arrow');
-    if (this.mouse.downR) this.castSkill('arc_shot');
+    if (this.mouse.downR && !this.getRemotePlayerAtWorld(this.mouse.wx, this.mouse.wy)) this.castSkill('arc_shot');
 
     // Vaal Tempest
     if (this.tempestTimer > 0) {
@@ -3171,6 +3373,7 @@ export class GameEngine {
       statusIcons,
       username: this.net.username,
       online: this.net.online,
+      serverShard: this.serverShard,
       remoteCount: this.net.remotePlayers.size,
       teamColor: this.net.teamColor,
       teamSize: this.net.getTeamMembers().length

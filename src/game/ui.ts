@@ -1,7 +1,8 @@
-import { MAPS, MAP_ORDER, NORMAL_MAP_MOD, SAGA_INFO, TERRITORIES } from './biomes';
+import { MAPS, MAP_ORDER, SAGA_INFO, TERRITORIES } from './biomes';
 import { GameEngine, HudSnapshot } from './engine';
 import { CURRENCY_INFO, SUPPORT_GEMS } from './items';
-import { PASSIVE_NODES, canAllocateNode } from './passives';
+import { drawPoENodeFrame } from './passiveIcons';
+import { PASSIVE_MAP, PASSIVE_NODES, STAT_DISPLAY_LABELS, canAllocateNode } from './passives';
 import { QUESTS } from './quests';
 import { SKILLS, SKILL_ORDER } from './skills';
 import { SUMMON_ORDER, SUMMON_SKILLS, getSummonStats } from './summons';
@@ -17,7 +18,6 @@ import {
   EquipSlot,
   EquipmentItem,
   ItemRarity,
-  MapModifier,
   MapSaga,
   RemotePlayer,
   SkillId,
@@ -35,10 +35,13 @@ export class GameUI {
   selectedSkill: SkillId = 'split_arrow';
   invFilter: 'all' | ItemRarity = 'all';
   atlasSagaFilter: 'all' | MapSaga = 'all';
-  pendingMapMod: MapModifier = { ...NORMAL_MAP_MOD };
 
   treeOffset = { x: 0, y: 12 };
+  treeZoom = 0.88;
+  treeFilter: 'all' | 'deadeye' | 'juggernaut' | 'elementalist' | 'keystones' = 'all';
+  selectedPassiveId = 'origin';
   treeDragging = false;
+  treeMoved = false;
   treeDragStart = { x: 0, y: 0 };
 
   private hoveredStatusId: string | null = null;
@@ -202,7 +205,7 @@ export class GameUI {
     });
 
     document.getElementById('btn-guest')!.addEventListener('click', () => {
-      if (this.engine.hasSave()) this.engine.loadSave();
+      this.engine.enterGuestSession();
       document.getElementById('title-overlay')!.classList.add('hidden');
       document.getElementById('hud')!.classList.remove('hidden');
       this.showMobileIfCoarse();
@@ -250,6 +253,8 @@ export class GameUI {
   }
 
   private openPlayerContextMenu(peer: RemotePlayer, sx: number, sy: number) {
+    this.engine.mouse.downR = false;
+    this.engine.mouse.downL = false;
     const isAlly = this.engine.net.allies.has(peer.id);
     const isFriend = this.engine.net.friends.has(peer.id);
     const isFlagged = this.engine.net.flaggedByMe.has(peer.id);
@@ -439,7 +444,7 @@ export class GameUI {
     document.getElementById('btn-close-guide')!.addEventListener('click', () => this.toggleGuideOverlay(false));
     document.getElementById('btn-logout')!.addEventListener('click', async () => {
       this.engine.saveGame();
-      this.engine.net.broadcastLeave();
+      await this.engine.net.leaveChannel();
       await supabase.auth.signOut();
       window.location.reload();
     });
@@ -500,7 +505,9 @@ export class GameUI {
     document.getElementById('tp-dot')!.style.background = snap.territoryColor;
     document.getElementById('tp-name')!.textContent = snap.territoryName;
     document.getElementById('tp-lv')!.textContent = snap.territoryLv;
-    document.getElementById('tp-online')!.textContent = snap.online ? `● ${snap.remoteCount + 1} Online` : '● Solo';
+    document.getElementById('tp-online')!.textContent = snap.online
+      ? `● Server #${snap.serverShard} • ${snap.remoteCount + 1} Online`
+      : `● Server #${snap.serverShard} (Solo)`;
     document.getElementById('mm-map-name')!.textContent = snap.mapName.toUpperCase();
     document.getElementById('mm-zoom-label')!.textContent = `${snap.zoomPct}%`;
 
@@ -722,52 +729,349 @@ export class GameUI {
 
   private renderTreeModal() {
     this.modalTitle.textContent = 'Passive Skill Tree';
-    this.modalSubtitle.textContent = `${this.engine.unspentPassives} unspent points • Drag to pan, click glowing nodes`;
-    const toolbar = document.createElement('div'); toolbar.className = 'tree-toolbar';
-    toolbar.innerHTML = `<div class="tree-legend"><span style="color:#63e689">● Deadeye</span><span style="color:#ff7066">● Juggernaut</span><span style="color:#6eb8ff">● Elementalist</span></div>`;
-    const rs = document.createElement('button'); rs.className = 'btn-secondary'; rs.style.padding = '4px 10px'; rs.textContent = 'Respec';
-    rs.addEventListener('click', () => this.engine.respecPassives()); toolbar.appendChild(rs);
-    const canvas = document.createElement('canvas'); canvas.id = 'tree-canvas'; canvas.width = 840; canvas.height = 410;
-    this.modalBody.append(toolbar, canvas);
+    this.modalSubtitle.textContent = `${this.engine.unspentPassives} ${this.engine.unspentPassives === 1 ? 'Point' : 'Points'} Available • Hover or click any medallion to inspect upgrade info`;
+
+    const wingCol = (w: string) =>
+      w === 'deadeye' ? '#4ee083' : w === 'juggernaut' ? '#f0645b' : w === 'elementalist' ? '#5ea8ff' : '#f2cf72';
+    const wingLabel = (w: string) =>
+      w === 'deadeye' ? 'Deadeye (Ranger)' : w === 'juggernaut' ? 'Juggernaut (Marauder)' : w === 'elementalist' ? 'Elementalist (Witch)' : 'Atlas Origin';
+
+    // Pre-generate deterministic starfield so pan/zoom feels cosmic
+    const stars = Array.from({ length: 80 }, (_, i) => ({
+      x: ((i * 197 + 53) % 1000) - 500,
+      y: ((i * 313 + 91) % 760) - 380,
+      r: (i % 3 === 0 ? 1.6 : 0.9),
+      a: 0.14 + (i % 5) * 0.08
+    }));
+
+    const toolbar = document.createElement('div');
+    toolbar.className = 'tree-toolbar-poe';
+    const leftTools = document.createElement('div');
+    leftTools.className = 'tree-tool-group';
+
+    const ptPill = document.createElement('span');
+    ptPill.className = 'tree-pts-pill';
+    ptPill.textContent = `✦ ${this.engine.unspentPassives} Pts`;
+    leftTools.appendChild(ptPill);
+
+    (['all', 'deadeye', 'juggernaut', 'elementalist', 'keystones'] as const).forEach((f) => {
+      const btn = document.createElement('button');
+      btn.className = `filter-tab ${this.treeFilter === f ? 'active' : ''}`;
+      btn.textContent = f === 'all' ? 'All' : f === 'keystones' ? '◆ Keystones' : f.charAt(0).toUpperCase() + f.slice(1);
+      btn.addEventListener('click', () => {
+        this.treeFilter = f;
+        toolbar.querySelectorAll('.filter-tab').forEach((el) => el.classList.remove('active'));
+        btn.classList.add('active');
+        draw();
+      });
+      leftTools.appendChild(btn);
+    });
+
+    const rightTools = document.createElement('div');
+    rightTools.className = 'tree-tool-group';
+    const zOut = document.createElement('button'); zOut.className = 'tree-mini-btn'; zOut.textContent = '−'; zOut.title = 'Zoom Out';
+    const zLbl = document.createElement('span'); zLbl.className = 'tree-zoom-lbl'; zLbl.textContent = `${Math.round(this.treeZoom * 100)}%`;
+    const zIn = document.createElement('button'); zIn.className = 'tree-mini-btn'; zIn.textContent = '+'; zIn.title = 'Zoom In';
+    const zCtr = document.createElement('button'); zCtr.className = 'tree-mini-btn'; zCtr.textContent = 'Center';
+    const rs = document.createElement('button'); rs.className = 'btn-secondary'; rs.style.padding = '4px 10px'; rs.style.fontSize = '11px'; rs.textContent = 'Respec All';
+    rs.addEventListener('click', () => this.engine.respecPassives());
+    rightTools.append(zOut, zLbl, zIn, zCtr, rs);
+    toolbar.append(leftTools, rightTools);
+
+    const workspace = document.createElement('div');
+    workspace.className = 'tree-workspace';
+
+    const stage = document.createElement('div');
+    stage.className = 'tree-stage';
+    const canvas = document.createElement('canvas');
+    canvas.id = 'tree-canvas';
+    const cssW = 620, cssH = 420;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+    stage.appendChild(canvas);
+
+    const inspector = document.createElement('div');
+    inspector.className = 'tree-inspector';
+    workspace.append(stage, inspector);
+
+    this.modalBody.append(toolbar, workspace);
+
     const ctx = canvas.getContext('2d')!;
-    const wingCol = (w: string) => w === 'deadeye' ? '#5fe083' : w === 'juggernaut' ? '#f0665e' : w === 'elementalist' ? '#63aeff' : '#f5d76e';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    let hoveredId: string | null = null;
+
+    const getStateOf = (id: string): 'allocated' | 'available' | 'locked' => {
+      if (this.engine.allocatedPassives.has(id)) return 'allocated';
+      if (canAllocateNode(id, this.engine.allocatedPassives)) return 'available';
+      return 'locked';
+    };
+
+    const matchesFilter = (n: (typeof PASSIVE_NODES)[number]) => {
+      if (this.treeFilter === 'all') return true;
+      if (this.treeFilter === 'keystones') return !!n.isKeystone;
+      return n.wing === this.treeFilter || n.wing === 'origin';
+    };
+
+    const renderInspector = () => {
+      const node = PASSIVE_MAP[this.selectedPassiveId] ?? PASSIVE_NODES[0];
+      const st = getStateOf(node.id);
+      const col = wingCol(node.wing);
+      const canBuy = st === 'available' && this.engine.unspentPassives > 0;
+
+      // Build total cumulative bonuses from allocated nodes
+      const totals: Record<string, number> = {};
+      for (const id of this.engine.allocatedPassives) {
+        const nd = PASSIVE_MAP[id];
+        if (!nd) continue;
+        for (const [k, v] of Object.entries(nd.stats)) {
+          if (typeof v === 'number') totals[k] = (totals[k] ?? 0) + v;
+        }
+      }
+      const totalLines = Object.entries(totals)
+        .filter(([, v]) => v > 0)
+        .map(([k, v]) => STAT_DISPLAY_LABELS[k]?.(v) ?? `+${v} ${k}`);
+
+      inspector.innerHTML = `
+        <div class="ti-card ${node.tier}">
+          <div class="ti-head">
+            <canvas class="ti-preview" width="76" height="76"></canvas>
+            <div style="min-width:0">
+              <div class="ti-tier" style="color:${col}">${node.tier.toUpperCase()} • ${wingLabel(node.wing)}</div>
+              <div class="ti-name">${node.name}</div>
+            </div>
+          </div>
+          <div class="ti-stats">
+            ${node.statLines.map((line) => `<div class="ti-stat-line">✦ ${line}</div>`).join('')}
+          </div>
+          <div class="ti-summary">${node.summary}</div>
+          <div class="ti-action"></div>
+        </div>
+        <div class="ti-totals">
+          <div class="ti-totals-title">Total Tree Bonuses (${this.engine.allocatedPassives.size}/${PASSIVE_NODES.length})</div>
+          <div class="ti-totals-list">
+            ${totalLines.map((l) => `<span>${l}</span>`).join('')}
+          </div>
+        </div>
+      `;
+
+      // Render ornate PoE preview icon
+      const pCanvas = inspector.querySelector('.ti-preview') as HTMLCanvasElement;
+      const pctx = pCanvas.getContext('2d')!;
+      pctx.clearRect(0, 0, 76, 76);
+      drawPoENodeFrame(pctx, node, 38, 38, node.tier === 'keystone' ? 24 : 21, col, st, true, false, false, 1);
+
+      const act = inspector.querySelector('.ti-action')!;
+      if (st === 'allocated') {
+        act.innerHTML = `<div class="ti-status allocated">✓ Upgrade Allocated</div>`;
+      } else if (canBuy) {
+        const btn = document.createElement('button');
+        btn.className = 'btn-primary';
+        btn.style.width = '100%';
+        btn.textContent = 'Allocate Upgrade (1 Point)';
+        btn.addEventListener('click', () => {
+          if (this.engine.allocatePassive(node.id)) {
+            this.renderModal();
+          }
+        });
+        act.appendChild(btn);
+      } else if (st === 'available') {
+        act.innerHTML = `<div class="ti-status locked">No unspent points remaining</div>`;
+      } else {
+        const reqNames = node.connections
+          .map((cid) => PASSIVE_MAP[cid]?.name)
+          .filter(Boolean)
+          .slice(0, 2)
+          .join(' or ');
+        act.innerHTML = `<div class="ti-status locked">Requires allocating ${reqNames} first</div>`;
+      }
+    };
+
     const draw = () => {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      const ox = canvas.width / 2 + this.treeOffset.x, oy = canvas.height / 2 + this.treeOffset.y;
+      ctx.clearRect(0, 0, cssW, cssH);
+      // PoE cosmic vignette backdrop
+      const bg = ctx.createRadialGradient(cssW / 2, cssH / 2, 18, cssW / 2, cssH / 2, cssW * 0.65);
+      bg.addColorStop(0, '#1e2236');
+      bg.addColorStop(0.55, '#111524');
+      bg.addColorStop(1, '#080b13');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, cssW, cssH);
+
+      ctx.save();
+      ctx.translate(cssW / 2 + this.treeOffset.x, cssH / 2 + this.treeOffset.y);
+      ctx.scale(this.treeZoom, this.treeZoom);
+
+      // Subtle starfield
+      for (const s of stars) {
+        ctx.fillStyle = `rgba(235, 224, 195, ${s.a})`;
+        ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
+      }
+
+      // Concentric PoE gilded astrolabe rings
+      ctx.strokeStyle = 'rgba(218, 179, 98, 0.12)';
+      ctx.lineWidth = 1.2;
+      for (const r of [94, 198, 310]) {
+        ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(218, 179, 98, 0.08)';
+      ctx.beginPath(); ctx.moveTo(-360, 0); ctx.lineTo(360, 0); ctx.moveTo(0, -280); ctx.lineTo(0, 340); ctx.stroke();
+
+      // Atmospheric Wing Region Watermarks
+      ctx.font = '700 13px Cinzel, Georgia, serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(78, 224, 131, 0.30)'; ctx.fillText('DEADEYE', 215, -264);
+      ctx.fillStyle = 'rgba(94, 168, 255, 0.30)'; ctx.fillText('ELEMENTALIST', -215, -264);
+      ctx.fillStyle = 'rgba(240, 100, 91, 0.30)'; ctx.fillText('JUGGERNAUT', 0, 355);
+
+      // Draw conduits between connected nodes
       const drawn = new Set<string>();
       for (const n of PASSIVE_NODES) {
         for (const cid of n.connections) {
           const key = n.id < cid ? `${n.id}-${cid}` : `${cid}-${n.id}`;
           if (drawn.has(key)) continue; drawn.add(key);
-          const o = PASSIVE_NODES.find((x) => x.id === cid); if (!o) continue;
-          const both = this.engine.allocatedPassives.has(n.id) && this.engine.allocatedPassives.has(cid);
-          ctx.strokeStyle = both ? '#f5d26a' : 'rgba(130,145,170,0.4)'; ctx.lineWidth = both ? 3 : 1.5;
-          ctx.beginPath(); ctx.moveTo(ox + n.x, oy + n.y); ctx.lineTo(ox + o.x, oy + o.y); ctx.stroke();
+          const o = PASSIVE_MAP[cid]; if (!o) continue;
+          const a1 = this.engine.allocatedPassives.has(n.id);
+          const a2 = this.engine.allocatedPassives.has(cid);
+          const both = a1 && a2;
+          const nextPath = (a1 || a2) && !(a1 && a2);
+          const isHoverEdge = hoveredId === n.id || hoveredId === cid;
+
+          ctx.save();
+          if (both) {
+            ctx.strokeStyle = 'rgba(245, 206, 95, 0.35)';
+            ctx.lineWidth = 8;
+            ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
+            ctx.strokeStyle = '#f8d97c';
+            ctx.lineWidth = 3.2;
+          } else if (nextPath || isHoverEdge) {
+            ctx.strokeStyle = isHoverEdge ? 'rgba(253, 230, 138, 0.85)' : 'rgba(218, 179, 98, 0.55)';
+            ctx.lineWidth = isHoverEdge ? 2.6 : 2.2;
+          } else {
+            ctx.strokeStyle = 'rgba(92, 104, 128, 0.38)';
+            ctx.lineWidth = 1.6;
+          }
+          ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
+          ctx.restore();
         }
       }
+
+      // Draw ornate PoE node medallions + labels
       for (const n of PASSIVE_NODES) {
-        const x = ox + n.x, y = oy + n.y;
-        const alloc = this.engine.allocatedPassives.has(n.id);
-        const avail = canAllocateNode(n.id, this.engine.allocatedPassives) && this.engine.unspentPassives > 0;
-        ctx.fillStyle = alloc ? wingCol(n.wing) : '#181e2c';
-        ctx.strokeStyle = avail ? '#f5d76e' : '#525b70'; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(x, y, n.isKeystone ? 14 : 10, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-        ctx.font = '600 10px Inter, sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#f8ecc2';
-        ctx.fillText(n.name, x, y + 22);
+        const st = getStateOf(n.id);
+        const r = n.tier === 'keystone' ? 21 : n.tier === 'origin' ? 19 : 15;
+        const dimmed = !matchesFilter(n);
+        drawPoENodeFrame(
+          ctx, n, n.x, n.y, r, wingCol(n.wing), st,
+          hoveredId === n.id, this.selectedPassiveId === n.id, dimmed, 1
+        );
+
+        ctx.save();
+        if (dimmed) ctx.globalAlpha = 0.25;
+        ctx.font = n.tier === 'keystone' ? '700 10.5px Inter, sans-serif' : '600 9.5px Inter, sans-serif';
+        ctx.textAlign = 'center';
+        const ly = n.y + r + 15;
+        ctx.fillStyle = 'rgba(0,0,0,0.85)';
+        ctx.fillText(n.name, n.x + 1, ly + 1);
+        ctx.fillStyle = st === 'allocated' ? '#fef3c7' : st === 'available' ? '#fde68a' : '#a6b0c4';
+        ctx.fillText(n.name, n.x, ly);
+        ctx.restore();
       }
+
+      ctx.restore();
     };
+
+    const getNodeAt = (ev: MouseEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const sx = ((ev.clientX - rect.left) / rect.width) * cssW;
+      const sy = ((ev.clientY - rect.top) / rect.height) * cssH;
+      const wx = (sx - (cssW / 2 + this.treeOffset.x)) / this.treeZoom;
+      const wy = (sy - (cssH / 2 + this.treeOffset.y)) / this.treeZoom;
+      return PASSIVE_NODES.find((n) => Math.hypot(wx - n.x, wy - n.y) <= (n.tier === 'keystone' ? 26 : 20)) ?? null;
+    };
+
+    const updateZoom = (next: number) => {
+      this.treeZoom = Math.max(0.58, Math.min(1.65, +next.toFixed(2)));
+      zLbl.textContent = `${Math.round(this.treeZoom * 100)}%`;
+      draw();
+    };
+    zOut.addEventListener('click', () => updateZoom(this.treeZoom - 0.14));
+    zIn.addEventListener('click', () => updateZoom(this.treeZoom + 0.14));
+    zCtr.addEventListener('click', () => {
+      this.treeOffset = { x: 0, y: 12 };
+      updateZoom(0.88);
+    });
+
+    canvas.addEventListener('wheel', (ev) => {
+      ev.preventDefault();
+      updateZoom(this.treeZoom + (ev.deltaY < 0 ? 0.1 : -0.1));
+    }, { passive: false });
+
     canvas.addEventListener('mousedown', (ev) => {
-      const r = canvas.getBoundingClientRect();
-      const mx = ((ev.clientX - r.left) / r.width) * canvas.width, my = ((ev.clientY - r.top) / r.height) * canvas.height;
-      const ox = canvas.width / 2 + this.treeOffset.x, oy = canvas.height / 2 + this.treeOffset.y;
-      const n = PASSIVE_NODES.find((x) => Math.hypot(mx - (ox + x.x), my - (oy + x.y)) <= 16);
-      if (n) { this.engine.allocatePassive(n.id); draw(); return; }
-      this.treeDragging = true; this.treeDragStart = { x: ev.clientX - this.treeOffset.x, y: ev.clientY - this.treeOffset.y };
+      this.treeDragging = true;
+      this.treeMoved = false;
+      this.treeDragStart = { x: ev.clientX - this.treeOffset.x, y: ev.clientY - this.treeOffset.y };
     });
+
     canvas.addEventListener('mousemove', (ev) => {
-      if (this.treeDragging) { this.treeOffset.x = ev.clientX - this.treeDragStart.x; this.treeOffset.y = ev.clientY - this.treeDragStart.y; draw(); }
+      if (this.treeDragging) {
+        const nx = ev.clientX - this.treeDragStart.x;
+        const ny = ev.clientY - this.treeDragStart.y;
+        if (Math.hypot(nx - this.treeOffset.x, ny - this.treeOffset.y) > 4) this.treeMoved = true;
+        this.treeOffset.x = Math.max(-340, Math.min(340, nx));
+        this.treeOffset.y = Math.max(-260, Math.min(260, ny));
+        draw();
+        return;
+      }
+      const n = getNodeAt(ev);
+      const nextId = n?.id ?? null;
+      if (nextId !== hoveredId) {
+        hoveredId = nextId;
+        canvas.style.cursor = n ? 'pointer' : 'grab';
+        draw();
+      }
+      if (n) {
+        const st = getStateOf(n.id);
+        this.tooltip.classList.remove('hidden');
+        this.tooltip.innerHTML = `
+          <div class="tt-header">
+            <div class="tt-name" style="color:${wingCol(n.wing)}">${n.name}</div>
+            <div class="tt-base">${n.tier.toUpperCase()} • ${wingLabel(n.wing)}</div>
+          </div>
+          ${n.statLines.map((l) => `<div class="tt-affix">${l}</div>`).join('')}
+          <div class="tt-flavor" style="color:#cbd5e1;font-style:normal">${n.summary}</div>
+          <div class="tt-hint" style="color:${st === 'allocated' ? '#6ee7b7' : st === 'available' ? '#fde68a' : '#94a3b8'}">${
+            st === 'allocated' ? '✓ Already Allocated' : st === 'available' ? (this.engine.unspentPassives > 0 ? '✦ Click to Allocate (1 Point)' : 'No points remaining') : '🔒 Allocate an adjacent node first'
+          }</div>
+        `;
+        this.tooltip.style.left = `${Math.min(window.innerWidth - 290, ev.clientX + 16)}px`;
+        this.tooltip.style.top = `${Math.min(window.innerHeight - 190, ev.clientY + 14)}px`;
+      } else {
+        this.hideTooltip();
+      }
     });
+
+    canvas.addEventListener('mouseup', (ev) => {
+      const wasDrag = this.treeMoved;
+      this.treeDragging = false;
+      if (wasDrag) return;
+      const n = getNodeAt(ev);
+      if (!n) return;
+      this.selectedPassiveId = n.id;
+      const st = getStateOf(n.id);
+      if (st === 'available' && this.engine.unspentPassives > 0) {
+        if (this.engine.allocatePassive(n.id)) {
+          ptPill.textContent = `✦ ${this.engine.unspentPassives} Pts`;
+        }
+      }
+      renderInspector();
+      draw();
+    });
+
     window.addEventListener('mouseup', () => { this.treeDragging = false; });
+    canvas.addEventListener('mouseleave', () => { hoveredId = null; this.hideTooltip(); draw(); });
+
+    renderInspector();
     draw();
   }
 
@@ -818,20 +1122,23 @@ export class GameUI {
       const m = MAPS[mid], unlocked = this.engine.unlockedMaps.has(mid), current = this.engine.world.id === mid, defeated = this.engine.defeatedBosses.has(mid);
       const card = document.createElement('div'); card.className = `atlas-card ${current ? 'current' : unlocked ? 'unlocked' : 'locked'}`;
       card.innerHTML = `<div style="font-size:9.5px;font-weight:700;color:${SAGA_INFO[m.saga].color}">${SAGA_INFO[m.saga].label.toUpperCase()}</div><div class="atlas-title">${m.name}</div><div class="atlas-lv">Lv. ${m.levelRange[0]}–${m.levelRange[1]} ${defeated ? '• ★ Slain' : ''}</div><div style="font-size:10.5px;color:#cbd5e1">${m.subtitle}</div><div>${m.territories.map((tid) => `<div class="terr-row"><span><span class="terr-swatch" style="background:${TERRITORIES[tid].minimapColor}"></span>${TERRITORIES[tid].name}</span><span>${TERRITORIES[tid].isBossArea ? 'BOSS' : `Lv.${TERRITORIES[tid].levelRange[0]}`}</span></div>`).join('')}</div>`;
-      const btn = document.createElement('button'); btn.className = unlocked && !this.engine.voidState.inVoidRealm ? 'btn-primary' : 'btn-secondary';
+      const btn = document.createElement('button');
+      btn.className = unlocked && !current && !this.engine.voidState.inVoidRealm ? 'btn-primary' : 'btn-secondary';
       btn.style.marginTop = 'auto'; btn.style.padding = '6px'; btn.style.fontSize = '11px';
-      btn.textContent = this.engine.voidState.inVoidRealm ? 'Locked (Void)' : !unlocked ? 'Slay Prev Boss' : current ? 'Regenerate' : 'Travel';
-      btn.disabled = !unlocked || this.engine.voidState.inVoidRealm;
-      btn.addEventListener('click', () => { this.engine.travelToMap(mid, { ...this.pendingMapMod }, true); this.closeModal(); });
+      btn.textContent = this.engine.voidState.inVoidRealm ? 'Locked (Void)' : !unlocked ? 'Slay Prev Boss' : current ? 'Current Map' : 'Travel';
+      btn.disabled = current || !unlocked || this.engine.voidState.inVoidRealm;
+      btn.addEventListener('click', () => {
+        if (current) return;
+        this.engine.travelToMap(mid, true);
+        this.closeModal();
+      });
       card.appendChild(btn); grid.appendChild(card);
     });
 
     const nm = Math.floor(this.engine.voidState.nextSpawnTimer / 60), ns = Math.floor(this.engine.voidState.nextSpawnTimer % 60);
     const mb = document.createElement('div'); mb.className = 'map-mod-bar';
-    mb.innerHTML = `<div><div class="rarity-${this.pendingMapMod.rarity}" style="font-weight:700">${this.pendingMapMod.name}</div><div style="font-size:10.5px;color:#d97aff">Random Void Breach in ${nm}m ${String(ns).padStart(2, '0')}s (Co-op!)</div></div><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn-secondary" id="mod-norm">Normal</button><button class="btn-secondary" id="mod-magic">Magic</button><button class="btn-primary" id="btn-force-void" style="background:linear-gradient(180deg,#8b34cc,#521882);border-color:#e06bff">Tear Void Breach (1 Chaos)</button></div>`;
+    mb.innerHTML = `<div><div style="font-weight:700;color:#7dd3fc">Active Realm: Server #${this.engine.serverShard} • Persistent Shared Map</div><div style="font-size:10.5px;color:#d97aff">Random Void Breach in ${nm}m ${String(ns).padStart(2, '0')}s (Co-op!) • Maps reset on fresh server relogin</div></div><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn-primary" id="btn-force-void" style="background:linear-gradient(180deg,#8b34cc,#521882);border-color:#e06bff">Tear Void Breach (1 Chaos)</button></div>`;
     this.modalBody.append(grid, mb);
-    mb.querySelector('#mod-norm')!.addEventListener('click', () => { this.pendingMapMod = this.engine.rollNextModifier('normal'); this.renderModal(); });
-    mb.querySelector('#mod-magic')!.addEventListener('click', () => { this.pendingMapMod = this.engine.rollNextModifier('magic'); this.renderModal(); });
     mb.querySelector('#btn-force-void')!.addEventListener('click', () => { if (this.engine.triggerVoidBreach(true)) this.closeModal(); });
   }
 }

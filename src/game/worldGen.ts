@@ -1,4 +1,4 @@
-import { ENEMY_TEMPLATES, MAPS, RARE_ENEMY_MODS, TERRITORIES } from './biomes';
+import { ENEMY_TEMPLATES, MAPS, NORMAL_MAP_MOD, RARE_ENEMY_MODS, TERRITORIES } from './biomes';
 import {
   Critter,
   CritterKind,
@@ -347,7 +347,22 @@ function bakeTerrain(
   return { terrainCanvas, minimapCanvas };
 }
 
-export function generateVoidSanctum(seed: number, modifier: MapModifier, playerLevel: number): WorldMap {
+export const SERVER_SHARD_COUNT = 3;
+
+export function getFixedMapSeed(mapId: MapId): number {
+  let h = 2166136261;
+  for (let i = 0; i < mapId.length; i++) {
+    h ^= mapId.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 900000) + 10000;
+}
+
+export function generateVoidSanctum(
+  seed = getFixedMapSeed('void_sanctum'),
+  modifier: MapModifier = NORMAL_MAP_MOD,
+  playerLevel = 1
+): WorldMap {
   const width = 56;
   const height = 56;
   const tileSize = 16;
@@ -465,7 +480,11 @@ export function generateVoidSanctum(seed: number, modifier: MapModifier, playerL
   };
 }
 
-export function generateWorld(mapId: MapId, seed: number, modifier: MapModifier): WorldMap {
+export function generateWorld(
+  mapId: MapId,
+  seed = getFixedMapSeed(mapId),
+  modifier: MapModifier = NORMAL_MAP_MOD
+): WorldMap {
   if (mapId === 'void_sanctum') {
     return generateVoidSanctum(seed, modifier, 12);
   }
