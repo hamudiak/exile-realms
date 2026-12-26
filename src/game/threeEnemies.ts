@@ -238,9 +238,49 @@ function makeDetailTexture(kind: EnemyVisualSpec['textureKind']): THREE.CanvasTe
   return tex;
 }
 
+function createPbrEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  const grad = ctx.createLinearGradient(0, 0, 0, 128);
+  grad.addColorStop(0.0, '#1e2c4a'); // cool twilight zenith
+  grad.addColorStop(0.32, '#4a6085'); // upper sky bounce
+  grad.addColorStop(0.49, '#ffd6a3'); // warm horizon key
+  grad.addColorStop(0.55, '#6b2a1e'); // fiery volcanic lower rim
+  grad.addColorStop(1.0, '#120d14'); // dark ground bounce
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 128);
+  // Warm key sun studio highlight
+  const sun = ctx.createRadialGradient(182, 34, 2, 182, 34, 42);
+  sun.addColorStop(0, 'rgba(255,250,224,1)');
+  sun.addColorStop(0.35, 'rgba(255,205,130,0.65)');
+  sun.addColorStop(1, 'rgba(255,150,70,0)');
+  ctx.fillStyle = sun;
+  ctx.fillRect(130, 0, 106, 86);
+  // Cool rim fill lobe opposite key light
+  const rim = ctx.createRadialGradient(64, 46, 2, 64, 46, 46);
+  rim.addColorStop(0, 'rgba(125,211,252,0.85)');
+  rim.addColorStop(0.5, 'rgba(56,189,248,0.28)');
+  rim.addColorStop(1, 'rgba(56,189,248,0)');
+  ctx.fillStyle = rim;
+  ctx.fillRect(10, 0, 110, 96);
+
+  const srcTex = new THREE.CanvasTexture(c);
+  srcTex.mapping = THREE.EquirectangularReflectionMapping;
+  srcTex.colorSpace = THREE.SRGBColorSpace;
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const envRT = pmrem.fromEquirectangular(srcTex);
+  srcTex.dispose();
+  pmrem.dispose();
+  return envRT.texture;
+}
+
 export class ThreeEnemyRenderer {
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene;
+  private envTex: THREE.Texture | null = null;
   private camera: THREE.OrthographicCamera;
   private hemiLight: THREE.HemisphereLight;
   private sunLight: THREE.DirectionalLight;
@@ -278,10 +318,10 @@ export class ThreeEnemyRenderer {
     this.camera = new THREE.OrthographicCamera(0, 480, 0, -270, -600, 600);
     this.camera.position.set(0, 0, 260);
 
-    this.hemiLight = new THREE.HemisphereLight(0xfff6dc, 0x28324a, 1.05);
-    this.sunLight = new THREE.DirectionalLight(0xffe9ba, 1.55);
+    this.hemiLight = new THREE.HemisphereLight(0xfff6dc, 0x262e42, 1.15);
+    this.sunLight = new THREE.DirectionalLight(0xffebc2, 1.75);
     this.sunLight.position.set(160, 240, 280);
-    this.rimLight = new THREE.DirectionalLight(0x6ec5ff, 0.9);
+    this.rimLight = new THREE.DirectionalLight(0x74ccff, 1.05);
     this.rimLight.position.set(-180, -80, 120);
     this.scene.add(this.hemiLight, this.sunLight, this.rimLight);
     this.dragonManager = new ThreeDragonManager(this.scene);
@@ -355,8 +395,10 @@ export class ThreeEnemyRenderer {
       });
       this.renderer.setClearColor(0x000000, 0);
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = 1.15;
+      this.renderer.toneMappingExposure = 1.18;
       this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobileMode ? 1.35 : 2.0));
+      this.envTex = createPbrEnvironment(this.renderer);
+      this.scene.environment = this.envTex;
       this.enabled = true;
     } catch {
       this.renderer = null;
@@ -1187,6 +1229,9 @@ export class ThreeEnemyRenderer {
     this.geoHalo.dispose();
     this.geoWing.dispose();
     this.geoBlade.dispose();
+    this.scene.environment = null;
+    this.envTex?.dispose();
+    this.envTex = null;
     this.renderer?.dispose();
     this.renderer = null;
     this.enabled = false;

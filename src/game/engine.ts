@@ -30,7 +30,16 @@ import {
   getMapUltraBossProfile,
   renderUltraMythicalBoss
 } from './ultraBosses';
-import { getMapThreatScale, makeOpThreatEntity, renderExtraWorldHazard, renderOpThreatEntity } from './worldThreats';
+import {
+  getBiomeHazardEpochPhase,
+  getMapBiomeHazards,
+  getMapThreatScale,
+  isGroundLayerHazard,
+  makeOpThreatEntity,
+  renderExtraWorldHazard,
+  renderGroundBiomeHazard,
+  renderOpThreatEntity
+} from './worldThreats';
 import { NetManager } from './net';
 import { PASSIVE_MAP, canAllocateNode } from './passives';
 import { QUESTS, getQuestTierInfo, getScaledQuest } from './quests';
@@ -232,6 +241,12 @@ export class GameEngine {
   private enemyBatchTimer = 0;
   private summonsSyncTimer = 0;
   private hazardSyncTimer = 0;
+  private biomeSlowMult = 1;
+  private quicksandSinkTimer = 0;
+  private quicksandLastWarnSec = 0;
+  private lavaBurnTickTimer = 0;
+  private bogTickTimer = 0;
+  private lastHazardEpochCycle = new Map<number, number>();
   private lastDayNightPhase: DayNightPhase = 'morning';
   private nightThreatSpawnTimer = 8;
   private recentSupportSkillId: SkillId | null = null;
@@ -1045,31 +1060,71 @@ export class GameEngine {
         const scaleBoost = Math.min(2.4, 0.9 + hScale * 0.08);
         const ids = ev.targetIds ?? [];
         const myId = this.net.userId || 'local';
-        if (Math.hypot(this.player.x - h.x, this.player.y - h.y) <= 460) {
-          this.audio.playHorrorShriek();
-        }
-        for (const tid of ids) {
-          if (tid === myId) {
-            if (!this.hasBuff('threat_ward') && !this.hasBuff('invis') && !this.hasBuff('team_invuln') && !this.isGuiUntargetable && !this.dead && this.pvpProtectTimer <= 0) {
-              const dmg = Math.max(48, Math.round(this.player.maxHp * 0.55 * scaleBoost));
-              this.damagePlayer(dmg);
-              this.applyPlayerAffliction({ kind: 'no_healing', duration: 5.0 });
-              this.applyPlayerAffliction({ kind: 'blindness', duration: 3.0 });
-              this.addShake(0.38, 4.2);
-              this.burstParticles(this.player.x, this.player.y - 6, '#ef4444', 16);
-              this.spawnFloat(this.player.x, this.player.y - 28, 'BLOOD-EYE BEAM!', '#ef4444', 1.15);
+        if (h.kind === 'blood_totem') {
+          if (Math.hypot(this.player.x - h.x, this.player.y - h.y) <= 460) {
+            this.audio.playHorrorShriek();
+          }
+          for (const tid of ids) {
+            if (tid === myId) {
+              if (!this.hasBuff('threat_ward') && !this.hasBuff('invis') && !this.hasBuff('team_invuln') && !this.isGuiUntargetable && !this.dead && this.pvpProtectTimer <= 0) {
+                const dmg = Math.max(48, Math.round(this.player.maxHp * 0.55 * scaleBoost));
+                this.damagePlayer(dmg);
+                this.applyPlayerAffliction({ kind: 'no_healing', duration: 5.0 });
+                this.applyPlayerAffliction({ kind: 'blindness', duration: 3.0 });
+                this.addShake(0.38, 4.2);
+                this.burstParticles(this.player.x, this.player.y - 6, '#ef4444', 16);
+                this.spawnFloat(this.player.x, this.player.y - 28, 'BLOOD-EYE BEAM!', '#ef4444', 1.15);
+              }
+            } else {
+              const rp = this.net.remotePlayers.get(tid);
+              if (rp) {
+                rp.hitFlash = 0.2;
+                this.burstParticles(rp.x, rp.y - 6, '#ef4444', 14);
+                this.spawnFloat(rp.x, rp.y - 28, 'BLOOD-EYE BEAM!', '#ef4444', 1.05);
+              }
             }
-          } else {
-            const rp = this.net.remotePlayers.get(tid);
-            if (rp) {
-              rp.hitFlash = 0.2;
-              this.burstParticles(rp.x, rp.y - 6, '#ef4444', 14);
-              this.spawnFloat(rp.x, rp.y - 28, 'BLOOD-EYE BEAM!', '#ef4444', 1.05);
+          }
+        } else {
+          // Spectator-only themed VFX for biome hazards (no double-damage on bystanders)
+          const near = Math.hypot(this.player.x - h.x, this.player.y - h.y) <= 480;
+          if (near) {
+            if (h.kind === 'quicksand') {
+              this.audio.playMawSnap();
+              for (const tid of ids) {
+                const rp = this.net.remotePlayers.get(tid);
+                const tx = rp ? rp.x : h.x;
+                const ty = rp ? rp.y : h.y;
+                this.burstParticles(tx, ty - 4, '#d9a452', 18);
+                this.spawnFloat(tx, ty - 28, ev.eventLabel || '⏳ SWALLOWED BY SAND!', '#f59e0b', 1.15);
+              }
+            } else if (h.kind === 'ice_geyser') {
+              this.audio.playSpookyCreak();
+              this.burstParticles(h.x, h.y - 4, '#7dd3fc', 20);
+              this.spawnFloat(h.x, h.y - 26, ev.eventLabel || '❄ ICE GEYSER!', '#38bdf8', 1.1);
+            } else if (h.kind === 'thorns_snare') {
+              this.audio.playRootsErupt(false);
+              this.burstParticles(h.x, h.y - 4, '#84cc16', 16);
+              this.spawnFloat(h.x, h.y - 26, ev.eventLabel || '🌿 BRIAR SNARE!', '#84cc16', 1.08);
+            } else if (h.kind === 'sculk_shrieker') {
+              this.audio.playHorrorShriek();
+              this.burstParticles(h.x, h.y - 6, '#22d3ee', 20);
+              this.spawnFloat(h.x, h.y - 28, ev.eventLabel || '🔊 SCULK SHRIEK!', '#22d3ee', 1.12);
+            } else if (h.kind === 'lightning_pylon') {
+              this.audio.playArc();
+              for (const tid of ids) {
+                const rp = this.net.remotePlayers.get(tid);
+                if (rp) {
+                  this.spawnLightningArc(h.x, h.y - 36, rp.x, rp.y - 8, '#fef08a');
+                }
+              }
+            } else if (h.kind === 'gravity_anomaly') {
+              this.audio.playRootsErupt(true);
+              this.burstParticles(h.x, h.y - 4, '#e879f9', 22);
             }
           }
         }
       } else {
-        if (!h.active && ev.active && Math.hypot(this.player.x - h.x, this.player.y - h.y) <= 460) {
+        if (h.kind === 'blood_totem' && !h.active && ev.active && Math.hypot(this.player.x - h.x, this.player.y - h.y) <= 460) {
           this.audio.playReaperToll();
           const cnt = ev.targetIds?.length ?? 0;
           this.spawnFloat(h.x, h.y - 26, cnt > 1 ? `👁 MULTI-LOCK (×${cnt})!` : '👁 BLOOD-EYE LOCKED!', '#ef4444', 1.1);
@@ -2149,6 +2204,9 @@ export class GameEngine {
     this.dragonBreathState = null;
     this.recomputeStats();
     if (this.isMounted) {
+      this.quicksandSinkTimer = 0;
+      this.quicksandLastWarnSec = 0;
+      this.biomeSlowMult = 1;
       const ds = getDragonStats(m.dragonId, m.level, this.stats);
       this.player.hp = Math.min(this.player.maxHp, this.player.hp + Math.round(ds.hp * 0.25));
       this.audio.playBossRoar();
@@ -2737,6 +2795,12 @@ export class GameEngine {
     this.player.hp = this.player.maxHp;
     this.player.mana = this.player.maxMana;
     this.dead = false;
+    this.quicksandSinkTimer = 0;
+    this.quicksandLastWarnSec = 0;
+    this.biomeSlowMult = 1;
+    this.lavaBurnTickTimer = 0;
+    this.bogTickTimer = 0;
+    this.lastHazardEpochCycle.clear();
     this.clearPlayerDebuffs();
     this.resetAfkState();
     this.pvpProtectTimer = 5.0; // 5s PvPvE protection entering any map!
@@ -2754,7 +2818,8 @@ export class GameEngine {
     this.recordTerritoryDiscovery(tid);
     if (announce) {
       this.announceTerritory(tid);
-      this.onToast(`Entered ${MAPS[mapId].name} (Server #${this.serverShard})`);
+      const bHaz = getMapBiomeHazards(MAPS[mapId]);
+      this.onToast(`Entered ${MAPS[mapId].name} (Server #${this.serverShard}) • Hazards: ${bHaz.themeLabel}`);
     }
     this.saveGame();
     this.onStateChange();
@@ -2774,6 +2839,12 @@ export class GameEngine {
 
   respawnAtWaystone() {
     this.dead = false;
+    this.quicksandSinkTimer = 0;
+    this.quicksandLastWarnSec = 0;
+    this.biomeSlowMult = 1;
+    this.lavaBurnTickTimer = 0;
+    this.bogTickTimer = 0;
+    this.lastHazardEpochCycle.clear();
     this.clearPlayerDebuffs();
     this.resetAfkState();
     this.placePlayerAtSpawn();
@@ -3345,11 +3416,12 @@ export class GameEngine {
       const sx = Math.max(32, Math.min(maxX, anchor.x + Math.cos(ang) * dist));
       const sy = Math.max(32, Math.min(maxY, anchor.y + Math.sin(ang) * dist));
       const mDef = MAPS[this.world.id] ?? MAPS.verdant_expanse;
-      const lv = Math.max(mDef.levelRange[0] + 2, this.level);
+      const sc = getMapThreatScale(mDef, Math.floor((mDef.order ?? 0) / 8));
+      const lv = Math.max(mDef.levelRange[0] + 2, this.level, sc.effectiveLv);
       const r = Math.random();
       const gv = r < 0.5 ? 'phantom' : r < 0.8 ? 'banshee' : 'reaper';
-      const baseHp = Math.round((85 + lv * 38) * (gv === 'reaper' ? 2.1 : gv === 'banshee' ? 1.4 : 1.0));
-      const baseDmg = Math.round((14 + lv * 3.8) * (gv === 'reaper' ? 1.55 : gv === 'banshee' ? 1.25 : 1.1));
+      const baseHp = Math.round((78 + lv * 26) * sc.hpMult * 0.24 * (gv === 'reaper' ? 2.15 : gv === 'banshee' ? 1.45 : 1.0));
+      const baseDmg = Math.round((13 + lv * 2.4) * sc.dmgMult * 0.28 * (gv === 'reaper' ? 1.6 : gv === 'banshee' ? 1.28 : 1.12));
       const spawned: Enemy = {
         id: this.genSharedEnemyId(),
         archetype: 'ashen_wraith',
@@ -3360,10 +3432,10 @@ export class GameEngine {
         territory: getTerritoryAt(this.world, sx, sy),
         x: sx, y: sy, vx: 0, vy: 0, homeX: sx, homeY: sy,
         hp: baseHp, maxHp: baseHp, damage: baseDmg,
-        speed: (gv === 'reaper' ? 84 : gv === 'phantom' ? 92 : 76) * 1.15,
+        speed: Math.round((gv === 'reaper' ? 84 : gv === 'phantom' ? 92 : 76) * 1.15 * sc.speedMult),
         radius: gv === 'reaper' ? 12 : 9,
         aggroRange: 480, attackRange: gv === 'banshee' ? 95 : 22,
-        attackCooldown: gv === 'reaper' ? 1.05 : 1.2, attackTimer: 0.4,
+        attackCooldown: +((gv === 'reaper' ? 1.05 : 1.2) * sc.cdMult).toFixed(2), attackTimer: 0.4,
         behavior: 'ghost', ghostVariant: gv, isNightThreat: true, ghostAlerted: false, dynamicSpawn: true,
         phaseTimer: 2.0, animTimer: 0, hitFlash: 0, chillTimer: 0, igniteTimer: 0,
         igniteDps: 0, shockTimer: 0, facing: 1, aiStateTimer: 0
@@ -6380,7 +6452,7 @@ export class GameEngine {
         if (Math.abs(mx) > 0.08) this.playerFaceLeft = mx < 0;
         const slowMult = this.playerDebuffs.slowness > 0 ? 0.5 : 1;
         const flyMult = this.isMounted ? 1.5 * (1 + this.stats.mountSpeed / 100) : 1;
-        const speed = 84 * slowMult * flyMult * (1 + this.stats.moveSpeed / 100 + (this.hasBuff('quicksilver') ? 0.38 : 0) + (this.hasBuff('haste') ? 0.25 : 0) + (this.hasBuff('chrono') ? 0.35 : 0) + (this.hasBuff('runic_overdrive') ? 0.25 : 0) + (this.hasBuff('speed_aura') ? 0.45 : 0) + (this.hasBuff('chorus_aura') ? 0.3 : 0) + (this.hasBuff('sanctuary_blessing') ? 0.3 : 0) + (this.hasBuff('invis') ? 0.3 : 0));
+        const speed = 84 * slowMult * this.biomeSlowMult * flyMult * (1 + this.stats.moveSpeed / 100 + (this.hasBuff('quicksilver') ? 0.38 : 0) + (this.hasBuff('haste') ? 0.25 : 0) + (this.hasBuff('chrono') ? 0.35 : 0) + (this.hasBuff('runic_overdrive') ? 0.25 : 0) + (this.hasBuff('speed_aura') ? 0.45 : 0) + (this.hasBuff('chorus_aura') ? 0.3 : 0) + (this.hasBuff('sanctuary_blessing') ? 0.3 : 0) + (this.hasBuff('invis') ? 0.3 : 0));
         this.player.vx = mx * speed; this.player.vy = my * speed;
         const res = this.resolveSolidMove(this.player.x, this.player.y, this.player.vx * dt, this.player.vy * dt, 5, this.isMounted);
         this.player.x = res.x; this.player.y = res.y;
@@ -7646,11 +7718,16 @@ export class GameEngine {
       ctx.restore();
     }
 
-    // 3b. Ground-layer Abyssal Maw Sinkhole Traps
+    // 3b. Ground-layer Abyssal Maw & Personalized Biome Hazards
+    const epochSec = Date.now() / 1000;
     if (this.world.worldHazards) {
       for (const h of this.world.worldHazards) {
-        if (h.kind !== 'abyss_maw') continue;
-        if (h.x < cx - 70 || h.x > cx + this.logicalW + 70 || h.y < cy - 70 || h.y > cy + this.logicalH + 70) continue;
+        if (!isGroundLayerHazard(h.kind)) continue;
+        if (h.x < cx - 90 || h.x > cx + this.logicalW + 90 || h.y < cy - 90 || h.y > cy + this.logicalH + 90) continue;
+        if (h.kind !== 'abyss_maw') {
+          renderGroundBiomeHazard(ctx, h, cx, cy, this.time, epochSec);
+          continue;
+        }
         const hx = Math.round(h.x - cx), hy = Math.round(h.y - cy);
         ctx.save();
         if (!h.active) {
@@ -7692,17 +7769,17 @@ export class GameEngine {
     // 4. Y-sorted entities with swaying trees, breathing pets & alive player!
     const drawList: { y: number; draw: () => void }[] = [];
 
-    // Cursed Blood-Eye Totems & New Extra Lethal World Hazards (Y-sorted)
+    // Cursed Blood-Eye Totems & Extra Lethal World Hazards (Y-sorted)
     if (this.world.worldHazards) {
       for (const h of this.world.worldHazards) {
-        if (h.kind === 'abyss_maw') continue;
+        if (isGroundLayerHazard(h.kind)) continue;
         if (h.x < cx - 180 || h.x > cx + this.logicalW + 180 || h.y < cy - 180 || h.y > cy + this.logicalH + 180) continue;
         drawList.push({
           y: h.y,
           draw: () =>
             h.kind === 'blood_totem'
               ? this.renderBloodTotem(ctx, h, cx, cy)
-              : renderExtraWorldHazard(ctx, h, cx, cy, this.time, this.player.x, this.player.y)
+              : renderExtraWorldHazard(ctx, h, cx, cy, this.time, this.player.x, this.player.y, epochSec)
         });
       }
     }
@@ -8593,13 +8670,49 @@ export class GameEngine {
         break;
       }
     }
+    // HD Moving Sand (Quicksand) 10s Lethal Swallow Countdown Warning above player
+    if (this.quicksandSinkTimer > 0.15 && !this.dead) {
+      const rem = Math.max(0, 10 - this.quicksandSinkTimer);
+      const pct = Math.min(1, this.quicksandSinkTimer / 10);
+      const px = toScreenX(this.player.x);
+      const py = toScreenY(this.player.y - 42);
+      const urgent = rem < 3.5;
+      const pulse = urgent ? 0.65 + 0.35 * Math.sin(this.time * 16) : 1;
+      const txt = `⏳ MOVING SAND — DODGE [SHIFT]! ${rem.toFixed(1)}s`;
+      octx.save();
+      octx.font = this.mobileMode ? '700 10px Inter, system-ui, sans-serif' : '700 11.5px Inter, system-ui, sans-serif';
+      const tw = Math.max(170, octx.measureText(txt).width + 20);
+      const bh = 28;
+      octx.globalAlpha = pulse;
+      octx.fillStyle = urgent ? 'rgba(69, 10, 10, 0.92)' : 'rgba(28, 19, 8, 0.9)';
+      octx.strokeStyle = urgent ? '#ef4444' : '#f59e0b';
+      octx.lineWidth = urgent ? 2 : 1.5;
+      octx.beginPath(); octx.roundRect(px - tw / 2, py - bh / 2, tw, bh, 7); octx.fill(); octx.stroke();
+      octx.fillStyle = urgent ? '#fecaca' : '#fde68a';
+      octx.fillText(txt, px, py - 4);
+      // Progress fill bar
+      const bw = tw - 18;
+      octx.fillStyle = 'rgba(0,0,0,0.65)';
+      octx.fillRect(px - bw / 2, py + 6, bw, 5);
+      octx.fillStyle = urgent ? '#ef4444' : '#f59e0b';
+      octx.fillRect(px - bw / 2, py + 6, Math.max(2, bw * (1 - pct)), 5);
+      octx.restore();
+    }
+
     if (this.world.worldHazards) {
       for (const h of this.world.worldHazards) {
-        if (h.active && Math.hypot(h.x - this.player.x, h.y - this.player.y) < 220) {
-          dread = Math.max(dread, h.kind === 'blood_totem' ? 0.48 : 0.38);
+        if (
+          h.active &&
+          (h.kind === 'blood_totem' || h.kind === 'abyss_maw' || h.kind === 'soul_gallows' || h.kind === 'sculk_shrieker' || h.kind === 'gravity_anomaly') &&
+          Math.hypot(h.x - this.player.x, h.y - this.player.y) < 220
+        ) {
+          dread = Math.max(dread, h.kind === 'blood_totem' ? 0.48 : 0.36);
           break;
         }
       }
+    }
+    if (this.quicksandSinkTimer > 0.5) {
+      dread = Math.max(dread, Math.min(0.65, (this.quicksandSinkTimer / 10) * 0.65));
     }
     const hpPct = this.player.hp / Math.max(1, this.player.maxHp);
     if (hpPct < 0.35) dread = Math.max(dread, (0.35 - hpPct) * 1.4);
@@ -8686,12 +8799,25 @@ export class GameEngine {
   }
 
   private updateWorldHazards(dt: number) {
-    if (!this.world.worldHazards) return;
+    this.biomeSlowMult = 1;
+    if (!this.world.worldHazards) {
+      this.quicksandSinkTimer = 0;
+      this.quicksandLastWarnSec = 0;
+      return;
+    }
+    if (this.dead || this.isGuiUntargetable) {
+      this.quicksandSinkTimer = 0;
+      this.quicksandLastWarnSec = 0;
+    }
     const mDef = MAPS[this.world.id] ?? MAPS.verdant_expanse;
     const hScale = getMapThreatScale(mDef, Math.floor((mDef.order ?? 0) / 8)).dmgMult;
     const scaleBoost = Math.min(2.4, 0.9 + hScale * 0.08);
     const myId = this.net.userId || 'local';
     const syncActive = this.net.online && !this.soloServerMode && this.net.remotePlayers.size > 0;
+    const epochSec = Date.now() / 1000;
+    let inQuicksand = false;
+    let inLavaActive = false;
+    let inBog = false;
     this.hazardSyncTimer += dt;
     const sendTick = this.hazardSyncTimer >= 0.16;
     if (sendTick) this.hazardSyncTimer = 0;
@@ -8816,7 +8942,191 @@ export class GameEngine {
         continue;
       }
       const d = Math.hypot(this.player.x - h.x, this.player.y - h.y);
-      if (h.kind === 'cursed_mirror') {
+      if (h.kind === 'lava_vent') {
+        const ep = getBiomeHazardEpochPhase(h, epochSec);
+        h.active = ep.stage === 'active';
+        if (h.active && !this.isMounted && !this.hasBuff('hazard_ward') && d <= h.radius) {
+          inLavaActive = true;
+        }
+        continue;
+      } else if (h.kind === 'quicksand') {
+        if (this.isMounted || this.player.dashTimer > 0) continue;
+        if (d <= h.radius) {
+          inQuicksand = true;
+          this.biomeSlowMult = Math.min(this.biomeSlowMult, 0.36);
+          if (d > 4) {
+            const ang = Math.atan2(h.y - this.player.y, h.x - this.player.x);
+            const res = this.resolveSolidMove(this.player.x, this.player.y, Math.cos(ang) * 18 * dt, Math.sin(ang) * 18 * dt, 5);
+            this.player.x = res.x; this.player.y = res.y;
+          }
+          if (Math.random() < 0.35) {
+            this.burstParticles(this.player.x + (Math.random() - 0.5) * 10, this.player.y, '#d9a452', 1);
+          }
+          this.quicksandSinkTimer += dt;
+          const secInt = Math.floor(this.quicksandSinkTimer);
+          if ((secInt === 3 || secInt === 6 || secInt === 8) && secInt !== this.quicksandLastWarnSec) {
+            this.quicksandLastWarnSec = secInt;
+            this.spawnFloat(this.player.x, this.player.y - 30, `⏳ SINKING (${10 - secInt}s)! DODGE [SHIFT]!`, '#f59e0b', 1.15);
+            if (secInt === 8) this.audio.playSpookyCreak();
+          }
+          if (this.quicksandSinkTimer >= 10.0) {
+            this.audio.playMawSnap();
+            this.burstParticles(this.player.x, this.player.y - 4, '#d9a452', 26);
+            this.spawnFloat(this.player.x, this.player.y - 32, '⏳ SWALLOWED BY MOVING SAND!', '#ef4444', 1.3);
+            this.onToast('⏳ You were swallowed alive by the Moving Sands! Use [SHIFT] dash to escape.', 'unique');
+            if (syncActive) {
+              this.net.broadcastWorldEvent({
+                kind: 'hazard_state', fromId: myId, hazardId: h.id,
+                active: false, cooldown: 0, charge: 0, targetIds: [myId],
+                fired: true, eventLabel: '⏳ SWALLOWED BY SAND!'
+              });
+            }
+            this.quicksandSinkTimer = 0;
+            this.quicksandLastWarnSec = 0;
+            this.damagePlayer(this.player.hp + this.player.shield + 9999);
+          }
+        }
+        continue;
+      } else if (h.kind === 'ice_geyser') {
+        if (this.isMounted || this.hasBuff('hazard_ward')) { h.active = false; h.charge = 0; continue; }
+        if (d <= h.radius) {
+          this.biomeSlowMult = Math.min(this.biomeSlowMult, 0.58);
+          if (!h.active) { h.active = true; h.charge = 0; this.audio.playSpookyCreak(); }
+          h.charge += dt;
+          if (h.charge >= h.maxCharge) {
+            this.audio.playSpookyCreak();
+            this.burstParticles(h.x, h.y - 4, '#7dd3fc', 22);
+            this.addShake(0.24, 2.8);
+            const dmg = Math.max(30, Math.round(this.player.maxHp * 0.32 * scaleBoost));
+            this.damagePlayer(dmg);
+            this.applyPlayerAffliction({ kind: 'slowness', duration: 3.5 });
+            this.spawnFloat(this.player.x, this.player.y - 28, '❄ ICE GEYSER!', '#38bdf8', 1.15);
+            h.active = false; h.charge = 0; h.cooldown = 6.5;
+            if (syncActive) {
+              this.net.broadcastWorldEvent({
+                kind: 'hazard_state', fromId: myId, hazardId: h.id,
+                active: false, cooldown: h.cooldown, charge: 0, targetIds: [myId],
+                fired: true, eventLabel: '❄ ICE GEYSER!'
+              });
+            }
+          }
+        } else if (h.active) {
+          h.active = false; h.charge = 0;
+        }
+        continue;
+      } else if (h.kind === 'toxic_bog') {
+        if (!this.isMounted && !this.hasBuff('hazard_ward') && d <= h.radius) {
+          inBog = true;
+          this.biomeSlowMult = Math.min(this.biomeSlowMult, 0.56);
+        }
+        continue;
+      } else if (h.kind === 'thorns_snare') {
+        if (this.isMounted || this.player.dashTimer > 0 || this.hasBuff('hazard_ward')) { h.active = false; continue; }
+        if (d <= h.radius) {
+          this.biomeSlowMult = Math.min(this.biomeSlowMult, 0.22);
+          if (!h.active) {
+            h.active = true;
+            this.audio.playRootsErupt(false);
+            this.burstParticles(this.player.x, this.player.y - 4, '#84cc16', 16);
+            const dmg = Math.max(24, Math.round(this.player.maxHp * 0.24 * scaleBoost));
+            this.damagePlayer(dmg);
+            this.applyPlayerAffliction({ kind: 'no_healing', duration: 3.0 });
+            this.spawnFloat(this.player.x, this.player.y - 28, '🌿 BRIAR SNARE!', '#84cc16', 1.15);
+            h.cooldown = 7.0;
+            h.active = false;
+            if (syncActive) {
+              this.net.broadcastWorldEvent({
+                kind: 'hazard_state', fromId: myId, hazardId: h.id,
+                active: false, cooldown: h.cooldown, charge: 0, targetIds: [myId],
+                fired: true, eventLabel: '🌿 BRIAR SNARE!'
+              });
+            }
+          }
+        }
+        continue;
+      } else if (h.kind === 'sculk_shrieker') {
+        if (this.hasBuff('threat_ward')) { h.active = false; h.charge = 0; continue; }
+        const moving = Math.hypot(this.player.vx, this.player.vy) > 8;
+        if (d <= h.radius && moving) {
+          if (!h.active) { h.active = true; h.charge = 0; this.audio.playReaperToll(); }
+          h.charge += dt;
+          if (h.charge >= h.maxCharge) {
+            this.audio.playHorrorShriek();
+            this.burstParticles(h.x, h.y - 6, '#22d3ee', 22);
+            this.addShake(0.28, 3.2);
+            const dmg = Math.max(34, Math.round(this.player.maxHp * 0.34 * scaleBoost));
+            this.damagePlayer(dmg);
+            this.applyPlayerAffliction({ kind: 'blindness', duration: 3.0 });
+            this.applyPlayerAffliction({ kind: 'silenced', duration: 2.2 });
+            this.spawnFloat(this.player.x, this.player.y - 28, '🔊 SCULK SHRIEK!', '#22d3ee', 1.2);
+            h.active = false; h.charge = 0; h.cooldown = 8.5;
+            if (syncActive) {
+              this.net.broadcastWorldEvent({
+                kind: 'hazard_state', fromId: myId, hazardId: h.id,
+                active: false, cooldown: h.cooldown, charge: 0, targetIds: [myId],
+                fired: true, eventLabel: '🔊 SCULK SHRIEK!'
+              });
+            }
+          }
+        } else if (h.active) {
+          h.charge = Math.max(0, h.charge - dt * 0.6);
+          if (h.charge <= 0) h.active = false;
+        }
+        continue;
+      } else if (h.kind === 'lightning_pylon') {
+        const ep = getBiomeHazardEpochPhase(h, epochSec);
+        h.active = ep.stage === 'active';
+        if (ep.stage === 'active' && this.lastHazardEpochCycle.get(h.id) !== ep.cycleIndex) {
+          this.lastHazardEpochCycle.set(h.id, ep.cycleIndex);
+          const hitTargets: string[] = [];
+          if (d <= h.radius) {
+            hitTargets.push(myId);
+            this.spawnLightningArc(h.x, h.y - 36, this.player.x, this.player.y - 8, '#fef08a');
+            if (!this.hasBuff('hazard_ward')) {
+              const dmg = Math.max(30, Math.round(this.player.maxHp * 0.30 * scaleBoost));
+              this.damagePlayer(dmg);
+              this.applyPlayerAffliction({ kind: 'dizziness', duration: 2.0 });
+              this.spawnFloat(this.player.x, this.player.y - 28, '⚡ ARC DISCHARGE!', '#fde047', 1.15);
+            }
+          }
+          if (syncActive) {
+            for (const rp of this.net.remotePlayers.values()) {
+              if (rp.alive && Math.hypot(rp.x - h.x, rp.y - h.y) <= h.radius) {
+                hitTargets.push(rp.id);
+                this.spawnLightningArc(h.x, h.y - 36, rp.x, rp.y - 8, '#fef08a');
+              }
+            }
+          }
+          if (hitTargets.length > 0 || d <= 300) {
+            this.audio.playArc();
+            this.burstParticles(h.x, h.y - 36, '#38bdf8', 14);
+          }
+        }
+        continue;
+      } else if (h.kind === 'gravity_anomaly') {
+        const ep = getBiomeHazardEpochPhase(h, epochSec);
+        h.active = ep.stage === 'active';
+        if (ep.stage === 'warning' && d <= h.radius * 1.45 && d > 4 && this.player.dashTimer <= 0) {
+          const ang = Math.atan2(h.y - this.player.y, h.x - this.player.x);
+          const res = this.resolveSolidMove(this.player.x, this.player.y, Math.cos(ang) * 24 * dt, Math.sin(ang) * 24 * dt, 5, this.isMounted);
+          this.player.x = res.x; this.player.y = res.y;
+        }
+        if (ep.stage === 'active' && this.lastHazardEpochCycle.get(h.id) !== ep.cycleIndex) {
+          this.lastHazardEpochCycle.set(h.id, ep.cycleIndex);
+          if (d <= 280) {
+            this.audio.playRootsErupt(true);
+            this.burstParticles(h.x, h.y - 4, '#e879f9', 22);
+          }
+          if (d <= h.radius && !this.hasBuff('hazard_ward')) {
+            const dmg = Math.max(36, Math.round(this.player.maxHp * 0.35 * scaleBoost));
+            this.damagePlayer(dmg);
+            this.applyPlayerAffliction({ kind: 'nausea', duration: 3.0 });
+            this.addShake(0.28, 3.2);
+            this.spawnFloat(this.player.x, this.player.y - 28, '🌀 GRAVITY COLLAPSE!', '#e879f9', 1.2);
+          }
+        }
+        continue;
+      } else if (h.kind === 'cursed_mirror') {
         if (this.hasBuff('threat_ward')) continue;
         if (d <= h.radius) {
           h.cooldown = 28;
@@ -8918,6 +9228,37 @@ export class GameEngine {
           }
         }
       }
+    }
+
+    if (!inQuicksand) {
+      this.quicksandSinkTimer = 0;
+      this.quicksandLastWarnSec = 0;
+    }
+    if (inLavaActive) {
+      this.lavaBurnTickTimer += dt;
+      if (this.lavaBurnTickTimer >= 0.48) {
+        this.lavaBurnTickTimer = 0;
+        const dmg = Math.max(18, Math.round(this.player.maxHp * 0.14 * scaleBoost));
+        this.damagePlayer(dmg);
+        this.burstParticles(this.player.x, this.player.y - 4, '#ff6d00', 8);
+        this.spawnFloat(this.player.x, this.player.y - 26, '🔥 SCORCHING LAVA!', '#fb923c', 1.05);
+      }
+    } else {
+      this.lavaBurnTickTimer = 0;
+    }
+    if (inBog) {
+      this.bogTickTimer += dt;
+      if (this.bogTickTimer >= 0.65) {
+        this.bogTickTimer = 0;
+        const dmg = Math.max(12, Math.round(this.player.maxHp * 0.09 * scaleBoost));
+        this.damagePlayer(dmg);
+        this.applyPlayerAffliction({ kind: 'poison', duration: 4.0, poisonDps: Math.max(5, Math.round(this.player.maxHp * 0.04)) });
+        this.applyPlayerAffliction({ kind: 'nausea', duration: 2.5 });
+        this.burstParticles(this.player.x, this.player.y - 4, '#4ade80', 6);
+        this.spawnFloat(this.player.x, this.player.y - 26, '☣ TOXIC BOG!', '#4ade80', 1.0);
+      }
+    } else {
+      this.bogTickTimer = 0;
     }
   }
 

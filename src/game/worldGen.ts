@@ -17,7 +17,7 @@ import {
   WorldMap,
   WorldProp
 } from './types';
-import { makeOpThreatEntity } from './worldThreats';
+import { getMapBiomeHazards, makeOpThreatEntity } from './worldThreats';
 
 export const CHUNK_TILES = 32;
 const MAX_CACHED_CHUNKS = 20;
@@ -80,24 +80,26 @@ function makeEnemyEntity(
   overrideName?: string
 ): Enemy {
   const tpl = ENEMY_TEMPLATES[arch];
-  // Deep endgame scaling curve across Lv.1 -> Lv.105+ (on top of 3x Boss/Elite/Void buff!)
-  const lvHp = 1 + (lv - 1) * 0.22 + Math.pow(Math.max(0, lv - 15), 1.28) * 0.06;
-  const lvDmg = 1 + (lv - 1) * 0.14 + Math.pow(Math.max(0, lv - 15), 1.18) * 0.035;
+  // Deep steeper endgame scaling curve across Lv.1 -> Lv.105+ (on top of 3x Boss/Elite/Void buff!)
+  const lvHp = 1 + (lv - 1) * 0.3 + Math.pow(Math.max(0, lv - 8), 1.38) * 0.085;
+  const lvDmg = 1 + (lv - 1) * 0.19 + Math.pow(Math.max(0, lv - 8), 1.24) * 0.05;
+  const lvSpeed = 1 + Math.min(0.45, Math.max(0, lv - 10) * 0.006);
+  const lvCd = Math.max(0.68, 1 - Math.max(0, lv - 10) * 0.004);
   const rHp =
     rarity === 'elite_boss' ? 3.375 : rarity === 'miniboss' ? 11.34 : rarity === 'rare' ? 2.4 : rarity === 'magic' ? 1.5 : 1;
   const rDmg =
     rarity === 'elite_boss' ? 3.105 : rarity === 'miniboss' ? 4.455 : rarity === 'rare' ? 1.4 : rarity === 'magic' ? 1.2 : 1;
   const bossTierHp =
     rarity === 'elite_boss'
-      ? 1 + Math.pow(Math.max(0, lv - 5), 1.32) * 0.075
+      ? 1 + Math.pow(Math.max(0, lv - 4), 1.42) * 0.11
       : rarity === 'miniboss'
-      ? 1 + Math.pow(Math.max(0, lv - 5), 1.25) * 0.055
+      ? 1 + Math.pow(Math.max(0, lv - 4), 1.34) * 0.085
       : 1;
   const bossTierDmg =
     rarity === 'elite_boss'
-      ? 1 + Math.pow(Math.max(0, lv - 5), 1.18) * 0.045
+      ? 1 + Math.pow(Math.max(0, lv - 4), 1.26) * 0.068
       : rarity === 'miniboss'
-      ? 1 + Math.pow(Math.max(0, lv - 5), 1.15) * 0.035
+      ? 1 + Math.pow(Math.max(0, lv - 4), 1.22) * 0.052
       : 1;
   const maxHp = Math.round(tpl.hp * lvHp * rHp * bossTierHp * modifier.monsterHpMult);
   const damage = Math.round(tpl.damage * lvDmg * rDmg * bossTierDmg * modifier.monsterDmgMult);
@@ -129,11 +131,11 @@ function makeEnemyEntity(
     hp: maxHp,
     maxHp,
     damage,
-    speed: tpl.speed * (mods.includes('Hasted') || mods.includes('Swift') ? 1.2 : 1) * dreadSpeed,
+    speed: Math.round(tpl.speed * (mods.includes('Hasted') || mods.includes('Swift') ? 1.2 : 1) * dreadSpeed * lvSpeed),
     radius: rarity === 'miniboss' ? Math.max(11, tpl.radius + 3) : tpl.radius,
     aggroRange: isBossLike ? Math.max(210, tpl.aggroRange) : mods.includes('Stalker') ? tpl.aggroRange + 45 : tpl.aggroRange,
     attackRange: tpl.attackRange,
-    attackCooldown: tpl.attackCooldown,
+    attackCooldown: +(tpl.attackCooldown * lvCd).toFixed(2),
     attackTimer: rng() * 0.5,
     behavior: isBossLike ? 'boss' : tpl.behavior,
     animTimer: rng() * 6,
@@ -159,8 +161,10 @@ function makeGhostEntity(
   modifier: MapModifier,
   rng: () => number
 ): Enemy {
-  const lvHp = 1 + (lv - 1) * 0.22 + Math.pow(Math.max(0, lv - 15), 1.28) * 0.06;
-  const lvDmg = 1 + (lv - 1) * 0.14 + Math.pow(Math.max(0, lv - 15), 1.18) * 0.035;
+  const lvHp = 1 + (lv - 1) * 0.3 + Math.pow(Math.max(0, lv - 8), 1.38) * 0.085;
+  const lvDmg = 1 + (lv - 1) * 0.19 + Math.pow(Math.max(0, lv - 8), 1.24) * 0.05;
+  const lvSpeed = 1 + Math.min(0.45, Math.max(0, lv - 10) * 0.006);
+  const lvCd = Math.max(0.68, 1 - Math.max(0, lv - 10) * 0.004);
   const baseHp = 48;
   const baseDmg = 12;
   const cfg =
@@ -188,11 +192,11 @@ function makeGhostEntity(
     hp: maxHp,
     maxHp,
     damage,
-    speed: cfg.speed,
+    speed: Math.round(cfg.speed * lvSpeed),
     radius: cfg.rad,
     aggroRange: cfg.aggro,
     attackRange: cfg.range,
-    attackCooldown: cfg.cd,
+    attackCooldown: +(cfg.cd * lvCd).toFixed(2),
     attackTimer: rng() * 0.4,
     behavior: 'ghost',
     ghostVariant: variant,
@@ -499,10 +503,10 @@ export function generateVoidSanctum(
   const mapLvDelta = Math.max(0, src.bossLevel - 6);
   const scaledMod: MapModifier = {
     ...modifier,
-    monsterHpMult: +(modifier.monsterHpMult * (1 + mapLvDelta * 0.14 + Math.pow(mapLvDelta, 1.28) * 0.04)).toFixed(2),
-    monsterDmgMult: +(modifier.monsterDmgMult * (1 + mapLvDelta * 0.09 + Math.pow(mapLvDelta, 1.15) * 0.025)).toFixed(2),
-    rarityMult: +(modifier.rarityMult * (1 + mapLvDelta * 0.09)).toFixed(2),
-    xpMult: +(modifier.xpMult * (1 + mapLvDelta * 0.11)).toFixed(2)
+    monsterHpMult: +(modifier.monsterHpMult * (1 + mapLvDelta * 0.22 + Math.pow(mapLvDelta, 1.38) * 0.065)).toFixed(2),
+    monsterDmgMult: +(modifier.monsterDmgMult * (1 + mapLvDelta * 0.14 + Math.pow(mapLvDelta, 1.24) * 0.042)).toFixed(2),
+    rarityMult: +(modifier.rarityMult * (1 + mapLvDelta * 0.11)).toFixed(2),
+    xpMult: +(modifier.xpMult * (1 + mapLvDelta * 0.13)).toFixed(2)
   };
   const baseLv = Math.max(src.bossLevel + 2, playerLevel + 1);
   const enemies: Enemy[] = [];
@@ -533,7 +537,9 @@ export function generateVoidSanctum(
     { id: 1, kind: 'abyss_maw', x: (cx - 24) * tileSize + 8, y: cy * tileSize + 8, radius: 54, charge: 0, maxCharge: 0.95, cooldown: 0, active: false },
     { id: 2, kind: 'abyss_maw', x: (cx + 24) * tileSize + 8, y: cy * tileSize + 8, radius: 54, charge: 0, maxCharge: 0.95, cooldown: 0, active: false },
     { id: 3, kind: 'void_fissure', x: (cx - 14) * tileSize + 8, y: (cy + 20) * tileSize + 8, radius: 105, charge: 0, maxCharge: 0.85, cooldown: 0, active: false },
-    { id: 4, kind: 'void_fissure', x: (cx + 14) * tileSize + 8, y: (cy + 20) * tileSize + 8, radius: 105, charge: 0, maxCharge: 0.85, cooldown: 0, active: false }
+    { id: 4, kind: 'void_fissure', x: (cx + 14) * tileSize + 8, y: (cy + 20) * tileSize + 8, radius: 105, charge: 0, maxCharge: 0.85, cooldown: 0, active: false },
+    { id: 5, kind: 'gravity_anomaly', x: (cx - 16) * tileSize + 8, y: (cy - 10) * tileSize + 8, radius: 68, charge: 0, maxCharge: 1.0, cooldown: 0, active: false },
+    { id: 6, kind: 'gravity_anomaly', x: (cx + 16) * tileSize + 8, y: (cy - 10) * tileSize + 8, radius: 68, charge: 0, maxCharge: 1.0, cooldown: 0, active: false }
   ];
 
   const minimapCanvas = bakeMinimap(width, height, tiles, territories, 'void_sanctum');
@@ -1057,6 +1063,56 @@ export function generateWorld(
       radius: hk === 'blood_totem' ? 158 : hk === 'cursed_mirror' ? 135 : hk === 'soul_gallows' ? 125 : hk === 'void_fissure' ? 105 : 54,
       charge: 0,
       maxCharge: hk === 'blood_totem' ? 1.45 : hk === 'soul_gallows' ? 1.2 : 0.95,
+      cooldown: 0,
+      active: false
+    });
+  }
+
+  // Personalized Biome-Themed Interactive Hazards (~70% primary, ~30% secondary)
+  const biomeHaz = getMapBiomeHazards(mapDef);
+  const biomeList: WorldHazard['kind'][] = [];
+  for (let i = 0; i < biomeHaz.count; i++) {
+    biomeList.push(i % 10 < 7 ? biomeHaz.primary : biomeHaz.secondary);
+  }
+  const getBiomeRadius = (k: WorldHazard['kind']) =>
+    k === 'quicksand' ? 66
+    : k === 'lava_vent' ? 56
+    : k === 'ice_geyser' ? 54
+    : k === 'toxic_bog' ? 62
+    : k === 'thorns_snare' ? 48
+    : k === 'sculk_shrieker' ? 120
+    : k === 'lightning_pylon' ? 128
+    : k === 'gravity_anomaly' ? 68
+    : k === 'void_fissure' ? 105
+    : 54;
+  const getBiomeMaxCharge = (k: WorldHazard['kind']) =>
+    k === 'quicksand' ? 10.0
+    : k === 'ice_geyser' ? 1.15
+    : k === 'sculk_shrieker' ? 1.35
+    : k === 'thorns_snare' ? 1.1
+    : 0.95;
+
+  for (const hk of biomeList) {
+    let hx = 0, hy = 0, found = false;
+    for (let tries = 0; tries < 55; tries++) {
+      const tx = 14 + Math.floor(rng() * (width - 28));
+      const ty = 14 + Math.floor(rng() * (height - 28));
+      const t = tiles[idx(tx, ty)];
+      if (t !== 'ground' && t !== 'road') continue;
+      if (Math.hypot(tx - spawnTx, ty - spawnTy) < 18 || Math.hypot(tx - bossTx, ty - bossTy) < 14) continue;
+      const wx = tx * tileSize + 8, wy = ty * tileSize + 8;
+      if (worldHazards.some((h) => Math.hypot(h.x - wx, h.y - wy) < 14 * tileSize)) continue;
+      hx = wx; hy = wy; found = true; break;
+    }
+    if (!found) continue;
+    worldHazards.push({
+      id: hazardId++,
+      kind: hk,
+      x: hx,
+      y: hy,
+      radius: getBiomeRadius(hk),
+      charge: 0,
+      maxCharge: getBiomeMaxCharge(hk),
       cooldown: 0,
       active: false
     });

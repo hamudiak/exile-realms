@@ -738,9 +738,24 @@ export interface DreadZone {
   label: string;
 }
 
+export type WorldHazardKind =
+  | 'blood_totem'
+  | 'abyss_maw'
+  | 'cursed_mirror'
+  | 'soul_gallows'
+  | 'void_fissure'
+  | 'lava_vent'
+  | 'quicksand'
+  | 'ice_geyser'
+  | 'toxic_bog'
+  | 'thorns_snare'
+  | 'sculk_shrieker'
+  | 'lightning_pylon'
+  | 'gravity_anomaly';
+
 export interface WorldHazard {
   id: number;
-  kind: 'blood_totem' | 'abyss_maw' | 'cursed_mirror' | 'soul_gallows' | 'void_fissure';
+  kind: WorldHazardKind;
   x: number;
   y: number;
   radius: number;
@@ -1028,6 +1043,7 @@ export type WorldEventSyncPayload =
       charge: number;
       targetIds?: string[];
       fired?: boolean;
+      eventLabel?: string;
     }
   | {
       kind: 'void_portal_close';

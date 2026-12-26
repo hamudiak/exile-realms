@@ -304,11 +304,14 @@ export function createUltraMythicalBoss(
 ): Enemy {
   const prof = getMapUltraBossProfile(mapDef);
   const actualUid = ultraBossId || prof.ultraBossId;
-  // Scale from Void Boss baseline, then 6.0x (3× stronger than the prior 2.0x Ultra Boss stats!)
+  // Scale steeply from Void Boss baseline with map level & order, then 6.0x!
   const voidBaseLv = Math.max(mapDef.bossLevel + 2, playerLevel + 1) + 2;
   const mapLvDelta = Math.max(0, mapDef.bossLevel - 6);
-  const voidHpMult = modifier.monsterHpMult * (1 + mapLvDelta * 0.14 + Math.pow(mapLvDelta, 1.28) * 0.04);
-  const voidDmgMult = modifier.monsterDmgMult * (1 + mapLvDelta * 0.09 + Math.pow(mapLvDelta, 1.15) * 0.025);
+  const mapOrder = Math.max(0, mapDef.order ?? 0);
+  const voidHpMult = modifier.monsterHpMult * (1 + mapLvDelta * 0.22 + Math.pow(mapLvDelta, 1.38) * 0.065 + mapOrder * 0.03);
+  const voidDmgMult = modifier.monsterDmgMult * (1 + mapLvDelta * 0.14 + Math.pow(mapLvDelta, 1.24) * 0.042 + mapOrder * 0.018);
+  const lvSpeed = 1 + Math.min(0.42, Math.max(0, mapDef.bossLevel - 10) * 0.006);
+  const lvCd = Math.max(0.62, 1 - Math.max(0, mapDef.bossLevel - 10) * 0.004);
 
   const voidBossHp = (98 + voidBaseLv * 24) * 7.8 * 2.7 * voidHpMult;
   const voidBossDmg = (9 + voidBaseLv * 1.4) * 2.0 * 2.7 * voidDmgMult;
@@ -347,11 +350,11 @@ export function createUltraMythicalBoss(
     hp: maxHp,
     maxHp,
     damage,
-    speed: 70,
+    speed: Math.round(70 * lvSpeed),
     radius: 26,
     aggroRange: 400,
     attackRange: 40,
-    attackCooldown: 0.82,
+    attackCooldown: +(0.82 * lvCd).toFixed(2),
     attackTimer: 0.35,
     behavior: 'boss',
     bossPhaseTimer: 1.9,
