@@ -2203,6 +2203,7 @@ export class GameEngine {
     }
     this.isMounted = !this.isMounted;
     this.dragonBreathState = null;
+    this.audio.fadeOutDragonSkillSfx('local_breath', 0.42);
     this.recomputeStats();
     if (this.isMounted) {
       this.quicksandSinkTimer = 0;
@@ -2803,6 +2804,7 @@ export class GameEngine {
     this.bogTickTimer = 0;
     this.lastHazardEpochCycle.clear();
     this.teammateMapPings.clear();
+    this.audio.fadeOutAllDragonSfx(0.32);
     this.clearPlayerDebuffs();
     this.resetAfkState();
     this.pvpProtectTimer = 5.0; // 5s PvPvE protection entering any map!
@@ -2848,6 +2850,7 @@ export class GameEngine {
     this.bogTickTimer = 0;
     this.lastHazardEpochCycle.clear();
     this.teammateMapPings.clear();
+    this.audio.fadeOutAllDragonSfx(0.32);
     this.clearPlayerDebuffs();
     this.resetAfkState();
     this.placePlayerAtSpawn();
@@ -4028,7 +4031,11 @@ export class GameEngine {
         angle: aimAngle,
         dragonId: mount.dragonId
       };
-      this.audio.playBossRoar();
+      this.audio.playDragonSkillSfx(mount.dragonId, 1, sk.duration, {
+        volume: 0.78,
+        fadeOutSec: 0.75,
+        channelKey: 'local_breath'
+      });
       this.addShake(0.24, 2.6);
       this.spawnFloat(this.player.x, this.player.y - 42, `🔥 ${sk.name.toUpperCase()}!`, sk.accentColor, 1.15);
       this.flushDragonPos(true);
@@ -4057,8 +4064,11 @@ export class GameEngine {
       this.player.mana -= fullCost;
       this.dragonSkillCooldowns[1] = sk.cooldown * cdr;
       this.dragonTailWhipTimer = sk.duration;
-      this.audio.playBossRoar();
-      this.audio.playVaal();
+      this.audio.playDragonSkillSfx(mount.dragonId, 2, sk.duration + 1.5, {
+        volume: 0.84,
+        fadeOutSec: 0.75,
+        channelKey: 'local_skill2'
+      });
       this.addShake(0.42, 4.2);
 
       const playerBase = this.stats.physDmg + this.stats.fireDmg + this.stats.coldDmg + this.stats.lightDmg;
@@ -5083,6 +5093,25 @@ export class GameEngine {
       }
       if (fx.dragonTailWhip) {
         rp.dragonTailWhip = Math.max(rp.dragonTailWhip ?? 0, fx.dragonTailWhip);
+      }
+    }
+    if (fx.dragonId) {
+      const dist = Math.hypot(fx.x - this.player.x, fx.y - this.player.y);
+      if (dist <= 520) {
+        const vol = Math.max(0.12, (1 - dist / 520) * 0.62);
+        if (fx.dragonBreath) {
+          this.audio.playDragonSkillSfx(fx.dragonId, 1, fx.dragonBreath.duration, {
+            volume: vol,
+            fadeOutSec: 0.7,
+            channelKey: `remote_breath_${fx.fromId}`
+          });
+        } else if (fx.dragonTailWhip) {
+          this.audio.playDragonSkillSfx(fx.dragonId, 2, fx.dragonTailWhip + 1.4, {
+            volume: vol,
+            fadeOutSec: 0.7,
+            channelKey: `remote_s2_${fx.fromId}`
+          });
+        }
       }
     }
     if (fx.dragonStrikes) {
@@ -6226,6 +6255,7 @@ export class GameEngine {
       const mount = this.getEquippedMount();
       if (!this.isMounted || !mount || this.dead) {
         this.dragonBreathState = null;
+        this.audio.fadeOutDragonSkillSfx('local_breath', 0.42);
       } else {
         const def = DRAGONS[mount.dragonId];
         const ds = getDragonStats(mount.dragonId, mount.level, this.stats);
@@ -6264,6 +6294,7 @@ export class GameEngine {
         }
         if (bs.remaining <= 0 || this.player.mana <= 0.5) {
           this.dragonBreathState = null;
+          this.audio.fadeOutDragonSkillSfx('local_breath', bs.remaining > 0 ? 0.42 : 0.35);
           this.flushDragonPos(true);
         }
       }

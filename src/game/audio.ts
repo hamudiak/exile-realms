@@ -1,4 +1,19 @@
-import { BossMusicTheme } from './types';
+import { BossMusicTheme, DragonId } from './types';
+
+const DRAGON_SFX_URLS: Record<string, string> = {
+  abyssal_fire_charge: './sfx/abyssal_fire_charge.mp3',
+  abyssal_abomination: './sfx/abyssal_abomination.mp3',
+  inferno_solar_blaze: './sfx/inferno_solar_blaze.mp3',
+  inferno_cinder_cataclysm: './sfx/inferno_cinder_cataclysm.mp3',
+  nemesis_frost_torrent: './sfx/nemesis_frost_torrent.mp3',
+  nemesis_maelstrom: './sfx/nemesis_maelstrom.mp3'
+};
+
+const DRAGON_SFX_MAP: Record<DragonId, [string, string]> = {
+  abyssal_drake: ['abyssal_fire_charge', 'abyssal_abomination'],
+  inferno_dragon: ['inferno_solar_blaze', 'inferno_cinder_cataclysm'],
+  nemesis_dragon: ['nemesis_frost_torrent', 'nemesis_maelstrom']
+};
 
 export class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -10,6 +25,9 @@ export class SoundEngine {
   private bossStep = 0;
   private scale: 'dorian' | 'phrygian' | 'lydian' = 'dorian';
   private chordStep = 0;
+  private dragonBuffers = new Map<string, AudioBuffer>();
+  private dragonLoading = new Map<string, Promise<AudioBuffer | null>>();
+  private activeDragonSfx = new Map<string, { src: AudioBufferSourceNode; gain: GainNode; stopped: boolean }>();
 
   isMuted(): boolean { return this.muted; }
 
@@ -24,6 +42,7 @@ export class SoundEngine {
     }
     if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
     this.startAmbient();
+    this.preloadDragonSfx();
   }
 
   private buildNoiseBuffer() {
@@ -37,7 +56,123 @@ export class SoundEngine {
 
   toggleMute(): boolean {
     this.muted = !this.muted;
+    if (this.muted) this.fadeOutAllDragonSfx(0.2);
     return this.muted;
+  }
+
+  private preloadDragonSfx() {
+    for (const key of Object.keys(DRAGON_SFX_URLS)) {
+      void this.loadDragonBuffer(key);
+    }
+  }
+
+  private loadDragonBuffer(key: string): Promise<AudioBuffer | null> {
+    if (!this.ctx) return Promise.resolve(null);
+    const cached = this.dragonBuffers.get(key);
+    if (cached) return Promise.resolve(cached);
+    const pending = this.dragonLoading.get(key);
+    if (pending) return pending;
+    const url = DRAGON_SFX_URLS[key];
+    if (!url) return Promise.resolve(null);
+    const p = fetch(url)
+      .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((ab) => (this.ctx ? this.ctx.decodeAudioData(ab) : null))
+      .then((buf) => {
+        if (buf) this.dragonBuffers.set(key, buf);
+        this.dragonLoading.delete(key);
+        return buf;
+      })
+      .catch(() => {
+        this.dragonLoading.delete(key);
+        return null;
+      });
+    this.dragonLoading.set(key, p);
+    return p;
+  }
+
+  playDragonSkillSfx(
+    dragonId: DragonId,
+    slot: 1 | 2,
+    durationSec: number,
+    opts?: { volume?: number; fadeOutSec?: number; channelKey?: string }
+  ) {
+    if (this.muted || !this.ctx) return;
+    if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+    const key = DRAGON_SFX_MAP[dragonId][slot - 1];
+    const channelKey = opts?.channelKey;
+    const vol = Math.max(0.02, Math.min(1, opts?.volume ?? 0.8));
+    if (channelKey) this.fadeOutDragonSkillSfx(channelKey, 0.14);
+
+    const startBuffer = (buf: AudioBuffer) => {
+      if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+      const now = this.ctx.currentTime;
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      if (slot === 1 && buf.duration < durationSec) {
+        src.loop = true;
+      }
+      const gain = this.ctx.createGain();
+      const playDur = Math.max(
+        0.35,
+        slot === 1 ? durationSec : Math.min(buf.duration, Math.max(durationSec, 2.2))
+      );
+      const fadeOut = Math.min(opts?.fadeOutSec ?? 0.75, playDur * 0.45);
+      const holdEnd = Math.max(0.06, playDur - fadeOut);
+
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(vol, now + 0.04);
+      gain.gain.setValueAtTime(vol, now + holdEnd);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + playDur);
+
+      src.connect(gain);
+      gain.connect(this.ctx.destination);
+
+      const entry = { src, gain, stopped: false };
+      if (channelKey) this.activeDragonSfx.set(channelKey, entry);
+      src.onended = () => {
+        entry.stopped = true;
+        if (channelKey && this.activeDragonSfx.get(channelKey) === entry) {
+          this.activeDragonSfx.delete(channelKey);
+        }
+        try { src.disconnect(); gain.disconnect(); } catch { /* noop */ }
+      };
+      src.start(now);
+      src.stop(now + playDur + 0.03);
+    };
+
+    const existing = this.dragonBuffers.get(key);
+    if (existing) {
+      startBuffer(existing);
+    } else {
+      void this.loadDragonBuffer(key).then((buf) => {
+        if (buf) startBuffer(buf);
+        else this.playBossRoar();
+      });
+    }
+  }
+
+  fadeOutDragonSkillSfx(channelKey = 'local_breath', fadeSec = 0.42) {
+    const entry = this.activeDragonSfx.get(channelKey);
+    if (!entry || entry.stopped || !this.ctx) return;
+    entry.stopped = true;
+    this.activeDragonSfx.delete(channelKey);
+    const now = this.ctx.currentTime;
+    const dur = Math.max(0.05, fadeSec);
+    try {
+      const curVal = Math.max(0.0001, entry.gain.gain.value);
+      entry.gain.gain.cancelScheduledValues(now);
+      entry.gain.gain.setValueAtTime(curVal, now);
+      entry.gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      entry.src.stop(now + dur + 0.03);
+    } catch {
+      /* already stopped */
+    }
+  }
+
+  fadeOutAllDragonSfx(fadeSec = 0.3) {
+    for (const key of Array.from(this.activeDragonSfx.keys())) {
+      this.fadeOutDragonSkillSfx(key, fadeSec);
+    }
   }
 
   setScale(scale: 'dorian' | 'phrygian' | 'lydian') { this.scale = scale; }
