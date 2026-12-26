@@ -296,6 +296,21 @@ export interface Critter {
   hopVz: number;
 }
 
+export type PlayerDebuffKind =
+  | 'blindness'
+  | 'slowness'
+  | 'nausea'
+  | 'dizziness'
+  | 'no_healing'
+  | 'poison'
+  | 'silenced';
+
+export interface PlayerAfflictionPayload {
+  kind: PlayerDebuffKind;
+  duration: number;
+  poisonDps?: number;
+}
+
 export interface Projectile {
   id: number;
   fromPlayer: boolean;
@@ -325,6 +340,7 @@ export interface Projectile {
   splashRadius?: number;
   lifeLeech: number;
   pierce: number;
+  affliction?: PlayerAfflictionPayload;
 }
 
 export interface Telegraph {
@@ -340,6 +356,7 @@ export interface Telegraph {
   fromPlayer: boolean;
   triggered?: boolean;
   angle?: number;
+  affliction?: PlayerAfflictionPayload;
 }
 
 export interface LightningArc {

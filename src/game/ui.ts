@@ -570,6 +570,9 @@ export class GameUI {
     document.getElementById('xp-text')!.textContent = `${snap.xp} / ${snap.xpNeeded} XP • Vaal ${snap.vaalSouls}/100`;
 
     snap.flasks.forEach((f, i) => { const el = document.getElementById(`flask-fill-${i}`); if (el) el.style.height = `${(f.charges / Math.max(1, f.max)) * 100}%`; });
+    document.getElementById('skill-group')!.classList.toggle('silenced-lock', snap.silenced);
+    document.getElementById('summon-group')!.classList.toggle('silenced-lock', snap.silenced);
+
     snap.skills.forEach((s) => {
       const se = document.getElementById(`skill-slot-${s.id}`), ce = document.getElementById(`skill-cd-${s.id}`), sk = document.getElementById(`skill-sock-${s.id}`);
       if (!se || !ce || !sk) return;

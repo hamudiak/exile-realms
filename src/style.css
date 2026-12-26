@@ -229,6 +229,9 @@ html, body {
 .socket-pip { width: 5px; height: 5px; border-radius: 50%; background: #141824; border: 1px solid #6b7280; }
 .socket-pip.filled { background: var(--rarity-gem); border-color: #d1fae5; }
 .skill-slot.vaal-ready { border-color: #fb923c; box-shadow: 0 0 10px rgba(251,146,60,0.65); }
+.silenced-lock .skill-slot, .silenced-lock .summon-slot {
+  opacity: 0.42; border-color: #e879f9 !important; box-shadow: 0 0 10px rgba(232, 121, 249, 0.55);
+}
 
 .xp-bar-outer { position: relative; width: 540px; max-width: 90vw; height: 11px; border-radius: 999px; background: rgba(12,15,24,0.9); border: 1px solid var(--border-brass); overflow: hidden; }
 #xp-bar-fill { height: 100%; background: linear-gradient(90deg, #b4832b, #f5d273); }

@@ -42,6 +42,8 @@ import {
   MapId,
   MapModifier,
   Particle,
+  PlayerAfflictionPayload,
+  PlayerDebuffKind,
   Projectile,
   QuestProgressState,
   RemotePlayer,
@@ -100,6 +102,7 @@ export interface HudSnapshot {
   remoteCount: number;
   teamColor: string | null;
   teamSize: number;
+  silenced: boolean;
 }
 
 export class GameEngine {
@@ -206,6 +209,13 @@ export class GameEngine {
   private cloudSaveTimer = 0;
   private dreadPulseTimer = 0;
   private touchMoveVec = { x: 0, y: 0 };
+
+  playerDebuffs: Record<PlayerDebuffKind, number> = {
+    blindness: 0, slowness: 0, nausea: 0, dizziness: 0, no_healing: 0, poison: 0, silenced: 0
+  };
+  private playerPoisonDps = 0;
+  private playerPoisonTick = 0;
+  private silenceWarnCooldown = 0;
 
   flasks = [
     { kind: 'life', charges: 3, max: 3 },
@@ -1025,6 +1035,7 @@ export class GameEngine {
     const sourceMapId = this.world.id;
     const sourceBossLv = MAPS[sourceMapId]?.bossLevel ?? 6;
     const mod = rollMapModifier('rare');
+    this.clearPlayerDebuffs();
     this.world = generateVoidSanctum(getFixedMapSeed('void_sanctum'), mod, this.level, sourceMapId);
     this.projectiles = [];
     this.telegraphs = [];
@@ -1054,6 +1065,7 @@ export class GameEngine {
     this.player.x = snap.x;
     this.player.y = snap.y;
     this.pvpProtectTimer = 5.0;
+    this.clearPlayerDebuffs();
     this.projectiles = [];
     this.telegraphs = [];
     this.lightningArcs = [];
@@ -1113,6 +1125,7 @@ export class GameEngine {
     this.player.hp = this.player.maxHp;
     this.player.mana = this.player.maxMana;
     this.dead = false;
+    this.clearPlayerDebuffs();
     this.pvpProtectTimer = 5.0; // 5s PvPvE protection entering any map!
     this.seedAmbientParticles();
     this.audio.setScale(MAPS[mapId].musicScale);
@@ -1144,6 +1157,7 @@ export class GameEngine {
 
   respawnAtWaystone() {
     this.dead = false;
+    this.clearPlayerDebuffs();
     this.placePlayerAtSpawn();
     this.repositionSummonsNearPlayer();
     this.player.hp = this.player.maxHp;
@@ -1490,8 +1504,68 @@ export class GameEngine {
     this.castSummon(sid);
   }
 
+  clearPlayerDebuffs() {
+    this.playerDebuffs = {
+      blindness: 0, slowness: 0, nausea: 0, dizziness: 0, no_healing: 0, poison: 0, silenced: 0
+    };
+    this.playerPoisonDps = 0;
+    this.playerPoisonTick = 0;
+  }
+
+  private healPlayer(amount: number): number {
+    if (amount <= 0) return 0;
+    if (this.playerDebuffs.no_healing > 0) return 0;
+    const before = this.player.hp;
+    this.player.hp = Math.min(this.player.maxHp, this.player.hp + amount);
+    return this.player.hp - before;
+  }
+
+  applyPlayerAffliction(aff: PlayerAfflictionPayload) {
+    if (this.dead || this.pvpProtectTimer > 0) return;
+    this.playerDebuffs[aff.kind] = Math.max(this.playerDebuffs[aff.kind], aff.duration);
+    if (aff.kind === 'poison') {
+      this.playerPoisonDps = Math.max(this.playerPoisonDps, aff.poisonDps ?? 6);
+    }
+    const meta: Record<PlayerDebuffKind, [string, string]> = {
+      blindness: ['BLINDED!', '#cbd5e1'],
+      slowness: ['SLOWED!', '#7dd3fc'],
+      nausea: ['NAUSEATED!', '#86efac'],
+      dizziness: ['DIZZY!', '#fde047'],
+      no_healing: ['NO HEALING!', '#fb7185'],
+      poison: ['POISONED!', '#4ade80'],
+      silenced: ['SILENCED (2s)!', '#e879f9']
+    };
+    const [label, col] = meta[aff.kind];
+    this.spawnFloat(this.player.x, this.player.y - 30, label, col, 1.05);
+    this.burstParticles(this.player.x, this.player.y - 8, col, 6);
+  }
+
+  private pickBossMeleeAffliction(e: Enemy): PlayerAfflictionPayload {
+    const isVoid = this.world.id === 'void_sanctum' || e.archetype === 'boss_azathul' || e.archetype === 'boss_malakor';
+    const isFire = e.archetype === 'boss_ignis' || e.archetype === 'pyromancer';
+    const r = Math.random();
+    if (isVoid) {
+      if (r < 0.34) return { kind: 'blindness', duration: 3.5 };
+      if (r < 0.67) return { kind: 'dizziness', duration: 3.0 };
+      return { kind: 'silenced', duration: 2.0 };
+    }
+    if (isFire) {
+      if (r < 0.52) return { kind: 'no_healing', duration: 5.0 };
+      return { kind: 'nausea', duration: 4.0 };
+    }
+    if (r < 0.52) return { kind: 'poison', duration: 5.5, poisonDps: Math.max(4, Math.round(e.damage * 0.22)) };
+    return { kind: 'slowness', duration: 4.0 };
+  }
+
   castSummon(id: SummonSkillId) {
     if (this.dead || !this.started) return;
+    if (this.playerDebuffs.silenced > 0) {
+      if (this.silenceWarnCooldown <= 0) {
+        this.silenceWarnCooldown = 0.55;
+        this.spawnFloat(this.player.x, this.player.y - 24, 'SILENCED!', '#e879f9', 1.0);
+      }
+      return;
+    }
     const lv = this.summonLevels[id];
     if (!lv) return;
     const def = SUMMON_SKILLS[id];
@@ -1564,9 +1638,14 @@ export class GameEngine {
     const f = this.flasks[idx];
     if (!f || f.charges <= 0) return;
     if (idx === 0) {
+      if (this.playerDebuffs.no_healing > 0) {
+        this.spawnFloat(this.player.x, this.player.y - 24, 'HEALING BLOCKED!', '#fb7185', 1.0);
+        this.onToast('Cannot heal while cursed with No Healing!', 'unique');
+        return;
+      }
       if (this.player.hp >= this.player.maxHp) return;
       const heal = Math.round(this.player.maxHp * 0.45);
-      this.player.hp = Math.min(this.player.maxHp, this.player.hp + heal);
+      this.healPlayer(heal);
       this.spawnFloat(this.player.x, this.player.y - 20, `+${heal}`, '#6eff8f', 1.1);
     } else if (idx === 1) {
       if (this.player.mana >= this.player.maxMana) return;
@@ -1601,6 +1680,13 @@ export class GameEngine {
 
   castSkill(skillId: SkillId) {
     if (this.dead || !this.started) return;
+    if (this.playerDebuffs.silenced > 0) {
+      if (this.silenceWarnCooldown <= 0) {
+        this.silenceWarnCooldown = 0.55;
+        this.spawnFloat(this.player.x, this.player.y - 24, 'SILENCED!', '#e879f9', 1.0);
+      }
+      return;
+    }
     const slot = this.skillSlots[skillId];
     const def = SKILLS[skillId];
     if (slot.cooldown > 0) return;
@@ -1626,7 +1712,8 @@ export class GameEngine {
 
     const dx = this.mouse.wx - this.player.x;
     const dy = this.mouse.wy - (this.player.y - 6);
-    const angle = Math.atan2(dy, dx);
+    const blindJitter = this.playerDebuffs.blindness > 0 ? (Math.random() - 0.5) * 0.28 : 0;
+    const angle = Math.atan2(dy, dx) + blindJitter;
     if (Math.abs(dx) > Math.abs(dy)) this.player.facing = dx < 0 ? 1 : 2;
     else this.player.facing = dy < 0 ? 3 : 0;
 
@@ -1753,7 +1840,11 @@ export class GameEngine {
         p.used = true;
         this.recordWorldMutation({ openedPropId: p.id });
         this.audio.playLevelUp();
-        if (p.type === 'shrine_regen') { this.addBuff('regen', 'Rejuvenation', 14, '#5ef27c'); this.player.hp = this.player.maxHp; this.onToast('Shrine of Life: Full heal + Regen!', 'level'); }
+        if (p.type === 'shrine_regen') {
+          this.addBuff('regen', 'Rejuvenation', 14, '#5ef27c');
+          if (this.playerDebuffs.no_healing <= 0) this.player.hp = this.player.maxHp;
+          this.onToast(this.playerDebuffs.no_healing > 0 ? 'Shrine of Life: Regen active (Heal blocked!)' : 'Shrine of Life: Full heal + Regen!', 'level');
+        }
         else if (p.type === 'shrine_haste') { this.addBuff('haste', 'Haste Shrine', 14, '#66b8ff'); this.onToast('Shrine of Haste: +25% Speed!', 'level'); }
         else { this.addBuff('fortune', 'Fortune Shrine', 18, '#ffd966'); this.onToast('Shrine of Fortune: +60% Item Rarity!', 'rare'); }
         this.burstParticles(p.x, p.y - 10, p.glowColor ?? '#fff', 18);
@@ -1809,9 +1900,9 @@ export class GameEngine {
       this.onToast(`Found Gem: ${SUPPORT_GEMS[l.gemId].name}`);
     } else if (l.kind === 'hp_globe') {
       const heal = Math.round(this.player.maxHp * 0.25);
-      this.player.hp = Math.min(this.player.maxHp, this.player.hp + heal);
+      const gained = this.healPlayer(heal);
       this.groundLoot.splice(idx, 1);
-      this.spawnFloat(this.player.x, this.player.y - 18, `+${heal}`, '#6eff8f', 0.9);
+      this.spawnFloat(this.player.x, this.player.y - 18, gained > 0 ? `+${heal}` : 'NO HEAL', gained > 0 ? '#6eff8f' : '#fb7185', 0.9);
     } else if (l.kind === 'mana_globe') {
       const gain = Math.round(this.player.maxMana * 0.35);
       this.player.mana = Math.min(this.player.maxMana, this.player.mana + gain);
@@ -1934,7 +2025,7 @@ export class GameEngine {
         sourceSummon.hp = Math.min(sourceSummon.maxHp, sourceSummon.hp + finalDmg * lifeLeech);
         this.burstParticles(sourceSummon.x, sourceSummon.y - 6, '#ff4d6d', 2);
       } else {
-        this.player.hp = Math.min(this.player.maxHp, this.player.hp + finalDmg * lifeLeech);
+        this.healPlayer(finalDmg * lifeLeech);
       }
     }
     this.spawnFloat(
@@ -1969,7 +2060,7 @@ export class GameEngine {
       else this.advanceQuest('kill_elite', this.world.id);
     }
 
-    this.player.hp = Math.min(this.player.maxHp, this.player.hp + this.stats.lifeOnKill);
+    this.healPlayer(this.stats.lifeOnKill);
     const soulGain = (isElite ? 45 : isMini ? 24 : e.rarity === 'rare' ? 16 : 6) * (1 + this.stats.vaalChargeRate / 100);
     this.vaalSouls = Math.min(100, this.vaalSouls + soulGain);
     if (Math.random() < (e.rarity === 'normal' ? 0.3 : 0.72)) {
@@ -2353,8 +2444,34 @@ export class GameEngine {
     this.player.hitFlash = Math.max(0, this.player.hitFlash - dt);
     this.player.attackRecoil = Math.max(0, this.player.attackRecoil - dt);
 
+    // Tick player afflictions (Blindness, Slowness, Nausea, Dizziness, No Healing, Poison, Silence)
+    if (this.silenceWarnCooldown > 0) this.silenceWarnCooldown = Math.max(0, this.silenceWarnCooldown - dt);
+    (Object.keys(this.playerDebuffs) as PlayerDebuffKind[]).forEach((dk) => {
+      if (this.playerDebuffs[dk] > 0) this.playerDebuffs[dk] = Math.max(0, this.playerDebuffs[dk] - dt);
+    });
+    if (this.playerDebuffs.poison > 0 && !this.dead) {
+      this.playerPoisonTick += dt;
+      if (this.playerPoisonTick >= 0.5) {
+        this.playerPoisonTick = 0;
+        const tickDmg = Math.max(1, Math.round(this.playerPoisonDps * 0.5));
+        this.player.hp = Math.max(0, this.player.hp - tickDmg);
+        this.spawnFloat(this.player.x, this.player.y - 22, `-${tickDmg}`, '#4ade80', 0.85);
+        this.burstParticles(this.player.x, this.player.y - 6, '#4ade80', 2);
+        if (this.player.hp <= 0) {
+          this.dead = true;
+          const lost = Math.round(this.xp * 0.1);
+          this.xp = Math.max(0, this.xp - lost);
+          this.onDeath(lost);
+          this.saveGame();
+        }
+      }
+    } else {
+      this.playerPoisonTick = 0;
+      if (this.playerDebuffs.poison <= 0) this.playerPoisonDps = 0;
+    }
+
     const regenMult = this.hasBuff('regen') ? 4.5 : 1;
-    this.player.hp = Math.min(this.player.maxHp, this.player.hp + this.stats.lifeRegen * regenMult * dt);
+    this.healPlayer(this.stats.lifeRegen * regenMult * dt);
     this.player.mana = Math.min(this.player.maxMana, this.player.mana + this.stats.manaRegen * dt);
 
     // Player movement with dust & smooth directional facing
@@ -2369,9 +2486,11 @@ export class GameEngine {
       if (this.keys.has('s') || this.keys.has('arrowdown')) my += 1;
       if (this.keys.has('a') || this.keys.has('arrowleft')) mx -= 1;
       if (this.keys.has('d') || this.keys.has('arrowright')) mx += 1;
+      if (this.playerDebuffs.dizziness > 0) { mx = -mx; my = -my; }
       if (mx !== 0 || my !== 0) {
         const len = Math.hypot(mx, my); mx /= len; my /= len;
-        const speed = 84 * (1 + this.stats.moveSpeed / 100 + (this.hasBuff('quicksilver') ? 0.38 : 0) + (this.hasBuff('haste') ? 0.25 : 0));
+        const slowMult = this.playerDebuffs.slowness > 0 ? 0.5 : 1;
+        const speed = 84 * slowMult * (1 + this.stats.moveSpeed / 100 + (this.hasBuff('quicksilver') ? 0.38 : 0) + (this.hasBuff('haste') ? 0.25 : 0));
         this.player.vx = mx * speed; this.player.vy = my * speed;
         const res = this.resolveSolidMove(this.player.x, this.player.y, this.player.vx * dt, this.player.vy * dt, 5);
         this.player.x = res.x; this.player.y = res.y;
@@ -2507,7 +2626,9 @@ export class GameEngine {
           }
         }
         if (!hit && Math.hypot(this.player.x - pr.x, this.player.y - 6 - pr.y) <= 6 + pr.radius) {
-          this.damagePlayer(pr.damage); hit = true;
+          this.damagePlayer(pr.damage);
+          if (pr.affliction) this.applyPlayerAffliction(pr.affliction);
+          hit = true;
         }
         if (hit) this.projectiles.splice(i, 1);
       }
@@ -2525,9 +2646,13 @@ export class GameEngine {
               this.damageEnemy(e, tg.damage, Math.random() < 0.25, tg.color === '#ff8b3d', false, 0, false);
             }
           }
-        } else if (tg.kind === 'boss_nova' || tg.kind === 'meteor') {
-          this.burstParticles(tg.x, tg.y, tg.color, 20); this.addShake(0.16, 2.8);
-          if (Math.hypot(this.player.x - tg.x, this.player.y - tg.y) <= tg.radius) this.damagePlayer(tg.damage);
+        } else if (tg.kind === 'boss_nova' || tg.kind === 'meteor' || tg.kind === 'void_beam' || tg.kind === 'shrine_ring') {
+          this.burstParticles(tg.x, tg.y, tg.color, tg.kind === 'void_beam' ? 24 : 20);
+          this.addShake(0.18, 3.0);
+          if (tg.damage > 0 && Math.hypot(this.player.x - tg.x, this.player.y - tg.y) <= tg.radius) {
+            this.damagePlayer(tg.damage);
+            if (tg.affliction) this.applyPlayerAffliction(tg.affliction);
+          }
         }
         this.telegraphs.splice(i, 1);
       }
@@ -2645,42 +2770,177 @@ export class GameEngine {
             });
           }
         } else if (e.behavior === 'boss') {
+          const isVoidBoss = this.world.id === 'void_sanctum' || e.archetype === 'boss_azathul';
+          const isElite = e.rarity === 'elite_boss';
+          const enraged = e.hp < e.maxHp * 0.5;
+          const bossSpd = spd * (enraged ? 1.24 : 1);
+
           if (d > e.attackRange + 14) {
-            const res = this.resolveSolidMove(e.x, e.y, Math.cos(ang) * spd * dt, Math.sin(ang) * spd * dt, e.radius * 0.6);
+            const res = this.resolveSolidMove(e.x, e.y, Math.cos(ang) * bossSpd * dt, Math.sin(ang) * bossSpd * dt, e.radius * 0.6);
             e.x = res.x; e.y = res.y;
           } else if (e.attackTimer <= 0) {
-            e.attackTimer = e.attackCooldown; this.damagePlayer(e.damage);
+            e.attackTimer = e.attackCooldown * (enraged ? 0.8 : 1);
+            this.damagePlayer(e.damage);
+            if (Math.random() < 0.55) {
+              this.applyPlayerAffliction(this.pickBossMeleeAffliction(e));
+            }
           }
           e.bossPhaseTimer = (e.bossPhaseTimer ?? 3.5) - dt;
           if (e.bossPhaseTimer <= 0) {
-            e.bossPhaseTimer = e.rarity === 'miniboss' ? 4.4 : 3.2;
-            e.bossPattern = ((e.bossPattern ?? 0) + 1) % 3;
+            const maxPatterns = isVoidBoss ? 8 : isElite ? (e.hp < e.maxHp * 0.75 ? 8 : 7) : 6;
+            const baseCd = isVoidBoss ? 2.8 : isElite ? 3.1 : 4.1;
+            e.bossPhaseTimer = baseCd * (enraged ? 0.78 : 1);
+            e.bossPattern = ((e.bossPattern ?? 0) + 1) % maxPatterns;
             this.audio.playBossRoar();
             const bCol = e.archetype === 'boss_ignis' ? '#ff6a26' : e.archetype === 'boss_malakor' || e.archetype === 'boss_azathul' ? '#d978ff' : '#7ae868';
+            const poisonDps = Math.max(4, Math.round(e.damage * 0.24));
+
             if (e.bossPattern === 0) {
-              const cnt = e.rarity === 'miniboss' ? 6 : 10;
+              // 0: Spiral Venom / Frost Barrage (Poison or Slowness)
+              const cnt = isVoidBoss ? 18 : isElite ? 14 : 8;
+              const aff: PlayerAfflictionPayload = e.archetype === 'boss_malakor'
+                ? { kind: 'slowness', duration: 4.0 }
+                : { kind: 'poison', duration: 5.5, poisonDps };
+              const col = aff.kind === 'poison' ? '#4ade80' : '#7dd3fc';
               for (let k = 0; k < cnt; k++) {
-                const a = (k / cnt) * Math.PI * 2 + this.time;
+                const a = (k / cnt) * Math.PI * 2 + this.time * 1.3;
                 this.projectiles.push({
                   id: this.nextEntityId++, fromPlayer: false, kind: 'spore',
-                  x: e.x, y: e.y - 8, vx: Math.cos(a) * 95, vy: Math.sin(a) * 95,
-                  damage: Math.round(e.damage * 0.85), crit: false, life: 2.2, maxLife: 2.2, radius: 4, color: bCol,
-                  hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0
+                  x: e.x, y: e.y - 8, vx: Math.cos(a) * (enraged ? 120 : 98), vy: Math.sin(a) * (enraged ? 120 : 98),
+                  damage: Math.round(e.damage * 0.85), crit: false, life: 2.3, maxLife: 2.3, radius: 4.5, color: col,
+                  hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0,
+                  affliction: aff
                 });
               }
+              this.spawnFloat(e.x, e.y - 24, aff.kind === 'poison' ? 'VENOM SPIRAL!' : 'FROST BARRAGE!', col, 1.05);
             } else if (e.bossPattern === 1) {
-              this.telegraphs.push({
-                id: this.nextEntityId++, kind: 'boss_nova', x: this.player.x, y: this.player.y,
-                radius: e.rarity === 'miniboss' ? 32 : 42, timer: 0, duration: 0.95, color: bCol, damage: Math.round(e.damage * 1.35), fromPlayer: false
-              });
-            } else {
-              const mCount = e.rarity === 'miniboss' ? 2 : 3;
+              // 1: Shadow-Shroud Blindness Nova
+              const r = isVoidBoss ? 58 : isElite ? 48 : 38;
+              for (const [tx, ty] of [[this.player.x, this.player.y], [e.x, e.y]]) {
+                this.telegraphs.push({
+                  id: this.nextEntityId++, kind: 'boss_nova', x: tx, y: ty,
+                  radius: r, timer: 0, duration: enraged ? 0.82 : 0.98, color: '#94a3b8',
+                  damage: Math.round(e.damage * 1.25), fromPlayer: false,
+                  affliction: { kind: 'blindness', duration: 3.5 }
+                });
+              }
+              this.spawnFloat(e.x, e.y - 24, 'SHADOW SHROUD!', '#cbd5e1', 1.05);
+            } else if (e.bossPattern === 2) {
+              // 2: Toxic Meteor Storm (Nausea / Slowness)
+              const mCount = isVoidBoss ? 7 : isElite ? 5 : 3;
+              const leadX = this.player.vx * 0.35;
+              const leadY = this.player.vy * 0.35;
               for (let m = 0; m < mCount; m++) {
+                const aff: PlayerAfflictionPayload = m % 2 === 0
+                  ? { kind: 'nausea', duration: 4.0 }
+                  : { kind: 'slowness', duration: 4.0 };
                 this.telegraphs.push({
                   id: this.nextEntityId++, kind: 'meteor',
-                  x: this.player.x + (Math.random() - 0.5) * 90, y: this.player.y + (Math.random() - 0.5) * 90,
-                  radius: 28, timer: 0, duration: 0.85 + m * 0.2, color: bCol, damage: Math.round(e.damage * 1.25), fromPlayer: false
+                  x: this.player.x + leadX + (Math.random() - 0.5) * 110,
+                  y: this.player.y + leadY + (Math.random() - 0.5) * 110,
+                  radius: 30, timer: 0, duration: 0.8 + m * 0.16, color: aff.kind === 'nausea' ? '#86efac' : '#7dd3fc',
+                  damage: Math.round(e.damage * 1.22), fromPlayer: false,
+                  affliction: aff
                 });
+              }
+              this.spawnFloat(e.x, e.y - 24, 'PLAGUE METEORS!', '#86efac', 1.05);
+            } else if (e.bossPattern === 3) {
+              // 3: Arcane Suppression Pulse (2.0s Skill SILENCE!)
+              this.telegraphs.push({
+                id: this.nextEntityId++, kind: 'void_beam', x: this.player.x, y: this.player.y,
+                radius: isVoidBoss ? 56 : 44, timer: 0, duration: enraged ? 0.78 : 0.92, color: '#e879f9',
+                damage: Math.round(e.damage * 1.15), fromPlayer: false,
+                affliction: { kind: 'silenced', duration: 2.0 }
+              });
+              this.spawnFloat(e.x, e.y - 24, 'SILENCE PULSE!', '#e879f9', 1.1);
+            } else if (e.bossPattern === 4) {
+              // 4: Hemomancy Curse Wave (No Healing 5.0s)
+              const cnt = isVoidBoss ? 9 : isElite ? 7 : 5;
+              const baseA = Math.atan2(this.player.y - e.y, this.player.x - e.x);
+              for (let k = 0; k < cnt; k++) {
+                const a = baseA + (k - (cnt - 1) / 2) * 0.2;
+                this.projectiles.push({
+                  id: this.nextEntityId++, fromPlayer: false, kind: 'void_orb',
+                  x: e.x, y: e.y - 8, vx: Math.cos(a) * 145, vy: Math.sin(a) * 145,
+                  damage: Math.round(e.damage * 0.95), crit: false, life: 2.0, maxLife: 2.0, radius: 5, color: '#fb7185',
+                  hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0,
+                  affliction: { kind: 'no_healing', duration: 5.0 }
+                });
+              }
+              this.telegraphs.push({
+                id: this.nextEntityId++, kind: 'boss_nova', x: e.x, y: e.y,
+                radius: 48, timer: 0, duration: 0.9, color: '#fb7185',
+                damage: Math.round(e.damage * 1.2), fromPlayer: false,
+                affliction: { kind: 'no_healing', duration: 5.0 }
+              });
+              this.spawnFloat(e.x, e.y - 24, 'CURSE: NO HEAL!', '#fb7185', 1.05);
+            } else if (e.bossPattern === 5) {
+              // 5: Phantom Blink Ambush & Concussive Slam (Dizziness — reversed controls!)
+              this.burstParticles(e.x, e.y - 6, bCol, 14);
+              const bAng = Math.random() * Math.PI * 2;
+              const tx = this.player.x + Math.cos(bAng) * 34;
+              const ty = this.player.y + Math.sin(bAng) * 34;
+              if (isTileWalkable(this.world, Math.floor(tx / 16), Math.floor(ty / 16))) {
+                e.x = tx; e.y = ty;
+              }
+              this.burstParticles(e.x, e.y - 6, '#fde047', 16);
+              this.telegraphs.push({
+                id: this.nextEntityId++, kind: 'boss_nova', x: this.player.x, y: this.player.y,
+                radius: isVoidBoss ? 50 : 40, timer: 0, duration: 0.8, color: '#fde047',
+                damage: Math.round(e.damage * 1.35), fromPlayer: false,
+                affliction: { kind: 'dizziness', duration: 3.0 }
+              });
+              this.spawnFloat(e.x, e.y - 24, 'PHANTOM SLAM!', '#fde047', 1.1);
+            } else if (e.bossPattern === 6) {
+              // 6: Sweeping Void Laser Cross (4-arm Elite / 8-arm Void Boss!)
+              const arms = isVoidBoss ? 8 : 4;
+              const rot = this.time;
+              for (let arm = 0; arm < arms; arm++) {
+                const a = rot + (arm * Math.PI * 2) / arms;
+                for (let step = 1; step <= 4; step++) {
+                  const rx = e.x + Math.cos(a) * step * 36;
+                  const ry = e.y + Math.sin(a) * step * 36;
+                  this.telegraphs.push({
+                    id: this.nextEntityId++, kind: 'void_beam', x: rx, y: ry,
+                    radius: 22, timer: 0, duration: 0.65 + step * 0.16, color: '#c084fc',
+                    damage: Math.round(e.damage * 1.28), fromPlayer: false,
+                    affliction: step % 2 === 0
+                      ? { kind: 'silenced', duration: 2.0 }
+                      : { kind: 'blindness', duration: 3.5 }
+                  });
+                }
+              }
+              this.spawnFloat(e.x, e.y - 24, isVoidBoss ? 'VOID OCTA-BEAM!' : 'VOID CROSS!', '#c084fc', 1.15);
+            } else {
+              // 7: Dread Reinforcement Summon (Elite & Void Bosses when <75% HP)
+              const nearAdds = this.world.enemies.filter((o) => !o.dead && o.id !== e.id && Math.hypot(o.x - e.x, o.y - e.y) < 280).length;
+              if (nearAdds < 6) {
+                const addCnt = isVoidBoss ? 3 : 2;
+                const tid = e.territory;
+                const tDef = TERRITORIES[tid];
+                for (let i = 0; i < addCnt; i++) {
+                  const a = (i / addCnt) * Math.PI * 2 + Math.random();
+                  const sx = e.x + Math.cos(a) * 44;
+                  const sy = e.y + Math.sin(a) * 44;
+                  const arch = isVoidBoss ? 'void_stalker' : (tDef.enemies[i % tDef.enemies.length] ?? 'skeleton');
+                  this.world.enemies.push({
+                    id: this.nextEntityId++, archetype: arch,
+                    name: isVoidBoss ? 'Void Acolyte' : 'Boss Guard',
+                    level: Math.max(1, e.level - 1), rarity: 'magic',
+                    mods: i === 0 ? ['Nightmare', 'Volatile'] : ['Stalker'],
+                    territory: tid, x: sx, y: sy, vx: 0, vy: 0, homeX: sx, homeY: sy,
+                    hp: Math.round(e.maxHp * 0.14), maxHp: Math.round(e.maxHp * 0.14),
+                    damage: Math.round(e.damage * 0.55), speed: 62, radius: 8,
+                    aggroRange: 260, attackRange: 18, attackCooldown: 1.0, attackTimer: 0.4,
+                    behavior: 'charge', animTimer: 0, hitFlash: 0, chillTimer: 0, igniteTimer: 0,
+                    igniteDps: 0, shockTimer: 0, facing: 1, aiStateTimer: 0
+                  });
+                }
+                this.telegraphs.push({
+                  id: this.nextEntityId++, kind: 'shrine_ring', x: e.x, y: e.y,
+                  radius: 52, timer: 0, duration: 0.7, color: '#a855f7', damage: 0, fromPlayer: false
+                });
+                this.spawnFloat(e.x, e.y - 24, 'REINFORCEMENTS!', '#a855f7', 1.15);
               }
             }
           }
@@ -2740,10 +3000,12 @@ export class GameEngine {
       u.attackTimer = Math.max(0, u.attackTimer - dt);
       u.specialTimer = Math.max(0, u.specialTimer - dt);
 
-      // Solar Seraphim passive heal aura to player & allies
+      // Solar Seraphim passive heal aura to player & allies (respects No Healing curse!)
       if (u.skillId === 'solar_seraphim' && Math.hypot(u.x - this.player.x, u.y - this.player.y) < 130) {
-        this.player.hp = Math.min(this.player.maxHp, this.player.hp + this.player.maxHp * 0.04 * dt);
-        seraphHealing = true;
+        if (this.playerDebuffs.no_healing <= 0) {
+          this.healPlayer(this.player.maxHp * 0.04 * dt);
+          seraphHealing = true;
+        }
       }
 
       // Autonomous threat acquisition: attacks ANY enemy within 180px of player OR 140px of unit!
@@ -2859,8 +3121,10 @@ export class GameEngine {
 
     const sx = this.shakeTime > 0 ? Math.round((Math.random() - 0.5) * this.shakeMag * 2) : 0;
     const sy = this.shakeTime > 0 ? Math.round((Math.random() - 0.5) * this.shakeMag * 2) : 0;
-    const cx = Math.floor(this.camX) + sx;
-    const cy = Math.floor(this.camY) + sy;
+    const nX = this.playerDebuffs.nausea > 0 ? Math.round(Math.sin(this.time * 5.2) * 3.5) : 0;
+    const nY = this.playerDebuffs.nausea > 0 ? Math.round(Math.cos(this.time * 4.4) * 3.0) : 0;
+    const cx = Math.floor(this.camX) + sx + nX;
+    const cy = Math.floor(this.camY) + sy + nY;
 
     const toScreenX = (wx: number) => ((wx - cx) / this.logicalW) * this.cssW;
     const toScreenY = (wy: number) => ((wy - cy) / this.logicalH) * this.cssH;
@@ -3280,6 +3544,44 @@ export class GameEngine {
       octx.restore();
     }
 
+    // Player Debuff Overlays: Blindness Shroud, Nausea Wave, Dizzy Stars, Silence/No-Heal Ring
+    const pscrX = toScreenX(this.player.x);
+    const pscrY = toScreenY(this.player.y - 8);
+    if (this.playerDebuffs.dizziness > 0) {
+      for (let i = 0; i < 3; i++) {
+        const a = this.time * 6 + (i * Math.PI * 2) / 3;
+        octx.fillStyle = i % 2 === 0 ? '#fde047' : '#e879f9';
+        octx.beginPath();
+        octx.arc(pscrX + Math.cos(a) * 16, pscrY - 22 + Math.sin(a) * 5, 3.2, 0, Math.PI * 2);
+        octx.fill();
+      }
+    }
+    if (this.playerDebuffs.silenced > 0 || this.playerDebuffs.no_healing > 0) {
+      octx.save();
+      octx.strokeStyle = this.playerDebuffs.silenced > 0 ? '#e879f9' : '#fb7185';
+      octx.lineWidth = 2.4;
+      octx.setLineDash([5, 4]);
+      octx.beginPath();
+      octx.arc(pscrX, pscrY, 24 + Math.sin(this.time * 10) * 2, 0, Math.PI * 2);
+      octx.stroke();
+      octx.restore();
+    }
+    if (this.playerDebuffs.nausea > 0) {
+      const ng = octx.createRadialGradient(this.cssW / 2, this.cssH / 2, this.cssH * 0.18, this.cssW / 2, this.cssH / 2, this.cssW * 0.65);
+      ng.addColorStop(0, 'rgba(74, 222, 128, 0.04)');
+      ng.addColorStop(1, `rgba(22, 101, 52, ${(0.34 + Math.sin(this.time * 5) * 0.12).toFixed(2)})`);
+      octx.fillStyle = ng;
+      octx.fillRect(0, 0, this.cssW, this.cssH);
+    }
+    if (this.playerDebuffs.blindness > 0) {
+      const bg = octx.createRadialGradient(pscrX, pscrY, 72, pscrX, pscrY, 195);
+      bg.addColorStop(0, 'rgba(3, 5, 10, 0)');
+      bg.addColorStop(0.65, 'rgba(3, 5, 10, 0.72)');
+      bg.addColorStop(1, 'rgba(3, 5, 10, 0.94)');
+      octx.fillStyle = bg;
+      octx.fillRect(0, 0, this.cssW, this.cssH);
+    }
+
     // Dynamic Dread & Fear Vignette (pulses near Bosses, Dread Ambushes, or low HP!)
     let dread = this.dreadPulseTimer > 0 ? Math.min(0.6, this.dreadPulseTimer * 0.16) : 0;
     if (this.activeBoss) {
@@ -3460,6 +3762,28 @@ export class GameEngine {
       });
     }
 
+    // Live Debuff / Affliction Status Icons on the right side!
+    const debuffMeta: { k: PlayerDebuffKind; icon: string; name: string; color: string; desc: string }[] = [
+      { k: 'blindness', icon: '👁', name: 'Blindness', color: '#cbd5e1', desc: 'Vision shrouded & slight aim jitter.' },
+      { k: 'slowness', icon: '❄', name: 'Slowness', color: '#7dd3fc', desc: 'Movement speed reduced by 50%.' },
+      { k: 'nausea', icon: '🤢', name: 'Nausea', color: '#86efac', desc: 'Unstable undulating vision & emerald haze.' },
+      { k: 'dizziness', icon: '😵', name: 'Dizziness', color: '#fde047', desc: 'Movement controls are inverted!' },
+      { k: 'no_healing', icon: '🩸', name: 'No Healing', color: '#fb7185', desc: 'Life flasks, regen, globes, leech & auras blocked!' },
+      { k: 'poison', icon: '☠', name: 'Poison', color: '#4ade80', desc: 'Taking periodic poison damage over time.' },
+      { k: 'silenced', icon: '🔇', name: 'Silenced', color: '#e879f9', desc: 'Unable to cast active or summoning skills!' }
+    ];
+    for (const dm of debuffMeta) {
+      const rem = this.playerDebuffs[dm.k];
+      if (rem > 0) {
+        statusIcons.push({
+          id: `debuff_${dm.k}`, icon: dm.icon, label: `${rem.toFixed(1)}s`,
+          remainingSec: rem, color: dm.color,
+          tooltipTitle: `Affliction: ${dm.name}`,
+          tooltipBody: `${dm.desc} (${rem.toFixed(1)}s remaining)`
+        });
+      }
+    }
+
     this.onHudUpdate({
       hp: Math.round(this.player.hp), maxHp: this.player.maxHp,
       mana: Math.round(this.player.mana), maxMana: this.player.maxMana,
@@ -3504,7 +3828,8 @@ export class GameEngine {
       serverShard: this.serverShard,
       remoteCount: this.net.remotePlayers.size,
       teamColor: this.net.teamColor,
-      teamSize: this.net.getTeamMembers().length
+      teamSize: this.net.getTeamMembers().length,
+      silenced: this.playerDebuffs.silenced > 0
     });
   }
 
