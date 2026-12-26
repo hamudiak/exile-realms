@@ -69,6 +69,9 @@ export class GameUI {
   private lastStatusIcons: StatusIconInfo[] = [];
   private immersiveFallback = false;
   private chatOpen = false;
+  private chatHistory: ChatMessagePayload[] = [];
+  private chatDecayTimer: number | null = null;
+  private chatPassiveFaded = true;
   private quickWheelOpen = false;
   private closeQuickWheelFn: (() => void) | null = null;
 
@@ -2006,6 +2009,10 @@ export class GameUI {
     const inp = document.getElementById('chat-input') as HTMLInputElement | null;
     const btn = document.getElementById('btn-chat');
     if (!wrap || !inp || !btn) return;
+    if (this.chatDecayTimer !== null) {
+      clearTimeout(this.chatDecayTimer);
+      this.chatDecayTimer = null;
+    }
     this.closeQuickWheelFn?.();
     this.chatOpen = true;
     this.engine.keys.clear();
@@ -2013,6 +2020,7 @@ export class GameUI {
     this.engine.mouse.downR = false;
     wrap.classList.remove('hidden');
     btn.classList.add('active');
+    this.renderChatFeed();
     // Must stay synchronous inside user gesture for Android/iOS keyboard popup!
     inp.focus();
   }
@@ -2026,6 +2034,21 @@ export class GameUI {
     wrap.classList.add('hidden');
     btn.classList.remove('active');
     inp.blur();
+    this.renderChatFeed();
+    if (this.chatHistory.length > 0 && !this.chatPassiveFaded) {
+      this.scheduleChatDecay();
+    }
+  }
+
+  private scheduleChatDecay() {
+    if (this.chatDecayTimer !== null) clearTimeout(this.chatDecayTimer);
+    this.chatDecayTimer = window.setTimeout(() => {
+      this.chatDecayTimer = null;
+      if (!this.chatOpen) {
+        this.chatPassiveFaded = true;
+        this.renderChatFeed();
+      }
+    }, 4000);
   }
 
   private bindChat() {
@@ -2059,11 +2082,9 @@ export class GameUI {
     });
   }
 
-  private pushChatFeedMessage(msg: ChatMessagePayload) {
-    const feed = document.getElementById('chat-feed');
-    if (!feed) return;
+  private buildChatRowEl(msg: ChatMessagePayload, dim = false): HTMLDivElement {
     const row = document.createElement('div');
-    row.className = `chat-msg ${msg.kind === 'quick' ? 'quick-msg' : ''}`;
+    row.className = `chat-msg ${msg.kind === 'quick' ? 'quick-msg' : ''} ${dim ? 'prev-dim' : ''}`;
 
     const sender = document.createElement('span');
     sender.className = 'chat-sender';
@@ -2074,11 +2095,52 @@ export class GameUI {
     body.textContent = msg.text;
 
     row.append(sender, body);
-    feed.appendChild(row);
-    while (feed.children.length > 6) {
-      feed.removeChild(feed.firstChild!);
+    return row;
+  }
+
+  private renderChatFeed() {
+    const feed = document.getElementById('chat-feed');
+    if (!feed) return;
+    feed.innerHTML = '';
+
+    if (this.chatOpen) {
+      feed.className = 'expanded';
+      if (this.chatHistory.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'chat-empty-note';
+        empty.textContent = 'No messages in this session yet.';
+        feed.appendChild(empty);
+        return;
+      }
+      for (const m of this.chatHistory) {
+        feed.appendChild(this.buildChatRowEl(m, false));
+      }
+      feed.scrollTop = feed.scrollHeight;
+      return;
     }
-    window.setTimeout(() => row.remove(), 4050);
+
+    if (this.chatHistory.length === 0) {
+      feed.className = 'passive empty';
+      return;
+    }
+    feed.className = `passive ${this.chatPassiveFaded ? 'faded' : ''}`;
+    const recent = this.chatHistory.slice(-3);
+    recent.forEach((m, idx) => {
+      const isNewest = idx === recent.length - 1;
+      feed.appendChild(this.buildChatRowEl(m, !isNewest));
+    });
+  }
+
+  private pushChatFeedMessage(msg: ChatMessagePayload) {
+    this.chatHistory.push(msg);
+    while (this.chatHistory.length > 50) {
+      this.chatHistory.shift();
+    }
+    this.chatPassiveFaded = false;
+    this.renderChatFeed();
+    if (!this.chatOpen) {
+      this.scheduleChatDecay();
+    }
   }
 
   private bindQuickChatWheel() {
@@ -2179,43 +2241,42 @@ export class GameUI {
 
     this.closeQuickWheelFn = () => closeWheel(false);
 
-    // PC: Long-press left click on canvas
-    canvas.addEventListener('mousedown', (e) => {
-      if (e.button !== 0) return;
-      if (
-        !this.engine.started ||
-        this.engine.dead ||
-        this.engine.isGuiUntargetable ||
-        this.chatOpen ||
-        this.engine.hoveredLoot
-      ) {
-        return;
-      }
-      startX = e.clientX;
-      startY = e.clientY;
-      clearTimer();
-      pressTimer = window.setTimeout(() => {
-        pressTimer = null;
-        if (this.engine.started && !this.engine.dead && !this.engine.isGuiUntargetable && !this.chatOpen) {
-          openWheel(startX, startY);
-        }
-      }, 450);
-    });
+    // PC: Hold V key to open Quick Chat wheel at cursor (does NOT trigger on left-click!)
+    let lastMouseX = window.innerWidth / 2;
+    let lastMouseY = window.innerHeight / 2;
+    let vHeld = false;
 
     window.addEventListener('mousemove', (e) => {
+      lastMouseX = e.clientX;
+      lastMouseY = e.clientY;
       if (this.quickWheelOpen && activeTouchId === null) {
         updateSelection(e.clientX, e.clientY);
-        return;
-      }
-      if (pressTimer !== null && activeTouchId === null) {
-        if (Math.hypot(e.clientX - startX, e.clientY - startY) > 18) clearTimer();
       }
     });
 
-    window.addEventListener('mouseup', (e) => {
-      if (e.button !== 0) return;
-      if (this.quickWheelOpen && activeTouchId === null) closeWheel(true);
-      else if (activeTouchId === null) clearTimer();
+    window.addEventListener('keydown', (e) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.key.toLowerCase() !== 'v' || e.repeat) return;
+      if (!this.engine.started || this.engine.dead || this.engine.isGuiUntargetable || this.chatOpen) return;
+      e.preventDefault();
+      vHeld = true;
+      openWheel(lastMouseX, lastMouseY);
+    });
+
+    window.addEventListener('keyup', (e) => {
+      if (e.key.toLowerCase() !== 'v') return;
+      if (vHeld || (this.quickWheelOpen && activeTouchId === null)) {
+        vHeld = false;
+        closeWheel(true);
+      }
+    });
+
+    window.addEventListener('blur', () => {
+      if (this.quickWheelOpen) {
+        vHeld = false;
+        closeWheel(false);
+      }
     });
 
     // Mobile: Long-press single finger on canvas (ignores player taps & pinch zoom)

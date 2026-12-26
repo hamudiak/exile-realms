@@ -87,7 +87,7 @@
               <div class="level-badge" id="level-badge">LV 1</div>
               <div class="class-badge dps" id="class-badge" title="Permanent Class">⚔ DPS</div>
             </div>
-            <button class="hud-btn chat-toggle-btn" id="btn-chat" type="button" data-tip-title="Global Chat (Enter)" data-tip-body="Click or press Enter to type a global message (fades after 4s & shows above your head). Long-press screen / left-click for Quick Chat wheel."><span>💬</span><span class="hb-key">↵</span></button>
+            <button class="hud-btn chat-toggle-btn" id="btn-chat" type="button" data-tip-title="Global Chat (Enter)" data-tip-body="Click or press Enter for global chat (50-message session history). Hold V (PC) or long-press screen (Mobile) for Quick Chat wheel."><span>💬</span><span class="hb-key">↵</span></button>
           </div>
 
           <div class="territory-pill" id="territory-pill" data-tip-title="Current Territory & Online Players" data-tip-body="Each map has 5 themed territories. Right-click another player to Friend, Team, Ally, Flag Enemy, or Trade.">
@@ -106,6 +106,15 @@
           <div class="glass-card quest-tracker" id="quest-tracker" data-tip-title="Active Quests (J)" data-tip-body="Click or press J to open Quest Log and claim rewards.">
             <div class="qt-head"><span>Quests</span><span class="qt-key">J</span></div>
             <div id="qt-list"></div>
+          </div>
+
+          <!-- Roblox-style Chat Dock (Positioned cleanly under Quests — zero overlap!) -->
+          <div id="chat-dock">
+            <div id="chat-feed" class="passive empty" aria-live="polite"></div>
+            <form id="chat-input-wrap" class="hidden" autocomplete="off">
+              <input id="chat-input" type="text" maxlength="120" enterkeyhint="send" autocomplete="off" placeholder="Global chat... (Enter to send)" />
+              <button id="chat-send-btn" type="submit">Send</button>
+            </form>
           </div>
         </div>
 
@@ -175,16 +184,7 @@
 
         <div id="zoom-pill" class="hidden">Zoom 100%</div>
 
-        <!-- Roblox-style Left-Side Fading Global Chat Feed -->
-        <div id="chat-feed" aria-live="polite"></div>
-
-        <!-- Global Chat Input Bar (Enter / Chat Icon) -->
-        <form id="chat-input-wrap" class="hidden" autocomplete="off">
-          <input id="chat-input" type="text" maxlength="120" enterkeyhint="send" autocomplete="off" placeholder="Global chat... (Enter to send)" />
-          <button id="chat-send-btn" type="submit">Send</button>
-        </form>
-
-        <!-- Quick Message 6-Option Radial Wheel (Long-Press Screen / Left-Click) -->
+        <!-- Quick Message 6-Option Radial Wheel (Hold V on PC / Long-Press Screen on Mobile) -->
         <div id="quick-chat-wheel" class="hidden">
           <div class="qc-ring"></div>
           <div class="qc-center" id="qc-center">×</div>

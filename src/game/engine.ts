@@ -1758,7 +1758,7 @@ export class GameEngine {
           return;
         }
         this.mouse.downR = true;
-        this.castSkill('arc_shot');
+        this.castSkillSlot(1);
       }
     });
     window.addEventListener('mouseup', (e) => {

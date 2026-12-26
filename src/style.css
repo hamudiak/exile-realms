@@ -266,29 +266,35 @@ html, body {
 
 #zoom-pill { position: fixed; bottom: 14px; right: 14px; padding: 4px 10px; border-radius: 999px; background: var(--bg-glass); border: 1px solid var(--border-brass); font-size: 11px; font-weight: 600; color: var(--border-gold); }
 
-/* Roblox-Style Global Chat Feed (fades out after 4s) */
+/* Roblox-Style Chat Dock (underneath Quests — 50-msg session history + 3-line passive preview) */
+#chat-dock {
+  width: min(295px, 42vw); display: flex; flex-direction: column; gap: 5px; pointer-events: none;
+}
 #chat-feed {
-  position: fixed; left: 10px; top: 112px; z-index: 24;
-  width: min(295px, 42vw); display: flex; flex-direction: column; gap: 4px; pointer-events: none;
+  display: flex; flex-direction: column; gap: 3px; pointer-events: none;
+  transition: opacity 0.45s ease;
+}
+#chat-feed.passive.faded { opacity: 0; pointer-events: none; }
+#chat-feed.passive.empty { display: none; }
+#chat-feed.expanded {
+  pointer-events: auto; max-height: 175px; overflow-y: auto;
+  padding: 6px; border-radius: 9px;
+  background: rgba(10, 14, 24, 0.88); border: 1px solid var(--border-brass);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65); opacity: 1;
 }
 .chat-msg {
   padding: 4px 9px; border-radius: 7px;
   background: rgba(10, 14, 24, 0.78); border-left: 2px solid var(--border-gold);
   font-size: 11.5px; line-height: 1.3; color: #f8fafc; word-break: break-word;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
-  animation: chatFade4s 4s ease forwards;
 }
+.chat-msg.prev-dim { opacity: 0.5; }
 .chat-msg.quick-msg { border-left-color: #38bdf8; }
+.chat-empty-note { font-size: 10.5px; color: #94a3b8; text-align: center; padding: 6px; }
 .chat-sender { font-weight: 700; color: #fde68a; margin-right: 5px; }
-@keyframes chatFade4s {
-  0% { opacity: 0; transform: translateX(-8px); }
-  6%, 80% { opacity: 1; transform: translateX(0); }
-  100% { opacity: 0; transform: translateY(-4px); }
-}
 
 #chat-input-wrap {
-  pointer-events: auto; position: fixed; left: 10px; top: 82px; z-index: 95;
-  display: flex; align-items: center; gap: 5px; width: min(310px, 68vw);
+  pointer-events: auto; display: flex; align-items: center; gap: 5px; width: 100%;
   padding: 4px 6px; border-radius: 9px;
   background: rgba(10, 14, 24, 0.96); border: 1px solid var(--border-gold);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.72);
@@ -706,9 +712,9 @@ html, body {
   .hud-btn { width: 28px; height: 28px; font-size: 12px; }
   .chat-toggle-btn { width: 28px; height: 28px; font-size: 12px; }
   .chat-toggle-btn .hb-key { display: none; }
-  #chat-feed { top: 84px; width: min(230px, 46vw); }
+  #chat-dock { width: min(240px, 46vw); }
+  #chat-feed.expanded { max-height: 108px; padding: 4px; }
   .chat-msg { font-size: 10px; padding: 3px 7px; }
-  #chat-input-wrap { top: 50px; left: 10px; width: min(290px, 64vw); }
   .qc-opt { font-size: 10px; padding: 3px 7px; }
   .minimap-wrap { width: 106px; padding: 3px; }
   #minimap-canvas { width: 98px; height: 98px; }
