@@ -64,14 +64,17 @@ import {
 import {
   ActiveBuff,
   Afterimage,
+  BossAttackFxPayload,
   CharacterClass,
   ChatMessagePayload,
   ComputedStats,
   CurrencyType,
   DragonId,
   DreadZone,
+  DynamicEnemySnapshot,
   Enemy,
   EnemyArchetype,
+  EnemyBatchSyncTuple,
   EnemyRarity,
   EquipPreference,
   EquipSlot,
@@ -91,9 +94,11 @@ import {
   QuestProgressState,
   RemotePlayer,
   RemoteSkillFxPayload,
+  RemoteSummonSnapshot,
   SaveData,
   ServerPlayerInfo,
   ServerWorldState,
+  SharedLootPayload,
   SkillId,
   SkillProgress,
   SkillSlotState,
@@ -113,6 +118,7 @@ import {
   UltraBossId,
   VoidPortalState,
   WorldDropPayloadItem,
+  WorldEventSyncPayload,
   WorldHazard,
   WorldMap
 } from './types';
@@ -218,6 +224,8 @@ export class GameEngine {
   audio: SoundEngine;
   private lastFrameDt = 0.016;
   private minimapTimer = 0;
+  private enemyBatchTimer = 0;
+  private summonsSyncTimer = 0;
   private lastDayNightPhase: DayNightPhase = 'morning';
   private nightThreatSpawnTimer = 8;
   private recentSupportSkillId: SkillId | null = null;
@@ -642,26 +650,68 @@ export class GameEngine {
       onEnemyHitReceived: (data) => {
         const e = this.world.enemies.find((x) => x.id === data.enemyId);
         if (!e || e.dead) return;
-        e.hp = Math.max(0, Math.min(e.maxHp, data.hp));
-        e.hitFlash = 0.1;
-        this.burstParticles(e.x, e.y - 6, data.crit ? '#ffe066' : '#cbd5e1', 2);
+        // Damage-delta sync so simultaneous multi-player hits never overwrite each other!
+        const nextHp = data.hp <= 0 ? 0 : Math.max(1, Math.min(e.hp, e.hp - Math.max(1, data.damage)));
+        e.hp = nextHp;
+        e.hitFlash = 0.12;
+        if (Math.hypot(e.x - this.player.x, e.y - this.player.y) < 360) {
+          this.burstParticles(e.x, e.y - 6, data.crit ? '#ffe066' : '#cbd5e1', 2);
+          if (this.floatingTexts.length < (this.mobileMode ? 10 : 18)) {
+            this.spawnFloat(e.x + (Math.random() - 0.5) * 8, e.y - e.radius - 10, data.crit ? `${data.damage}!` : `${data.damage}`, data.crit ? '#fde047' : '#cbd5e1', 0.85);
+          }
+        }
       },
       onEnemyKillReceived: (data) => {
         const e = this.world.enemies.find((x) => x.id === data.enemyId);
         if (!e || e.dead) return;
         e.dead = true; e.hp = 0;
-        if (data.isUltraMythical) {
+        this.threeEnemies.triggerDeath(e);
+        this.resetEnemyStatusEffects(e);
+        this.kills += 1;
+
+        const isElite = e.rarity === 'elite_boss';
+        const isMini = e.rarity === 'miniboss';
+        const isUltra = !!data.isUltraMythical || !!e.isUltraMythical;
+        const nearKill = !this.dead && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= 480;
+
+        if (nearKill) {
+          const xpBase = isUltra ? 260 : isElite ? 120 : isMini ? 55 : e.rarity === 'rare' ? 28 : e.rarity === 'magic' ? 18 : 12;
+          this.gainXp(Math.round((xpBase + e.level * 4) * this.world.modifier.xpMult));
+          this.vaalSouls = Math.min(100, this.vaalSouls + (isElite || isMini ? 16 : 4) * (1 + this.stats.vaalChargeRate / 100));
+          const credit = isUltra ? 25 : isElite ? 12 : isMini ? 6 : e.rarity === 'rare' ? 3 : e.rarity === 'magic' ? 2 : 1;
+          if (this.recentSupportSkillId && this.recentSupportSkillTimer > 0) {
+            this.awardSkillKills(this.recentSupportSkillId, credit);
+          }
+        }
+
+        if (isUltra) {
+          this.activeBoss = null;
           this.activeUltraBossId = null;
           this.lastUltraBossAt = Date.now();
           if (data.nextUltraBossAt) this.ultraBossSpawnAt = data.nextUltraBossAt;
           this.onToast(`☠ ${e.name} was slain! Next Ultra Mythical Boss in 10m.`, 'unique');
-        } else if (data.respawnAt) {
-          this.respawnQueue.set(e.id, {
-            respawnAt: data.respawnAt, archetype: e.archetype, name: e.name,
-            level: e.level, rarity: e.rarity, territory: e.territory,
-            homeX: e.homeX, homeY: e.homeY, mods: [...e.mods]
-          });
+        } else {
+          if (isElite) {
+            this.world.bossDefeated = true;
+            this.activeBoss = null;
+            if (this.world.id === 'void_sanctum') {
+              this.voidState.voidReturnTimer = 4.2;
+              this.onToast('AZATHUL DEFEATED! Returning to overworld in 4s...', 'void');
+            } else {
+              this.defeatedBosses.add(this.world.id);
+              this.applyBossDefeatedState();
+              this.onToast(`${e.name} SLAIN! Portal opened!`, 'unique');
+            }
+          }
+          if (data.respawnAt) {
+            this.respawnQueue.set(e.id, {
+              respawnAt: data.respawnAt, archetype: e.archetype, name: e.name,
+              level: e.level, rarity: e.rarity, territory: e.territory,
+              homeX: e.homeX, homeY: e.homeY, mods: [...e.mods]
+            });
+          }
         }
+        this.onStateChange();
       },
       onEnemyRespawnReceived: (data) => {
         this.respawnQueue.delete(data.enemyId);
@@ -672,6 +722,8 @@ export class GameEngine {
           this.resetEnemyStatusEffects(e);
           e.x = data.x ?? e.homeX;
           e.y = data.y ?? e.homeY;
+          e.netTargetX = e.x;
+          e.netTargetY = e.y;
           e.hp = data.hp ?? e.maxHp;
           if (e.opThreatKind === 'skinwalker') e.disguised = true;
           if (e.opThreatKind === 'night_crawler') e.burrowed = true;
@@ -683,10 +735,17 @@ export class GameEngine {
         if (data.mapId !== this.world.id) return;
         this.spawnUltraBossLocal(data.id, data.ultraBossId, data.x, data.y, data.hp, data.maxHp, data.level, data.damage, data.nextUltraBossAt);
       },
+      onEnemyBatchReceived: (tuples) => this.applyEnemyBatch(tuples),
+      onBossAttackFxReceived: (fx) => this.handleBossAttackFxReceived(fx),
+      onWorldEventReceived: (ev) => this.handleWorldEventReceived(ev),
+      onSharedLootSpawned: (loot) => this.handleSharedLootSpawned(loot),
+      onSharedLootClaimed: (syncId) => this.handleSharedLootClaimed(syncId),
+      onRemoteSummonsReceived: () => { /* stored directly in net.remoteSummons */ },
       onWorldStateSyncReceived: (state) => {
         this.applyServerWorldState(state);
       },
       getLocalWorldState: () => this.getLocalWorldState(),
+      isMapHost: () => this.isMapHost(),
       onStateChange: () => this.onStateChange()
     });
 
@@ -741,6 +800,239 @@ export class GameEngine {
     return { shardId: chosen, isNewServer: hasPrev && chosen !== prev };
   }
 
+  private getMapHostId(): string {
+    if (this.soloServerMode || !this.net.online) return this.net.userId || 'local';
+    const myId = this.net.userId || 'local';
+    const ids = [myId, ...this.net.remotePlayers.keys()].sort();
+    return ids[0];
+  }
+
+  isMapHost(): boolean {
+    if (this.soloServerMode || !this.net.online || this.net.remotePlayers.size === 0) return true;
+    return this.getMapHostId() === (this.net.userId || 'local');
+  }
+
+  private isEnemyAuthority(e: Enemy): boolean {
+    if (this.soloServerMode || !this.net.online || this.net.remotePlayers.size === 0) return true;
+    const myId = this.net.userId || 'local';
+    const near: string[] = [];
+    if (!this.dead && !this.isGuiUntargetable && Math.hypot(this.player.x - e.x, this.player.y - e.y) <= 600) {
+      near.push(myId);
+    }
+    for (const rp of this.net.remotePlayers.values()) {
+      if (rp.alive && !rp.pvpProtected && Math.hypot(rp.x - e.x, rp.y - e.y) <= 600) {
+        near.push(rp.id);
+      }
+    }
+    if (near.length === 0) return this.isMapHost();
+    near.sort();
+    return near[0] === myId;
+  }
+
+  private genSharedEnemyId(): number {
+    return 500000 + ((Date.now() & 0x0fffff) * 16 + (this.nextEntityId++ & 15));
+  }
+
+  private genSyncLootId(): string {
+    return `lt_${(this.net.userId || 'loc').slice(0, 6)}_${Date.now().toString(36)}_${(this.nextEntityId++).toString(36)}`;
+  }
+
+  private serializeDynamicEnemy(e: Enemy): DynamicEnemySnapshot {
+    return {
+      id: e.id, archetype: e.archetype, name: e.name, level: e.level, rarity: e.rarity,
+      mods: [...e.mods], territory: e.territory,
+      x: Math.round(e.x), y: Math.round(e.y), homeX: Math.round(e.homeX), homeY: Math.round(e.homeY),
+      hp: Math.round(e.hp), maxHp: Math.round(e.maxHp), damage: e.damage, speed: e.speed,
+      radius: e.radius, aggroRange: e.aggroRange, attackRange: e.attackRange, attackCooldown: e.attackCooldown,
+      behavior: e.behavior, ghostVariant: e.ghostVariant, stealthCloak: e.stealthCloak,
+      ghostAlerted: e.ghostAlerted, chestBoss: e.chestBoss, opThreatKind: e.opThreatKind,
+      disguised: e.disguised, burrowed: e.burrowed, isNightThreat: e.isNightThreat,
+      ultraBossId: e.ultraBossId, isUltraMythical: e.isUltraMythical
+    };
+  }
+
+  private applyDynamicEnemySnapshots(list: DynamicEnemySnapshot[]) {
+    for (const s of list) {
+      const existing = this.world.enemies.find((x) => x.id === s.id);
+      if (existing) {
+        if (s.hp <= 0) { existing.dead = true; existing.hp = 0; }
+        else if (!existing.dead) {
+          existing.hp = Math.min(existing.maxHp, s.hp);
+          existing.netTargetX = s.x; existing.netTargetY = s.y;
+          existing.ghostAlerted = s.ghostAlerted ?? existing.ghostAlerted;
+          existing.disguised = s.disguised ?? existing.disguised;
+          existing.burrowed = s.burrowed ?? existing.burrowed;
+        }
+        continue;
+      }
+      if (s.hp <= 0) continue;
+      this.world.enemies.push({
+        id: s.id, archetype: s.archetype, name: s.name, level: s.level, rarity: s.rarity,
+        mods: [...(s.mods || [])], territory: s.territory,
+        x: s.x, y: s.y, vx: 0, vy: 0, netTargetX: s.x, netTargetY: s.y,
+        homeX: s.homeX, homeY: s.homeY, hp: s.hp, maxHp: s.maxHp, damage: s.damage,
+        speed: s.speed, radius: s.radius, aggroRange: s.aggroRange, attackRange: s.attackRange,
+        attackCooldown: s.attackCooldown, attackTimer: 0.4, behavior: s.behavior,
+        ghostVariant: s.ghostVariant, stealthCloak: s.stealthCloak, ghostAlerted: s.ghostAlerted,
+        chestBoss: s.chestBoss, opThreatKind: s.opThreatKind, disguised: s.disguised,
+        burrowed: s.burrowed, isNightThreat: s.isNightThreat, ultraBossId: s.ultraBossId,
+        isUltraMythical: s.isUltraMythical, dynamicSpawn: true,
+        animTimer: 0, hitFlash: 0, chillTimer: 0, igniteTimer: 0, igniteDps: 0,
+        shockTimer: 0, facing: 1, aiStateTimer: 0
+      });
+    }
+  }
+
+  private applyEnemyBatch(tuples: EnemyBatchSyncTuple[]) {
+    for (const [id, x, y, hp, facing, flags] of tuples) {
+      const e = this.world.enemies.find((w) => w.id === id);
+      if (!e) continue;
+      if (this.isEnemyAuthority(e)) continue; // Never overwrite locally simulated enemies!
+      if ((flags & 32) || hp <= 0) {
+        if (!e.dead) {
+          e.dead = true; e.hp = 0;
+          this.threeEnemies.triggerDeath(e);
+          this.resetEnemyStatusEffects(e);
+        }
+        continue;
+      }
+      if (e.dead && hp > 0) {
+        e.dead = false; e.dormant = false;
+        this.resetEnemyStatusEffects(e);
+        e.x = x; e.y = y;
+      }
+      e.netTargetX = x;
+      e.netTargetY = y;
+      if (Math.abs(e.x - x) > 120 || Math.abs(e.y - y) > 120) { e.x = x; e.y = y; }
+      e.hp = Math.min(e.maxHp, hp);
+      e.facing = facing < 0 ? -1 : 1;
+      if (flags & 1) e.attackAnim = Math.max(e.attackAnim ?? 0, 0.85);
+      if (flags & 2) e.specialAnim = Math.max(e.specialAnim ?? 0, 0.9);
+      e.ghostAlerted = !!(flags & 4);
+      if (e.opThreatKind === 'skinwalker') e.disguised = !!(flags & 8);
+      if (e.opThreatKind === 'night_crawler') e.burrowed = !!(flags & 16);
+    }
+  }
+
+  private getNearestEnemyTarget(e: Enemy, isGroundOnly: boolean): { id: string; isLocal: boolean; x: number; y: number; dist: number } | null {
+    const myId = this.net.userId || 'local';
+    let best: { id: string; isLocal: boolean; x: number; y: number; dist: number } | null = null;
+    if (!this.dead && !this.isGuiUntargetable && !this.hasBuff('invis') && this.pvpProtectTimer <= 0 && (!this.isMounted || !isGroundOnly)) {
+      const d = Math.hypot(this.player.x - e.x, this.player.y - e.y);
+      if (d < e.aggroRange) best = { id: myId, isLocal: true, x: this.player.x, y: this.player.y, dist: d };
+    }
+    for (const rp of this.net.remotePlayers.values()) {
+      if (!rp.alive || rp.pvpProtected) continue;
+      if (rp.mountedDragonId && isGroundOnly) continue;
+      const d = Math.hypot(rp.x - e.x, rp.y - e.y);
+      if (d < e.aggroRange && (!best || d < best.dist)) {
+        best = { id: rp.id, isLocal: false, x: rp.x, y: rp.y, dist: d };
+      }
+    }
+    return best;
+  }
+
+  private handleBossAttackFxReceived(fx: BossAttackFxPayload) {
+    const e = this.world.enemies.find((w) => w.id === fx.enemyId);
+    if (e) {
+      if (fx.telegraphs?.length || fx.floatText) e.specialAnim = 1.0;
+      else e.attackAnim = 1.0;
+    }
+    if (fx.floatText) {
+      this.audio.playBossRoar();
+      this.spawnFloat(fx.x, fx.y - 26, fx.floatText, fx.floatColor || '#e879f9', 1.1);
+    }
+    if (fx.projs) {
+      for (const p of fx.projs) {
+        this.projectiles.push({
+          id: this.nextEntityId++, fromPlayer: false, kind: p.kind,
+          x: p.x, y: p.y, vx: p.vx, vy: p.vy,
+          damage: p.damage, crit: false, life: p.life, maxLife: p.life,
+          radius: p.radius, color: p.color, hitIds: new Set(),
+          forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0,
+          affliction: p.affliction
+        });
+      }
+    }
+    if (fx.telegraphs) {
+      for (const t of fx.telegraphs) {
+        this.telegraphs.push({
+          id: this.nextEntityId++, kind: t.kind,
+          x: t.x, y: t.y, radius: t.radius, timer: 0, duration: t.duration,
+          color: t.color, damage: t.damage, fromPlayer: false, affliction: t.affliction
+        });
+      }
+    }
+  }
+
+  private handleWorldEventReceived(ev: WorldEventSyncPayload) {
+    if (ev.kind === 'dynamic_enemies') {
+      if (ev.openedPropId !== undefined) {
+        const prop = this.world.props.find((p) => p.id === ev.openedPropId);
+        if (prop) prop.used = true;
+        this.world.props = this.world.props.filter((p) => p.id !== ev.openedPropId);
+      }
+      if (ev.triggeredDreadZoneId !== undefined && this.world.dreadZones) {
+        const z = this.world.dreadZones.find((dz) => dz.id === ev.triggeredDreadZoneId);
+        if (z) z.triggered = true;
+      }
+      if (ev.hazardId !== undefined && this.world.worldHazards) {
+        const h = this.world.worldHazards.find((hz) => hz.id === ev.hazardId);
+        if (h) { h.cooldown = ev.hazardCooldown ?? 20; h.active = false; h.charge = 0; }
+      }
+      if (ev.enemies?.length) {
+        this.applyDynamicEnemySnapshots(ev.enemies);
+        const first = ev.enemies[0];
+        if (first.chestBoss) {
+          this.audio.playBossRoar();
+          this.burstParticles(first.x, first.y - 10, '#ffd452', 20);
+        }
+      }
+      if (ev.toast) this.onToast(ev.toast, ev.toastCls);
+      this.onStateChange();
+    } else if (ev.kind === 'hazard_state' && this.world.worldHazards) {
+      const h = this.world.worldHazards.find((hz) => hz.id === ev.hazardId);
+      if (h) { h.active = ev.active; h.cooldown = ev.cooldown; h.charge = ev.charge; }
+    } else if (ev.kind === 'void_portal_close' && this.voidState.activePortal) {
+      const pid = this.voidState.activePortal.propId;
+      this.world.props = this.world.props.filter((p) => p.id !== pid);
+      this.voidState.activePortal = null;
+      this.onToast('The Void Breach Portal sealed itself.', 'void');
+    }
+  }
+
+  private handleSharedLootSpawned(loot: SharedLootPayload) {
+    if (this.groundLoot.some((l) => l.syncId === loot.syncId)) return;
+    this.groundLoot.push({
+      id: this.nextEntityId++, syncId: loot.syncId, kind: loot.kind,
+      x: loot.x, y: loot.y, z: 6, vz: 52, vx: 0, vy: 0,
+      item: loot.item, currency: loot.currency, amount: loot.amount,
+      gemId: loot.gemId, summonId: loot.summonId,
+      label: loot.label, color: loot.color, beamColor: loot.beamColor,
+      life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0,
+      ownerId: loot.ownerId, ownerTeamId: loot.ownerTeamId, ownerName: loot.ownerName,
+      isBossDrop: loot.isBossDrop, protectedUntil: loot.protectedUntil
+    });
+  }
+
+  private handleSharedLootClaimed(syncId: string) {
+    this.groundLoot = this.groundLoot.filter((l) => l.syncId !== syncId);
+  }
+
+  private emitSharedLoot(l: GroundLoot) {
+    if (!this.net.online || this.soloServerMode || !l.syncId) return;
+    if (l.kind === 'hp_globe' || l.kind === 'mana_globe') return;
+    this.net.broadcastSharedLoot({
+      syncId: l.syncId, fromId: this.net.userId, kind: l.kind,
+      x: Math.round(l.x), y: Math.round(l.y),
+      item: l.item, currency: l.currency, amount: l.amount,
+      gemId: l.gemId, summonId: l.summonId,
+      label: l.label, color: l.color, beamColor: l.beamColor,
+      ownerId: l.ownerId, ownerTeamId: l.ownerTeamId, ownerName: l.ownerName,
+      isBossDrop: l.isBossDrop, protectedUntil: l.protectedUntil
+    });
+  }
+
   getLocalWorldState(): ServerWorldState {
     const openedProps = this.world.props.filter((p) => p.used).map((p) => p.id);
     const slainBosses = this.world.enemies
@@ -758,6 +1050,27 @@ export class GameEngine {
     const ub = this.activeUltraBossId !== null
       ? this.world.enemies.find((e) => e.id === this.activeUltraBossId && !e.dead && e.isUltraMythical)
       : undefined;
+    const triggeredDreadZones = (this.world.dreadZones || []).filter((z) => z.triggered).map((z) => z.id);
+    const dynamicEnemies = this.world.enemies
+      .filter((e) => e.dynamicSpawn && !e.dead && !e.isUltraMythical)
+      .slice(0, 24)
+      .map((e) => this.serializeDynamicEnemy(e));
+    const enemyStates: EnemyBatchSyncTuple[] = this.world.enemies
+      .filter((e) => !e.dynamicSpawn && (e.dead || e.hp < e.maxHp || Math.abs(e.x - e.homeX) > 20 || Math.abs(e.y - e.homeY) > 20))
+      .slice(0, 96)
+      .map((e) => [e.id, Math.round(e.x), Math.round(e.y), Math.round(e.hp), e.facing, (e.dead ? 32 : 0) | (e.ghostAlerted ? 4 : 0)]);
+    const sharedLoot: SharedLootPayload[] = this.groundLoot
+      .filter((l) => !!l.syncId && l.kind !== 'hp_globe' && l.kind !== 'mana_globe')
+      .slice(0, 24)
+      .map((l) => ({
+        syncId: l.syncId!, fromId: this.net.userId, kind: l.kind as SharedLootPayload['kind'],
+        x: Math.round(l.x), y: Math.round(l.y),
+        item: l.item, currency: l.currency, amount: l.amount,
+        gemId: l.gemId, summonId: l.summonId,
+        label: l.label, color: l.color, beamColor: l.beamColor,
+        ownerId: l.ownerId, ownerTeamId: l.ownerTeamId, ownerName: l.ownerName,
+        isBossDrop: l.isBossDrop, protectedUntil: l.protectedUntil
+      }));
     return {
       openedProps,
       slainBosses,
@@ -768,7 +1081,14 @@ export class GameEngine {
         ? { id: ub.id, ultraBossId: ub.ultraBossId!, x: ub.x, y: ub.y, hp: ub.hp, maxHp: ub.maxHp, level: ub.level, damage: ub.damage }
         : null,
       lastUltraBossAt: this.lastUltraBossAt,
-      nextUltraBossAt: this.ultraBossSpawnAt
+      nextUltraBossAt: this.ultraBossSpawnAt,
+      triggeredDreadZones,
+      dynamicEnemies,
+      enemyStates,
+      activeVoidPortal: this.voidState.activePortal
+        ? { x: this.voidState.activePortal.x, y: this.voidState.activePortal.y, remaining: this.voidState.activePortal.remaining, sourceMapId: this.world.id }
+        : null,
+      sharedLoot
     };
   }
 
@@ -845,6 +1165,22 @@ export class GameEngine {
     }
     if (state.bossDefeated) {
       this.applyBossDefeatedState();
+    }
+    if (Array.isArray(state.triggeredDreadZones) && this.world.dreadZones) {
+      const dset = new Set(state.triggeredDreadZones);
+      for (const z of this.world.dreadZones) if (dset.has(z.id)) z.triggered = true;
+    }
+    if (Array.isArray(state.dynamicEnemies) && state.dynamicEnemies.length > 0) {
+      this.applyDynamicEnemySnapshots(state.dynamicEnemies);
+    }
+    if (Array.isArray(state.enemyStates) && state.enemyStates.length > 0) {
+      this.applyEnemyBatch(state.enemyStates);
+    }
+    if (state.activeVoidPortal && !this.voidState.activePortal && !this.voidState.inVoidRealm && state.activeVoidPortal.sourceMapId === this.world.id) {
+      this.handleRemoteVoidPortalSpawn({ ...state.activeVoidPortal, openedBy: 'Server' });
+    }
+    if (Array.isArray(state.sharedLoot)) {
+      for (const sl of state.sharedLoot) this.handleSharedLootSpawned(sl);
     }
     this.sessionShardStates.set(`${this.world.id}:${this.serverShard}`, this.getLocalWorldState());
   }
@@ -1124,15 +1460,14 @@ export class GameEngine {
     } else {
       needsClassSelect = true;
     }
-    const { shardId, isNewServer } = this.chooseLoginShard(targetMap);
-    this.serverShard = shardId;
-    this.enteredNewServerOnLogin = isNewServer;
+    this.serverShard = 1;
+    this.enteredNewServerOnLogin = false;
     this.sessionShardStates.clear();
 
     const fids = await fetchFriendIds(uid);
     this.net.friends = new Set(fids);
     if (!needsClassSelect) {
-      this.travelToMap(targetMap, false, { forceReload: true, isRelogin: true });
+      this.travelToMap(targetMap, false, { forceReload: true, isRelogin: true, skipNetJoin: true });
       void this.connectToPublicServer(targetMap);
     }
     this.onStateChange();
@@ -1182,12 +1517,11 @@ export class GameEngine {
       this.classLocked = false;
       needsClassSelect = true;
     }
-    const { shardId, isNewServer } = this.chooseLoginShard(targetMap);
-    this.serverShard = shardId;
-    this.enteredNewServerOnLogin = isNewServer;
+    this.serverShard = 1;
+    this.enteredNewServerOnLogin = false;
     this.sessionShardStates.clear();
     if (!needsClassSelect) {
-      this.travelToMap(targetMap, false, { forceReload: true, isRelogin: true });
+      this.travelToMap(targetMap, false, { forceReload: true, isRelogin: true, skipNetJoin: true });
       if (this.net.userId) void this.connectToPublicServer(targetMap);
     }
     return { needsClassSelect };
@@ -1216,7 +1550,7 @@ export class GameEngine {
       lockGuestClass(cls);
     }
     this.net.setMeta(this.mobileMode ? 'mobile' : 'pc', cls);
-    this.travelToMap('verdant_expanse', false, { forceReload: true, isRelogin: false });
+    this.travelToMap('verdant_expanse', false, { forceReload: true, isRelogin: false, skipNetJoin: true });
     if (!this.soloServerMode && this.net.userId) void this.connectToPublicServer('verdant_expanse');
     this.saveGame();
     this.onToast(
@@ -2120,10 +2454,21 @@ export class GameEngine {
 
     const sourceMapId = this.world.id;
     const sourceBossLv = MAPS[sourceMapId]?.bossLevel ?? 6;
-    const mod = rollMapModifier('rare');
+    // Deterministic Void Sanctum modifier & level so ALL players entering from the same map share the exact same Sanctum!
+    const detMod: MapModifier = {
+      id: `coop_void_${sourceMapId}`,
+      name: `Co-op Void Breach (Lv.${sourceBossLv})`,
+      rarity: 'rare',
+      packSizeMult: 1.15,
+      rarityMult: 1.55,
+      monsterDmgMult: 1.12,
+      monsterHpMult: 1.22,
+      xpMult: 1.45,
+      lines: ['Shared Co-op Void Sanctum', 'All players see identical bosses & drops']
+    };
     this.clearPlayerDebuffs();
     this.resetAfkState();
-    this.world = generateVoidSanctum(getFixedMapSeed('void_sanctum'), mod, this.level, sourceMapId);
+    this.world = generateVoidSanctum(getFixedMapSeed('void_sanctum') ^ getFixedMapSeed(sourceMapId), detMod, sourceBossLv + 2, sourceMapId);
     this.projectiles = [];
     this.telegraphs = [];
     this.groundZones = [];
@@ -2198,7 +2543,7 @@ export class GameEngine {
     });
   }
 
-  travelToMap(mapId: MapId, announce = true, opts?: { forceReload?: boolean; isRelogin?: boolean }) {
+  travelToMap(mapId: MapId, announce = true, opts?: { forceReload?: boolean; isRelogin?: boolean; skipNetJoin?: boolean }) {
     if (this.voidState.inVoidRealm) {
       this.onToast('Use the Cyan Escape Portal at Sanctum Entry (or defeat Azathul) to leave the Void Sanctum.', 'void');
       return;
@@ -2240,7 +2585,7 @@ export class GameEngine {
     this.seedAmbientParticles();
     this.audio.setScale(MAPS[mapId].musicScale);
     this.audio.setBossMusic(null);
-    if (!this.soloServerMode && this.net.online) {
+    if (!this.soloServerMode && this.net.online && !opts?.skipNetJoin) {
       this.net.joinMap(mapId, this.serverShard, !!opts?.isRelogin);
       this.net.updateServerPresence(mapId, this.level);
       void heartbeatPublicServer(this.net.userId, this.net.username, mapId, this.serverShard, this.mobileMode ? 'mobile' : 'pc', this.characterClass, this.level);
@@ -2765,26 +3110,38 @@ export class GameEngine {
     }
 
     if (!dn.isNight || !this.started || this.dead || this.isGuiUntargetable || this.world.id === 'void_sanctum') return;
-    if (Math.hypot(this.player.x - this.world.spawnX, this.player.y - this.world.spawnY) < 160) return;
+    // Only Map Host spawns Night Chasers & broadcasts them so all 1–8 players fight the exact same threats!
+    if (!this.isMapHost()) return;
+    const candidates: { x: number; y: number }[] = [];
+    if (Math.hypot(this.player.x - this.world.spawnX, this.player.y - this.world.spawnY) >= 160) {
+      candidates.push({ x: this.player.x, y: this.player.y });
+    }
+    for (const rp of this.net.remotePlayers.values()) {
+      if (rp.alive && Math.hypot(rp.x - this.world.spawnX, rp.y - this.world.spawnY) >= 160) {
+        candidates.push({ x: rp.x, y: rp.y });
+      }
+    }
+    if (candidates.length === 0) return;
 
     this.nightThreatSpawnTimer -= dt;
     const activeNightCount = this.world.enemies.filter((e) => !e.dead && e.isNightThreat).length;
     if (this.nightThreatSpawnTimer <= 0 && activeNightCount < 4) {
       this.nightThreatSpawnTimer = 14 + Math.random() * 6;
+      const anchor = candidates[Math.floor(Math.random() * candidates.length)];
       const ang = Math.random() * Math.PI * 2;
       const dist = 165 + Math.random() * 75;
       const maxX = this.world.width * 16 - 32;
       const maxY = this.world.height * 16 - 32;
-      const sx = Math.max(32, Math.min(maxX, this.player.x + Math.cos(ang) * dist));
-      const sy = Math.max(32, Math.min(maxY, this.player.y + Math.sin(ang) * dist));
+      const sx = Math.max(32, Math.min(maxX, anchor.x + Math.cos(ang) * dist));
+      const sy = Math.max(32, Math.min(maxY, anchor.y + Math.sin(ang) * dist));
       const mDef = MAPS[this.world.id] ?? MAPS.verdant_expanse;
-      const lv = Math.max(this.level, mDef.levelRange[0] + 2);
+      const lv = Math.max(mDef.levelRange[0] + 2, this.level);
       const r = Math.random();
       const gv = r < 0.5 ? 'phantom' : r < 0.8 ? 'banshee' : 'reaper';
       const baseHp = Math.round((85 + lv * 38) * (gv === 'reaper' ? 2.1 : gv === 'banshee' ? 1.4 : 1.0));
       const baseDmg = Math.round((14 + lv * 3.8) * (gv === 'reaper' ? 1.55 : gv === 'banshee' ? 1.25 : 1.1));
-      this.world.enemies.push({
-        id: this.nextEntityId++,
+      const spawned: Enemy = {
+        id: this.genSharedEnemyId(),
         archetype: 'ashen_wraith',
         name: gv === 'reaper' ? 'Nightmare Reaper' : gv === 'banshee' ? 'Nightfall Banshee' : 'Stalking Phantom',
         level: lv,
@@ -2797,10 +3154,17 @@ export class GameEngine {
         radius: gv === 'reaper' ? 12 : 9,
         aggroRange: 480, attackRange: gv === 'banshee' ? 95 : 22,
         attackCooldown: gv === 'reaper' ? 1.05 : 1.2, attackTimer: 0.4,
-        behavior: 'ghost', ghostVariant: gv, isNightThreat: true, ghostAlerted: false,
+        behavior: 'ghost', ghostVariant: gv, isNightThreat: true, ghostAlerted: false, dynamicSpawn: true,
         phaseTimer: 2.0, animTimer: 0, hitFlash: 0, chillTimer: 0, igniteTimer: 0,
         igniteDps: 0, shockTimer: 0, facing: 1, aiStateTimer: 0
-      });
+      };
+      this.world.enemies.push(spawned);
+      if (this.net.online && !this.soloServerMode) {
+        this.net.broadcastWorldEvent({
+          kind: 'dynamic_enemies', fromId: this.net.userId,
+          enemies: [this.serializeDynamicEnemy(spawned)]
+        });
+      }
     }
   }
 
@@ -4460,7 +4824,7 @@ export class GameEngine {
         this.recordWorldMutation({ openedPropId: p.id });
         if (Math.random() < 0.05) {
           this.world.props = this.world.props.filter((x) => x.id !== p.id);
-          this.spawnChestMimicBoss(p.x, p.y);
+          this.spawnChestMimicBoss(p.x, p.y, p.id);
           return;
         }
         this.audio.playLoot('rare');
@@ -4519,6 +4883,12 @@ export class GameEngine {
       });
       return;
     }
+    if (l.syncId && this.net.online && !this.soloServerMode) {
+      const isTeamSharedBossDrop = !!l.isBossDrop && !!this.net.teamId && l.ownerTeamId === this.net.teamId;
+      if (!isTeamSharedBossDrop) {
+        this.net.broadcastLootClaim(l.syncId);
+      }
+    }
     if (l.kind === 'summon_skill' && l.summonId) {
       this.groundLoot.splice(idx, 1);
       this.grantSummonSkill(l.summonId);
@@ -4564,12 +4934,14 @@ export class GameEngine {
     if (Math.random() < chance) {
       const amt = isBoss ? 10 + Math.floor(Math.random() * 41) : 3 + Math.floor(Math.random() * 3);
       const a = Math.random() * Math.PI * 2;
-      this.groundLoot.push({
-        id: this.nextEntityId++, kind: 'currency',
+      const gl: GroundLoot = {
+        id: this.nextEntityId++, syncId: this.genSyncLootId(), kind: 'currency',
         x, y, z: 5, vz: 66, vx: Math.cos(a) * 24, vy: Math.sin(a) * 24,
         currency: 'void_shard', amount: amt, label: `${amt}× Void Shards`,
         color: '#d97aff', beamColor: isBoss ? '#e879f9' : '#c026d3', life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0
-      });
+      };
+      this.groundLoot.push(gl);
+      this.emitSharedLoot(gl);
       this.audio.playLoot('currency');
     }
   }
@@ -4578,12 +4950,14 @@ export class GameEngine {
     const sid = SUMMON_ORDER[Math.floor(Math.random() * SUMMON_ORDER.length)];
     const def = SUMMON_SKILLS[sid];
     const a = Math.random() * Math.PI * 2;
-    this.groundLoot.push({
-      id: this.nextEntityId++, kind: 'summon_skill',
+    const gl: GroundLoot = {
+      id: this.nextEntityId++, syncId: this.genSyncLootId(), kind: 'summon_skill',
       x, y, z: 6, vz: 84, vx: Math.cos(a) * 28, vy: Math.sin(a) * 28,
       summonId: sid, label: `Tome: ${def.name}`, color: def.color, beamColor: def.color,
       life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0
-    });
+    };
+    this.groundLoot.push(gl);
+    this.emitSharedLoot(gl);
     this.audio.playLoot('summon');
   }
 
@@ -4609,41 +4983,46 @@ export class GameEngine {
       const color =
         item.rarity === 'unique' ? '#ef7f32' : item.rarity === 'rare' ? '#f5d76e' : item.rarity === 'magic' ? '#7ca4ff' : '#e2e8f0';
       const beam = item.rarity === 'unique' ? '#ff7b29' : undefined;
-      this.groundLoot.push({
-        id: this.nextEntityId++, kind: 'item',
+      const gl: GroundLoot = {
+        id: this.nextEntityId++, syncId: this.genSyncLootId(), kind: 'item',
         x, y, z: 4, vz: 48 + Math.random() * 16,
         vx: Math.cos(a) * (18 + Math.random() * 14), vy: Math.sin(a) * (18 + Math.random() * 14),
         item, label: item.name, color, beamColor: beam, life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0,
         ownerId: this.net.userId, ownerTeamId: this.net.teamId, ownerName: this.net.username,
         isBossDrop, protectedUntil: Date.now() + protectMs
-      });
+      };
+      this.groundLoot.push(gl);
+      this.emitSharedLoot(gl);
       this.audio.playLoot(item.rarity);
     }
 
-    if (isBossDrop && this.net.online && this.net.teamId && droppedItemsForTeam.length > 0) {
-      this.net.broadcastBossDrop(x, y, itemLv, droppedItemsForTeam);
-    }
+    // Shared loot already synced to all players via emitSharedLoot(gl) above!
+    void droppedItemsForTeam;
 
     if (guaranteedRare || Math.random() < 0.36 * mapR) {
       const cr = Math.random();
       const curr: CurrencyType = cr < 0.18 ? 'chaos' : cr < 0.46 ? 'alchemy' : 'transmutation';
       const a = Math.random() * Math.PI * 2;
-      this.groundLoot.push({
-        id: this.nextEntityId++, kind: 'currency',
+      const gl: GroundLoot = {
+        id: this.nextEntityId++, syncId: this.genSyncLootId(), kind: 'currency',
         x, y, z: 4, vz: 62, vx: Math.cos(a) * 26, vy: Math.sin(a) * 26,
         currency: curr, amount: 1, label: CURRENCY_INFO[curr].short,
         color: '#e0be7c', beamColor: curr === 'chaos' ? '#e8c468' : undefined, life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0
-      });
+      };
+      this.groundLoot.push(gl);
+      this.emitSharedLoot(gl);
     }
 
     if (Math.random() < (guaranteedRare ? 0.42 : 0.08)) {
       const gemId = ALL_SUPPORT_GEM_IDS[Math.floor(Math.random() * ALL_SUPPORT_GEM_IDS.length)];
       const a = Math.random() * Math.PI * 2;
-      this.groundLoot.push({
-        id: this.nextEntityId++, kind: 'gem',
+      const gl: GroundLoot = {
+        id: this.nextEntityId++, syncId: this.genSyncLootId(), kind: 'gem',
         x, y, z: 4, vz: 72, vx: Math.cos(a) * 28, vy: Math.sin(a) * 28,
         gemId, label: `${SUPPORT_GEMS[gemId].shortTag} Gem`, color: '#48d1b5', beamColor: '#48d1b5', life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0
-      });
+      };
+      this.groundLoot.push(gl);
+      this.emitSharedLoot(gl);
     }
   }
 
@@ -5374,8 +5753,11 @@ export class GameEngine {
         this.world.props = this.world.props.filter((p) => p.id !== pid);
         this.voidState.activePortal = null;
         this.onToast('The Void Breach Portal sealed itself.', 'void');
+        if (this.net.online && !this.soloServerMode && this.isMapHost()) {
+          this.net.broadcastWorldEvent({ kind: 'void_portal_close', fromId: this.net.userId });
+        }
       }
-    } else {
+    } else if (this.isMapHost()) {
       this.voidState.nextSpawnTimer -= dt;
       if (this.voidState.nextSpawnTimer <= 0) {
         this.triggerVoidBreach(false);
@@ -5880,10 +6262,9 @@ export class GameEngine {
           if (pr.affliction) this.applyPlayerAffliction(pr.affliction);
           hit = true;
         }
-        // Co-op multi-player AoE / boss orb projectile hit check for remote players!
+        // Visual impact on remote players (peers simulate damage from boss_attack_fx directly — no double hit!)
         const isAoEOrb = pr.kind === 'spore' || pr.kind === 'void_orb';
         if (this.net.online && (!hit || isAoEOrb)) {
-          const auth = this.isAreaAuthority(pr.x, pr.y, 400);
           for (const rp of this.net.remotePlayers.values()) {
             if (!rp.alive || rp.pvpProtected) continue;
             const rKey = this.remoteHitKey(rp.id);
@@ -5892,7 +6273,6 @@ export class GameEngine {
               pr.hitIds.add(rKey);
               rp.hitFlash = 0.16;
               this.burstParticles(rp.x, rp.y - 6, pr.color, 5);
-              if (auth) this.net.broadcastBossHit(rp.id, 'Boss Projectile', pr.damage, pr.affliction);
               if (!isAoEOrb) { hit = true; break; }
             }
           }
@@ -5925,15 +6305,13 @@ export class GameEngine {
             this.damagePlayer(tg.damage);
             if (tg.affliction) this.applyPlayerAffliction(tg.affliction);
           }
-          // Multi-player AoE telegraph hits ALL remote players inside the radius!
+          // Visual hit flash on remote players (each peer takes damage directly from boss_attack_fx — no double hit!)
           if (tg.damage > 0 && this.net.online) {
-            const auth = this.isAreaAuthority(tg.x, tg.y, 380);
             for (const rp of this.net.remotePlayers.values()) {
               if (!rp.alive || rp.pvpProtected) continue;
               if (Math.hypot(rp.x - tg.x, rp.y - tg.y) <= tg.radius) {
                 rp.hitFlash = 0.16;
                 this.burstParticles(rp.x, rp.y - 6, tg.color, 6);
-                if (auth) this.net.broadcastBossHit(rp.id, 'Boss AoE', tg.damage, tg.affliction);
               }
             }
           }
@@ -6007,8 +6385,13 @@ export class GameEngine {
     // Wilderness Jumpscare Ambient Horror Director
     this.updateWildernessJumpscareSystem(dt);
 
-    // Update Enemies (spatially culled for locked 60 FPS on 10x maps!)
+    // Update Enemies (spatially culled + authoritative live sync across 1–8 players!)
     this.activeBoss = null;
+    const syncActive = this.net.online && !this.soloServerMode && this.net.remotePlayers.size > 0;
+    const enemyBatch: EnemyBatchSyncTuple[] = [];
+    this.enemyBatchTimer += dt;
+    const shouldSendBatch = syncActive && this.enemyBatchTimer >= 0.1;
+
     for (const e of this.world.enemies) {
       if (e.dead || e.dormant) continue;
       if (Math.abs(this.player.x - e.x) > 560 || Math.abs(this.player.y - e.y) > 560) continue;
@@ -6018,6 +6401,25 @@ export class GameEngine {
       e.shockTimer = Math.max(0, e.shockTimer - dt);
       if (e.attackAnim && e.attackAnim > 0) e.attackAnim = Math.max(0, e.attackAnim - dt * 2.4);
       if (e.specialAnim && e.specialAnim > 0) e.specialAnim = Math.max(0, e.specialAnim - dt * 1.4);
+
+      const d = Math.hypot(this.player.x - e.x, this.player.y - e.y);
+      if ((e.rarity === 'elite_boss' || e.rarity === 'miniboss') && d < 250 && !(e.stealthCloak && !e.ghostAlerted)) {
+        if (!this.activeBoss || e.rarity === 'elite_boss') this.activeBoss = e;
+      }
+
+      const isAuth = !syncActive || this.isEnemyAuthority(e);
+      if (!isAuth) {
+        // Non-authoritative peer: smoothly interpolate toward authoritative host position!
+        const tx = e.netTargetX ?? e.x;
+        const ty = e.netTargetY ?? e.y;
+        const k = Math.min(1, dt * 12);
+        e.vx = (tx - e.x) * k / Math.max(0.008, dt);
+        e.vy = (ty - e.y) * k / Math.max(0.008, dt);
+        e.x += (tx - e.x) * k;
+        e.y += (ty - e.y) * k;
+        continue;
+      }
+
       if (e.igniteTimer > 0) {
         e.igniteTimer -= dt; e.hp -= e.igniteDps * dt;
         if (Math.random() < 0.14) this.burstParticles(e.x, e.y - 8, '#ff7e30', 1);
@@ -6029,8 +6431,7 @@ export class GameEngine {
         if (e.hp <= 0) { this.killEnemy(e); continue; }
       }
 
-      const d = Math.hypot(this.player.x - e.x, this.player.y - e.y);
-      if (d > 420) continue;
+      if (d > 420 && !syncActive) continue;
       if (e.stealthCloak && !e.ghostAlerted && !this.isGuiUntargetable && !this.hasBuff('invis') && d < 125) {
         e.ghostAlerted = true;
         e.aggroRange = 285;
@@ -6116,11 +6517,14 @@ export class GameEngine {
       const bossActive = !!(bossCtx && bossCtx.primary);
 
       const isGroundOnly = e.behavior === 'melee' || e.behavior === 'hop' || e.behavior === 'charge';
-      const canTargetFlying = !this.isMounted || !isGroundOnly;
-      if (bossActive || (canTargetFlying && !this.isGuiUntargetable && !this.hasBuff('invis') && d < e.aggroRange)) {
-        const ang = bossActive
-          ? Math.atan2(bossCtx!.primary!.y - e.y, bossCtx!.primary!.x - e.x)
-          : Math.atan2(this.player.y - e.y, this.player.x - e.x);
+      const nearestTgt = bossActive ? null : this.getNearestEnemyTarget(e, isGroundOnly);
+      const tgtX = bossActive ? bossCtx!.primary!.x : nearestTgt ? nearestTgt.x : this.player.x;
+      const tgtY = bossActive ? bossCtx!.primary!.y : nearestTgt ? nearestTgt.y : this.player.y;
+      const prevEnemyProjLen = this.projectiles.length;
+      const prevEnemyTeleLen = this.telegraphs.length;
+      if (bossActive || nearestTgt) {
+        const ang = Math.atan2(tgtY - e.y, tgtX - e.x);
+        const effD = bossActive ? bossCtx!.primary!.dist : nearestTgt!.dist;
         e.facing = Math.cos(ang) < 0 ? -1 : 1;
 
         if (e.behavior === 'ranged' || e.behavior === 'caster') {
@@ -6373,13 +6777,14 @@ export class GameEngine {
                 const addCnt = isVoidBoss ? 3 : 2;
                 const tid = e.territory;
                 const tDef = TERRITORIES[tid];
+                const spawnedBossAdds: Enemy[] = [];
                 for (let i = 0; i < addCnt; i++) {
                   const a = (i / addCnt) * Math.PI * 2 + Math.random();
                   const sx = e.x + Math.cos(a) * 44;
                   const sy = e.y + Math.sin(a) * 44;
                   const arch = isVoidBoss ? 'void_stalker' : (tDef.enemies[i % tDef.enemies.length] ?? 'skeleton');
-                  this.world.enemies.push({
-                    id: this.nextEntityId++, archetype: arch,
+                  const bAdd: Enemy = {
+                    id: this.genSharedEnemyId(), archetype: arch, dynamicSpawn: true,
                     name: isVoidBoss ? 'Void Acolyte' : 'Boss Guard',
                     level: Math.max(1, e.level - 1), rarity: 'magic',
                     mods: i === 0 ? ['Nightmare', 'Volatile'] : ['Stalker'],
@@ -6389,6 +6794,14 @@ export class GameEngine {
                     aggroRange: 260, attackRange: 18, attackCooldown: 1.0, attackTimer: 0.4,
                     behavior: 'charge', animTimer: 0, hitFlash: 0, chillTimer: 0, igniteTimer: 0,
                     igniteDps: 0, shockTimer: 0, facing: 1, aiStateTimer: 0
+                  };
+                  this.world.enemies.push(bAdd);
+                  spawnedBossAdds.push(bAdd);
+                }
+                if (this.net.online && !this.soloServerMode) {
+                  this.net.broadcastWorldEvent({
+                    kind: 'dynamic_enemies', fromId: this.net.userId,
+                    enemies: spawnedBossAdds.map((a) => this.serializeDynamicEnemy(a))
                   });
                 }
                 this.telegraphs.push({
@@ -6525,7 +6938,11 @@ export class GameEngine {
               if (hitCount % 3 === 0) this.applyPlayerAffliction({ kind: 'silenced', duration: 2.0 });
             } else {
               this.damagePlayer(e.damage);
+              if (nearestTgt && !nearestTgt.isLocal && syncActive) {
+                this.net.broadcastBossHit(nearestTgt.id, e.name, e.damage);
+              }
             }
+            void effD;
           }
           // Enemies can also strike nearby summons (killing one triggers 45s CD immediately!)
           if (e.attackTimer <= 0.15) {
@@ -6562,6 +6979,42 @@ export class GameEngine {
           e.x = res.x; e.y = res.y;
         }
       }
+
+      // Broadcast newly emitted enemy projectiles & telegraphs so ALL players dodge & fight the exact same attack!
+      if (syncActive && (this.projectiles.length > prevEnemyProjLen || this.telegraphs.length > prevEnemyTeleLen)) {
+        const outProjs = this.projectiles.slice(prevEnemyProjLen).filter((p) => !p.fromPlayer).slice(0, 18).map((p) => ({
+          kind: p.kind, x: Math.round(p.x), y: Math.round(p.y),
+          vx: Math.round(p.vx), vy: Math.round(p.vy),
+          damage: p.damage, life: p.life, radius: p.radius, color: p.color, affliction: p.affliction
+        }));
+        const outTeles = this.telegraphs.slice(prevEnemyTeleLen).filter((t) => !t.fromPlayer).slice(0, 12).map((t) => ({
+          kind: t.kind, x: Math.round(t.x), y: Math.round(t.y),
+          radius: t.radius, duration: t.duration, color: t.color, damage: t.damage, affliction: t.affliction
+        }));
+        if (outProjs.length > 0 || outTeles.length > 0) {
+          this.net.broadcastBossAttackFx({
+            enemyId: e.id, x: Math.round(e.x), y: Math.round(e.y),
+            projs: outProjs.length ? outProjs : undefined,
+            telegraphs: outTeles.length ? outTeles : undefined
+          });
+        }
+      }
+
+      // Collect compact enemy state tuple for 10 Hz live multiplayer batch sync
+      if (shouldSendBatch && enemyBatch.length < 32) {
+        const flags =
+          ((e.attackAnim ?? 0) > 0.3 ? 1 : 0) |
+          ((e.specialAnim ?? 0) > 0.3 ? 2 : 0) |
+          (e.ghostAlerted ? 4 : 0) |
+          (e.disguised ? 8 : 0) |
+          (e.burrowed ? 16 : 0) |
+          (e.dead ? 32 : 0);
+        enemyBatch.push([e.id, Math.round(e.x), Math.round(e.y), Math.round(e.hp), e.facing, flags]);
+      }
+    }
+    if (shouldSendBatch) {
+      this.enemyBatchTimer = 0;
+      if (enemyBatch.length > 0) this.net.broadcastEnemyBatch(enemyBatch);
     }
 
     // Interact prompt
@@ -6737,6 +7190,18 @@ export class GameEngine {
       }
     }
     if (seraphHealing) this.addBuff('seraph_grace', 'Seraph Grace', 0.4, '#f5d26a');
+    if (this.net.online && !this.soloServerMode && this.summonUnits.length > 0) {
+      this.summonsSyncTimer += dt;
+      if (this.summonsSyncTimer >= 0.2) {
+        this.summonsSyncTimer = 0;
+        this.net.broadcastSummonsSync(
+          this.summonUnits.filter((u) => !u.dead).slice(0, 12).map((u) => ({
+            id: u.id, skillId: u.skillId, x: Math.round(u.x), y: Math.round(u.y),
+            facing: u.facing, hp: Math.round(u.hp), maxHp: Math.round(u.maxHp)
+          }))
+        );
+      }
+    }
   }
 
   private updateGroundZones(dt: number) {
@@ -7008,7 +7473,7 @@ export class GameEngine {
       });
     }
 
-    // Autonomous Summon Units
+    // Autonomous Summon Units (local + remote players' legions!)
     for (const u of this.summonUnits) {
       if (u.dead) continue;
       drawList.push({
@@ -7024,6 +7489,25 @@ export class GameEngine {
           ctx.restore();
         }
       });
+    }
+    for (const units of this.net.remoteSummons.values()) {
+      for (const u of units) {
+        if (u.x < cx - 32 || u.x > cx + this.logicalW + 32 || u.y < cy - 32 || u.y > cy + this.logicalH + 32) continue;
+        drawList.push({
+          y: u.y,
+          draw: () => {
+            const frames = this.sprites.summons[u.skillId];
+            if (!frames) return;
+            const spr = frames[Math.floor(this.time * 6 + u.id) % 2];
+            ctx.save();
+            ctx.globalAlpha = 0.9;
+            ctx.translate(Math.round(u.x - cx), Math.round(u.y - cy));
+            if (u.facing < 0) ctx.scale(-1, 1);
+            ctx.drawImage(spr, -Math.round(spr.width / 2), -spr.height + 3);
+            ctx.restore();
+          }
+        });
+      }
     }
 
     // Enemies — Three.js 3D models render on #three-canvas; 2D canvas keeps ground shadow / ring & graceful fallback!
@@ -7702,12 +8186,20 @@ export class GameEngine {
       const sx = Math.max(48, Math.min(this.world.width * 16 - 48, this.player.x + Math.cos(behindAng) * 76));
       const sy = Math.max(48, Math.min(this.world.height * 16 - 48, this.player.y + Math.sin(behindAng) * 76));
       const amb = makeOpThreatEntity(
-        this.nextEntityId++, okind, sx, sy, getTerritoryAt(this.world, sx, sy),
+        this.genSharedEnemyId(), okind, sx, sy, getTerritoryAt(this.world, sx, sy),
         mDef, this.world.modifier, Math.random, Math.floor((mDef.order ?? 0) / 8)
       );
       amb.disguised = false;
       amb.ghostAlerted = true;
+      amb.dynamicSpawn = true;
       this.world.enemies.push(amb);
+      if (this.net.online && !this.soloServerMode) {
+        this.net.broadcastWorldEvent({
+          kind: 'dynamic_enemies', fromId: this.net.userId,
+          enemies: [this.serializeDynamicEnemy(amb)],
+          toast: `☠ WILDERNESS AMBUSH: ${amb.name} emerged!`, toastCls: 'unique'
+        });
+      }
       this.onToast(`☠ WILDERNESS AMBUSH: ${amb.name} emerged behind you!`, 'unique');
     }
   }
@@ -7756,6 +8248,9 @@ export class GameEngine {
               this.burstParticles(this.player.x, this.player.y - 6, '#ef4444', 24);
               this.spawnFloat(this.player.x, this.player.y - 28, 'BLOOD-EYE BEAM!', '#ef4444', 1.2);
               h.active = false; h.charge = 0; h.cooldown = 5.2;
+              if (this.net.online && !this.soloServerMode) {
+                this.net.broadcastWorldEvent({ kind: 'hazard_state', fromId: this.net.userId, hazardId: h.id, active: false, cooldown: h.cooldown, charge: 0 });
+              }
             }
           }
         }
@@ -7769,10 +8264,19 @@ export class GameEngine {
           this.applyPlayerAffliction({ kind: 'dizziness', duration: 3.5 });
           this.applyPlayerAffliction({ kind: 'blindness', duration: 3.0 });
           const clone = makeOpThreatEntity(
-            this.nextEntityId++, 'mirror_clone', h.x, h.y + 12, getTerritoryAt(this.world, h.x, h.y),
+            this.genSharedEnemyId(), 'mirror_clone', h.x, h.y + 12, getTerritoryAt(this.world, h.x, h.y),
             mDef, this.world.modifier, Math.random, Math.floor((mDef.order ?? 0) / 8)
           );
+          clone.dynamicSpawn = true;
           this.world.enemies.push(clone);
+          if (this.net.online && !this.soloServerMode) {
+            this.net.broadcastWorldEvent({
+              kind: 'dynamic_enemies', fromId: this.net.userId,
+              hazardId: h.id, hazardCooldown: 28,
+              enemies: [this.serializeDynamicEnemy(clone)],
+              toast: '☠ THE CURSED MIRROR SHATTERED — Dread Doppelgänger spawned!', toastCls: 'unique'
+            });
+          }
           this.onToast('☠ THE CURSED MIRROR SHATTERED — Dread Doppelgänger spawned!', 'unique');
         }
       } else if (h.kind === 'soul_gallows') {
@@ -7797,6 +8301,9 @@ export class GameEngine {
             this.addShake(0.35, 3.8);
             this.burstParticles(this.player.x, this.player.y - 8, '#ef4444', 20);
             h.active = false; h.charge = 0; h.cooldown = 9.0;
+            if (this.net.online && !this.soloServerMode) {
+              this.net.broadcastWorldEvent({ kind: 'hazard_state', fromId: this.net.userId, hazardId: h.id, active: false, cooldown: h.cooldown, charge: 0 });
+            }
           }
         }
       } else if (h.kind === 'void_fissure') {
@@ -7852,14 +8359,15 @@ export class GameEngine {
     }
   }
 
-  private spawnChestMimicBoss(x: number, y: number) {
+  private spawnChestMimicBoss(x: number, y: number, openedPropId?: number) {
     const mapLv = Math.max(this.level, MAPS[this.world.id]?.levelRange[1] ?? 6);
     const hpScale = 1 + Math.max(0, mapLv - 10) * 0.14 + Math.pow(Math.max(0, mapLv - 15), 1.2) * 0.04;
     const maxHp = Math.round((420 + mapLv * 95) * 0.9 * hpScale * this.world.modifier.monsterHpMult);
     const damage = Math.round((24 + mapLv * 4.8) * 0.9 * (1 + Math.max(0, mapLv - 12) * 0.06) * this.world.modifier.monsterDmgMult);
-    this.world.enemies.push({
-      id: this.nextEntityId++,
+    const mimic: Enemy = {
+      id: this.genSharedEnemyId(),
       chestBoss: true,
+      dynamicSpawn: true,
       archetype: 'boss_ignis',
       name: 'Gilded Devourer (Chest Boss)',
       level: mapLv + 2,
@@ -7871,7 +8379,16 @@ export class GameEngine {
       speed: 58, radius: 20, aggroRange: 340, attackRange: 30, attackCooldown: 1.05, attackTimer: 0.45,
       behavior: 'boss', bossPhaseTimer: 2.2, bossPattern: 0,
       animTimer: 0, hitFlash: 0, chillTimer: 0, igniteTimer: 0, igniteDps: 0, shockTimer: 0, facing: 1, aiStateTimer: 0
-    });
+    };
+    this.world.enemies.push(mimic);
+    if (this.net.online && !this.soloServerMode) {
+      this.net.broadcastWorldEvent({
+        kind: 'dynamic_enemies', fromId: this.net.userId,
+        openedPropId,
+        enemies: [this.serializeDynamicEnemy(mimic)],
+        toast: '☠ THE CHEST IS ALIVE! Gilded Devourer awakens!', toastCls: 'unique'
+      });
+    }
     this.audio.playMawSnap();
     this.audio.playBossRoar();
     this.audio.playHorrorShriek();
@@ -8302,6 +8819,7 @@ export class GameEngine {
     const tDef = TERRITORIES[tid];
     const mLv = Math.max(tDef.levelRange[1], MAPS[this.world.id]?.levelRange[0] ?? 1);
     const count = 5;
+    const spawnedAdds: Enemy[] = [];
     for (let i = 0; i < count; i++) {
       const a = (i / count) * Math.PI * 2;
       const sx = this.player.x + Math.cos(a) * 115;
@@ -8312,8 +8830,8 @@ export class GameEngine {
       const rHp = isHunter ? 2.6 : 1.4;
       const maxHp = Math.round((48 + eLv * 12) * rHp * (1 + Math.max(0, eLv - 15) * 0.08));
       const dmg = Math.round((11 + eLv * 2.2) * (isHunter ? 1.4 : 1.1));
-      this.world.enemies.push({
-        id: this.nextEntityId++, archetype: arch,
+      const add: Enemy = {
+        id: this.genSharedEnemyId(), archetype: arch, dynamicSpawn: true,
         name: isHunter ? `Nightmare ${arch.replace(/_/g, ' ')}` : `Ambush Stalker`,
         level: eLv, rarity: isHunter ? 'rare' : 'magic',
         mods: isHunter ? ['Nightmare', 'Volatile'] : ['Stalker'],
@@ -8322,6 +8840,16 @@ export class GameEngine {
         radius: isHunter ? 10 : 8, aggroRange: 280, attackRange: 18, attackCooldown: 1.0, attackTimer: 0.3,
         behavior: 'charge', animTimer: 0, hitFlash: 0, chillTimer: 0, igniteTimer: 0, igniteDps: 0,
         shockTimer: 0, facing: 1, aiStateTimer: 0
+      };
+      this.world.enemies.push(add);
+      spawnedAdds.push(add);
+    }
+    if (this.net.online && !this.soloServerMode) {
+      this.net.broadcastWorldEvent({
+        kind: 'dynamic_enemies', fromId: this.net.userId,
+        triggeredDreadZoneId: zone.id,
+        enemies: spawnedAdds.map((a) => this.serializeDynamicEnemy(a)),
+        toast: `⚠ DREAD AMBUSH: ${zone.label} — Nightmares surge from the dark!`, toastCls: 'void'
       });
     }
   }

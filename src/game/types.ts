@@ -424,6 +424,9 @@ export interface Enemy {
   isNightThreat?: boolean;
   attackAnim?: number;
   specialAnim?: number;
+  netTargetX?: number;
+  netTargetY?: number;
+  dynamicSpawn?: boolean;
 }
 
 export interface WorldProp {
@@ -593,6 +596,7 @@ export interface GroundLoot {
   isBossDrop?: boolean;
   protectedUntil?: number; // epoch ms
   worldDropId?: string; // persistent Supabase world_drops UUID (combat-log drop)
+  syncId?: string; // unique shared-map loot ID for live pickup sync
   _cachedLabel?: string;
   _cachedW?: number;
 }
@@ -887,6 +891,132 @@ export interface WorldDropPayloadItem {
   amount?: number;
 }
 
+export interface DynamicEnemySnapshot {
+  id: number;
+  archetype: EnemyArchetype;
+  name: string;
+  level: number;
+  rarity: EnemyRarity;
+  mods: string[];
+  territory: TerritoryId;
+  x: number;
+  y: number;
+  homeX: number;
+  homeY: number;
+  hp: number;
+  maxHp: number;
+  damage: number;
+  speed: number;
+  radius: number;
+  aggroRange: number;
+  attackRange: number;
+  attackCooldown: number;
+  behavior: Enemy['behavior'];
+  ghostVariant?: GhostVariant;
+  stealthCloak?: boolean;
+  ghostAlerted?: boolean;
+  chestBoss?: boolean;
+  opThreatKind?: OpThreatKind;
+  disguised?: boolean;
+  burrowed?: boolean;
+  isNightThreat?: boolean;
+  ultraBossId?: UltraBossId;
+  isUltraMythical?: boolean;
+}
+
+// [id, x, y, hp, facing, flags] (flags: 1=attackAnim, 2=specialAnim, 4=ghostAlerted, 8=disguised, 16=burrowed, 32=dead)
+export type EnemyBatchSyncTuple = [number, number, number, number, number, number];
+
+export interface BossAttackFxPayload {
+  fromId: string;
+  enemyId: number;
+  floatText?: string;
+  floatColor?: string;
+  x: number;
+  y: number;
+  projs?: Array<{
+    kind: Projectile['kind'];
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    damage: number;
+    life: number;
+    radius: number;
+    color: string;
+    affliction?: PlayerAfflictionPayload;
+  }>;
+  telegraphs?: Array<{
+    kind: Telegraph['kind'];
+    x: number;
+    y: number;
+    radius: number;
+    duration: number;
+    color: string;
+    damage: number;
+    affliction?: PlayerAfflictionPayload;
+  }>;
+}
+
+export interface SharedLootPayload {
+  syncId: string;
+  fromId: string;
+  kind: 'item' | 'currency' | 'gem' | 'summon_skill';
+  x: number;
+  y: number;
+  item?: EquipmentItem;
+  currency?: CurrencyType;
+  amount?: number;
+  gemId?: SupportGemId;
+  summonId?: SummonSkillId;
+  label: string;
+  color: string;
+  beamColor?: string;
+  ownerId?: string;
+  ownerTeamId?: string | null;
+  ownerName?: string;
+  isBossDrop?: boolean;
+  protectedUntil?: number;
+}
+
+export type WorldEventSyncPayload =
+  | {
+      kind: 'dynamic_enemies';
+      fromId: string;
+      enemies: DynamicEnemySnapshot[];
+      toast?: string;
+      toastCls?: string;
+      openedPropId?: number;
+      triggeredDreadZoneId?: number;
+      hazardId?: number;
+      hazardCooldown?: number;
+    }
+  | {
+      kind: 'hazard_state';
+      fromId: string;
+      hazardId: number;
+      active: boolean;
+      cooldown: number;
+      charge: number;
+    }
+  | {
+      kind: 'void_portal_close';
+      fromId: string;
+    };
+
+export interface RemoteSummonSnapshot {
+  ownerId: string;
+  units: Array<{
+    id: number;
+    skillId: SummonSkillId;
+    x: number;
+    y: number;
+    facing: number;
+    hp: number;
+    maxHp: number;
+  }>;
+}
+
 export interface ServerWorldState {
   openedProps: number[];
   slainBosses: number[];
@@ -905,6 +1035,11 @@ export interface ServerWorldState {
   } | null;
   lastUltraBossAt?: number;
   nextUltraBossAt?: number;
+  triggeredDreadZones?: number[];
+  dynamicEnemies?: DynamicEnemySnapshot[];
+  enemyStates?: EnemyBatchSyncTuple[];
+  activeVoidPortal?: { x: number; y: number; remaining: number; sourceMapId: MapId } | null;
+  sharedLoot?: SharedLootPayload[];
 }
 
 export interface EnemyHitSyncPayload {

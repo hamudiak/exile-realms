@@ -1,7 +1,7 @@
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { TEAM_COLORS } from './mapCatalog';
 import { supabase } from './supabase';
-import { CharacterClass, ChatMessagePayload, CurrencyType, DragonId, EnemyHitSyncPayload, EnemyKillSyncPayload, EnemyRespawnSyncPayload, EquipmentItem, MapId, PlayerAfflictionPayload, PlayerPlatform, RemotePlayer, RemoteSkillFxPayload, ServerPlayerInfo, ServerWorldState, SocialRequest, TeamMemberVitals, TeamSupportPayload, TradeOffer, UltraBossSpawnPayload } from './types';
+import { BossAttackFxPayload, CharacterClass, ChatMessagePayload, CurrencyType, DragonId, EnemyBatchSyncTuple, EnemyHitSyncPayload, EnemyKillSyncPayload, EnemyRespawnSyncPayload, EquipmentItem, MapId, PlayerAfflictionPayload, PlayerPlatform, RemotePlayer, RemoteSkillFxPayload, RemoteSummonSnapshot, ServerPlayerInfo, ServerWorldState, SharedLootPayload, SocialRequest, TeamMemberVitals, TeamSupportPayload, TradeOffer, UltraBossSpawnPayload, WorldEventSyncPayload } from './types';
 
 export interface NetCallbacks {
   onToast: (msg: string, cls?: string) => void;
@@ -38,8 +38,15 @@ export interface NetCallbacks {
   onEnemyKillReceived: (data: EnemyKillSyncPayload) => void;
   onEnemyRespawnReceived: (data: EnemyRespawnSyncPayload) => void;
   onUltraBossSpawnReceived: (data: UltraBossSpawnPayload) => void;
+  onEnemyBatchReceived: (tuples: EnemyBatchSyncTuple[]) => void;
+  onBossAttackFxReceived: (fx: BossAttackFxPayload) => void;
+  onWorldEventReceived: (ev: WorldEventSyncPayload) => void;
+  onSharedLootSpawned: (loot: SharedLootPayload) => void;
+  onSharedLootClaimed: (syncId: string, byId: string) => void;
+  onRemoteSummonsReceived: (snap: RemoteSummonSnapshot) => void;
   onWorldStateSyncReceived: (state: ServerWorldState) => void;
   getLocalWorldState: () => ServerWorldState;
+  isMapHost: () => boolean;
   onStateChange: () => void;
 }
 
@@ -52,6 +59,10 @@ export class NetManager {
   currentShard = 1;
   channel: RealtimeChannel | null = null;
   remotePlayers = new Map<string, RemotePlayer>();
+  remoteSummons = new Map<string, RemoteSummonSnapshot['units']>();
+  private lastBatchSent = 0;
+  private lastSummonsSent = 0;
+  private syncedFromPeers = false;
 
   // Social / PvP / Team state (session-scoped for Ally & Enemy flags!)
   friends = new Set<string>();
@@ -524,6 +535,7 @@ export class NetManager {
     this.channel = null;
     try {
       this.remotePlayers.clear();
+      this.remoteSummons.clear();
       await ch.send({ type: 'broadcast', event: 'leave', payload: { id: this.userId } });
       await ch.untrack();
     } catch { /* ignore */ }
@@ -538,6 +550,8 @@ export class NetManager {
     this.currentMap = mapId;
     this.currentShard = shardId;
     this.remotePlayers.clear();
+    this.remoteSummons.clear();
+    this.syncedFromPeers = false;
 
     const ch = supabase.channel(`map:${mapId}:shard:${shardId}`, {
       config: { broadcast: { self: false }, presence: { key: this.userId } }
@@ -601,11 +615,19 @@ export class NetManager {
           anim: 0,
           hitFlash: 0
         });
+        // Safety-net sync if we didn't catch an existing peer during initial presence grace window
+        if (!this.syncedFromPeers && this.remotePlayers.size === 1) {
+          this.syncedFromPeers = true;
+          this.requestWorldSync();
+        }
       }
     });
 
     ch.on('broadcast', { event: 'leave' }, ({ payload }) => {
-      if (payload?.id) this.remotePlayers.delete(payload.id);
+      if (payload?.id) {
+        this.remotePlayers.delete(payload.id);
+        this.remoteSummons.delete(payload.id);
+      }
     });
 
     ch.on('broadcast', { event: 'req' }, ({ payload }) => {
@@ -750,8 +772,41 @@ export class NetManager {
       this.cb.onUltraBossSpawnReceived(payload as UltraBossSpawnPayload);
     });
 
+    ch.on('broadcast', { event: 'enemy_batch' }, ({ payload }) => {
+      if (!payload || payload.fromId === this.userId || !Array.isArray(payload.tuples)) return;
+      this.cb.onEnemyBatchReceived(payload.tuples as EnemyBatchSyncTuple[]);
+    });
+
+    ch.on('broadcast', { event: 'boss_attack_fx' }, ({ payload }) => {
+      if (!payload || payload.fromId === this.userId) return;
+      this.cb.onBossAttackFxReceived(payload as BossAttackFxPayload);
+    });
+
+    ch.on('broadcast', { event: 'world_event' }, ({ payload }) => {
+      if (!payload || payload.fromId === this.userId) return;
+      this.cb.onWorldEventReceived(payload as WorldEventSyncPayload);
+    });
+
+    ch.on('broadcast', { event: 'shared_loot' }, ({ payload }) => {
+      if (!payload || payload.fromId === this.userId) return;
+      this.cb.onSharedLootSpawned(payload as SharedLootPayload);
+    });
+
+    ch.on('broadcast', { event: 'loot_claim' }, ({ payload }) => {
+      if (!payload || payload.byId === this.userId || !payload.syncId) return;
+      this.cb.onSharedLootClaimed(payload.syncId, payload.byId);
+    });
+
+    ch.on('broadcast', { event: 'summons_sync' }, ({ payload }) => {
+      if (!payload || payload.ownerId === this.userId || !Array.isArray(payload.units)) return;
+      this.remoteSummons.set(payload.ownerId, payload.units);
+      this.cb.onRemoteSummonsReceived(payload as RemoteSummonSnapshot);
+    });
+
     ch.on('broadcast', { event: 'world_sync_req' }, ({ payload }) => {
       if (!payload || payload.fromId === this.userId) return;
+      // Only the deterministic map host responds so joining players aren't flooded!
+      if (!this.cb.isMapHost()) return;
       ch.send({
         type: 'broadcast',
         event: 'world_sync_res',
@@ -761,30 +816,33 @@ export class NetManager {
 
     ch.on('broadcast', { event: 'world_sync_res' }, ({ payload }) => {
       if (!payload || payload.toId !== this.userId || !payload.state) return;
+      this.syncedFromPeers = true;
       this.cb.onWorldStateSyncReceived(payload.state);
     });
 
     let settled = false;
     let syncTimer: ReturnType<typeof setTimeout> | null = null;
-    const settlePresence = () => {
+    const settlePresence = (force = false) => {
       if (settled || this.channel !== ch) return;
+      const keys = Object.keys(ch.presenceState()).filter((k) => k !== this.userId);
+      // Only settle immediately if peers are already visible; otherwise wait for grace timer!
+      if (keys.length === 0 && !force) return;
       settled = true;
       if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
-      const keys = Object.keys(ch.presenceState()).filter((k) => k !== this.userId);
+      if (keys.length > 0) this.syncedFromPeers = true;
       this.cb.onShardSynced({ mapId, shardId, peerCount: keys.length, isRelogin });
       if (keys.length > 0) this.requestWorldSync();
     };
 
-    ch.on('presence', { event: 'sync' }, () => {
-      settlePresence();
-    });
+    ch.on('presence', { event: 'sync' }, () => settlePresence(false));
+    ch.on('presence', { event: 'join' }, () => settlePresence(false));
 
     this.channel = ch;
     await ch.subscribe((status) => {
       if (status === 'SUBSCRIBED') {
         ch.track({ id: this.userId, username: this.username }).catch(() => {});
         if (!settled) {
-          syncTimer = setTimeout(settlePresence, 900);
+          syncTimer = setTimeout(() => settlePresence(true), 750);
         }
       }
     });
@@ -800,7 +858,7 @@ export class NetManager {
     if (!this.channel || !this.online) return;
     const now = performance.now();
     const prev = this.lastEnemyHitSent.get(enemyId) ?? 0;
-    if (now - prev < 75 && hp > 0) return;
+    if (now - prev < 50 && hp > 0) return;
     this.lastEnemyHitSent.set(enemyId, now);
     this.channel.send({
       type: 'broadcast',
@@ -834,6 +892,66 @@ export class NetManager {
       type: 'broadcast',
       event: 'ultra_boss_spawn',
       payload: { fromId: this.userId, ...data }
+    }).catch(() => {});
+  }
+
+  broadcastEnemyBatch(tuples: EnemyBatchSyncTuple[]) {
+    if (!this.channel || !this.online || tuples.length === 0) return;
+    const now = performance.now();
+    if (now - this.lastBatchSent < 95) return;
+    this.lastBatchSent = now;
+    this.channel.send({
+      type: 'broadcast',
+      event: 'enemy_batch',
+      payload: { fromId: this.userId, tuples }
+    }).catch(() => {});
+  }
+
+  broadcastBossAttackFx(fx: Omit<BossAttackFxPayload, 'fromId'>) {
+    if (!this.channel || !this.online) return;
+    this.channel.send({
+      type: 'broadcast',
+      event: 'boss_attack_fx',
+      payload: { fromId: this.userId, ...fx }
+    }).catch(() => {});
+  }
+
+  broadcastWorldEvent(ev: WorldEventSyncPayload) {
+    if (!this.channel || !this.online) return;
+    this.channel.send({
+      type: 'broadcast',
+      event: 'world_event',
+      payload: ev
+    }).catch(() => {});
+  }
+
+  broadcastSharedLoot(loot: SharedLootPayload) {
+    if (!this.channel || !this.online) return;
+    this.channel.send({
+      type: 'broadcast',
+      event: 'shared_loot',
+      payload: loot
+    }).catch(() => {});
+  }
+
+  broadcastLootClaim(syncId: string) {
+    if (!this.channel || !this.online || !syncId) return;
+    this.channel.send({
+      type: 'broadcast',
+      event: 'loot_claim',
+      payload: { syncId, byId: this.userId }
+    }).catch(() => {});
+  }
+
+  broadcastSummonsSync(units: RemoteSummonSnapshot['units']) {
+    if (!this.channel || !this.online) return;
+    const now = performance.now();
+    if (now - this.lastSummonsSent < 190) return;
+    this.lastSummonsSent = now;
+    this.channel.send({
+      type: 'broadcast',
+      event: 'summons_sync',
+      payload: { ownerId: this.userId, units }
     }).catch(() => {});
   }
 
@@ -1113,6 +1231,7 @@ export class NetManager {
     for (const [id, p] of this.remotePlayers.entries()) {
       if (now - p.lastSeen > 8000) {
         this.remotePlayers.delete(id);
+        this.remoteSummons.delete(id);
         continue;
       }
       p.x += (p.targetX - p.x) * Math.min(1, dt * 10);
