@@ -43,6 +43,9 @@
       <!-- Trade Successful Fading Banner -->
       <div id="trade-success-banner" class="hidden">Trade Successful</div>
 
+      <!-- Team Dismissed Fading Banner -->
+      <div id="team-dismissed-banner" class="hidden">Team Dismissed</div>
+
       <!-- Boss Health Bar -->
       <div id="boss-hud" class="hidden">
         <div class="boss-name-row">
@@ -87,6 +90,12 @@
             <span id="tp-name">Whispering Meadows</span>
             <span class="tp-lv" id="tp-lv">Lv. 1–2</span>
             <span class="tp-online" id="tp-online">● 1 Online</span>
+          </div>
+
+          <div class="territory-pill hidden" id="team-pill" data-tip-title="Active Team (Cross-Map Sync)" data-tip-body="Teams persist across maps and inside the Void Sanctum. If the leader leaves with 2+ players left, a random new leader is chosen.">
+            <span class="tp-dot" id="team-dot"></span>
+            <span id="team-pill-text">Team (1/4)</span>
+            <button id="btn-leave-team" class="team-leave-btn" type="button">Leave</button>
           </div>
 
           <div class="glass-card quest-tracker" id="quest-tracker" data-tip-title="Active Quests (J)" data-tip-body="Click or press J to open Quest Log and claim rewards.">

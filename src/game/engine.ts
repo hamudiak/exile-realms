@@ -123,6 +123,9 @@ export interface HudSnapshot {
   remoteCount: number;
   teamColor: string | null;
   teamSize: number;
+  inTeam: boolean;
+  isTeamLeader: boolean;
+  teamLeaderName: string;
   silenced: boolean;
 }
 
@@ -317,6 +320,7 @@ export class GameEngine {
   onRequestsChange: (reqs: SocialRequest[]) => void = () => {};
   onTradeChange: (trade: TradeSession | null) => void = () => {};
   onTradeSuccess: () => void = () => {};
+  onTeamDismissed: () => void = () => {};
 
   constructor(canvas: HTMLCanvasElement, overlayCanvas: HTMLCanvasElement, minimapCanvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -355,6 +359,18 @@ export class GameEngine {
       onTeamJoined: (_tid, color) => {
         this.onToast(`Joined team! Outline color assigned.`, 'level');
         void color;
+      },
+      onTeamDismissed: () => {
+        this.onTeamDismissed();
+      },
+      onTeamLeaderChanged: (_leaderId, leaderName, isMe) => {
+        this.onToast(
+          isMe ? '👑 You are now the Team Leader!' : `👑 ${leaderName} is now the Team Leader.`,
+          'level'
+        );
+      },
+      onVoidPortalSpawned: (data) => {
+        this.handleRemoteVoidPortalSpawn(data);
       },
       onAllyAccepted: (_peerId, peerName) => {
         this.onToast(`${peerName} is now your ALLY for this session (cannot betray)!`, 'level');
@@ -1240,8 +1256,34 @@ export class GameEngine {
     this.addShake(0.32, 3.2);
     this.burstParticles(px, py - 8, '#d957ff', 28);
     this.onToast('⚡ VOID BREACH OPENED! Check the flashing purple icon on the Minimap! (30s)', 'void');
+    this.net.broadcastVoidPortalSpawn(px, py, 30, this.world.id);
     this.onStateChange();
     return true;
+  }
+
+  private handleRemoteVoidPortalSpawn(data: { x: number; y: number; remaining: number; sourceMapId: MapId; openedBy: string }) {
+    if (this.voidState.inVoidRealm || this.voidState.activePortal) return;
+    if (data.sourceMapId !== this.world.id) return;
+    const propId = this.nextEntityId++;
+    this.world.props.push({
+      id: propId,
+      type: 'void_breach_portal',
+      x: data.x,
+      y: data.y,
+      solid: false,
+      radius: 12,
+      variant: 0,
+      territory: getTerritoryAt(this.world, data.x, data.y),
+      glowColor: '#d94fff',
+      glowRadius: 88
+    });
+    this.voidState.activePortal = { x: data.x, y: data.y, remaining: Math.max(5, data.remaining || 30), propId };
+    this.voidState.nextSpawnTimer = this.rollNextVoidTimer();
+    this.audio.playVoidRift();
+    this.addShake(0.28, 2.8);
+    this.burstParticles(data.x, data.y - 8, '#d957ff', 24);
+    this.onToast(`⚡ ${data.openedBy} opened a shared VOID BREACH! Check the flashing purple icon on the Minimap!`, 'void');
+    this.onStateChange();
   }
 
   enterVoidSanctum() {
@@ -1478,6 +1520,7 @@ export class GameEngine {
           this.buildSaveObject()
         );
       }
+      void this.net.leaveTeam(true);
       this.net.broadcastLeave();
     });
     window.addEventListener('keydown', (e) => {
@@ -1558,10 +1601,24 @@ export class GameEngine {
     });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
-    // Two-finger pinch-to-zoom on mobile / tablet gameplay (desktop wheel untouched!)
+    // Two-finger pinch-to-zoom & single-finger tap-on-player menu on mobile (desktop untouched!)
     this.canvas.addEventListener(
       'touchstart',
       (e) => {
+        if (e.touches.length === 1 && this.mobileMode && this.started && !this.dead && !this.isGuiUntargetable) {
+          const t = e.touches[0];
+          const rect = this.canvas.getBoundingClientRect();
+          const sx = ((t.clientX - rect.left) / Math.max(1, rect.width)) * this.logicalW;
+          const sy = ((t.clientY - rect.top) / Math.max(1, rect.height)) * this.logicalH;
+          const wx = sx + this.camX;
+          const wy = sy + this.camY;
+          const hitPeer = this.getRemotePlayerAtWorld(wx, wy, 34);
+          if (hitPeer) {
+            e.preventDefault();
+            this.onRemotePlayerContext(hitPeer, t.clientX, t.clientY);
+            return;
+          }
+        }
         if (e.touches.length === 2 && !this.isGuiUntargetable) {
           e.preventDefault();
           this.mobileMode = true;
@@ -1605,11 +1662,11 @@ export class GameEngine {
     this.mouse.wy = this.mouse.sy + this.camY;
   }
 
-  getRemotePlayerAtWorld(wx: number, wy: number): RemotePlayer | null {
+  getRemotePlayerAtWorld(wx: number, wy: number, pad = 24): RemotePlayer | null {
     let best: RemotePlayer | null = null;
     let bestDist = Infinity;
     for (const p of this.net.remotePlayers.values()) {
-      if (Math.abs(p.x - wx) <= 24 && wy >= p.y - 40 && wy <= p.y + 10) {
+      if (Math.abs(p.x - wx) <= pad && wy >= p.y - (pad + 16) && wy <= p.y + Math.max(10, pad * 0.6)) {
         const d = Math.hypot(p.x - wx, p.y - 12 - wy);
         if (d < bestDist) {
           bestDist = d;
@@ -5992,6 +6049,9 @@ export class GameEngine {
       remoteCount: this.net.remotePlayers.size,
       teamColor: this.net.teamColor,
       teamSize: this.net.getTeamMembers().length,
+      inTeam: !!this.net.teamId,
+      isTeamLeader: this.net.isTeamLeader(),
+      teamLeaderName: this.net.getTeamLeaderName(),
       silenced: this.playerDebuffs.silenced > 0
     });
   }

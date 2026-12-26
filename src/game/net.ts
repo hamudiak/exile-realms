@@ -11,7 +11,10 @@ export interface NetCallbacks {
   onSocialRequest: (req: SocialRequest) => void;
   onFriendAccepted: (peerId: string, peerName: string) => void;
   onTeamJoined: (teamId: string, teamColor: string) => void;
+  onTeamDismissed: () => void;
+  onTeamLeaderChanged: (leaderId: string, leaderName: string, isMe: boolean) => void;
   onAllyAccepted: (peerId: string, peerName: string) => void;
+  onVoidPortalSpawned: (data: { x: number; y: number; remaining: number; sourceMapId: MapId; openedBy: string }) => void;
   onTradeStart: (tradeId: string, partnerId: string, partnerName: string) => void;
   onTradeUpdate: (tradeId: string, offer: TradeOffer) => void;
   onTradeCancel: (tradeId: string, byId: string, duringCountdown: boolean) => void;
@@ -49,6 +52,10 @@ export class NetManager {
   flaggedMe = new Set<string>(); // Flashing red outline warning
   teamId: string | null = null;
   teamColor: string | null = null;
+  teamLeaderId: string | null = null;
+  teamChannel: RealtimeChannel | null = null;
+  teamMembers = new Map<string, { id: string; username: string }>();
+  private pendingTeamLeaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   private lastSend = 0;
   private cb: NetCallbacks;
@@ -67,17 +74,254 @@ export class NetManager {
     this.allies.clear();
     this.flaggedByMe.clear();
     this.flaggedMe.clear();
+    void this.teardownTeamChannel(true);
     this.teamId = null;
     this.teamColor = null;
+    this.teamLeaderId = null;
+    this.teamMembers.clear();
+  }
+
+  private clearPendingTeamTimers() {
+    for (const t of this.pendingTeamLeaveTimers.values()) clearTimeout(t);
+    this.pendingTeamLeaveTimers.clear();
+  }
+
+  private async teardownTeamChannel(untrack: boolean) {
+    this.clearPendingTeamTimers();
+    const ch = this.teamChannel;
+    this.teamChannel = null;
+    if (!ch) return;
+    if (untrack) {
+      try { await ch.untrack(); } catch { /* ignore */ }
+    }
+    try { await supabase.removeChannel(ch); } catch { /* ignore */ }
+  }
+
+  isTeamLeader(): boolean {
+    return !!this.teamId && this.teamLeaderId === this.userId;
+  }
+
+  getTeamLeaderName(): string {
+    if (!this.teamId || !this.teamLeaderId) return '';
+    if (this.teamLeaderId === this.userId) return this.username;
+    return (
+      this.teamMembers.get(this.teamLeaderId)?.username ||
+      this.remotePlayers.get(this.teamLeaderId)?.username ||
+      'Leader'
+    );
   }
 
   getTeamMembers(): string[] {
     if (!this.teamId) return [this.userId];
-    const ids = [this.userId];
-    for (const p of this.remotePlayers.values()) {
-      if (p.teamId === this.teamId) ids.push(p.id);
+    const ids = new Set<string>([this.userId]);
+    for (const id of this.teamMembers.keys()) ids.add(id);
+    if (ids.size === 1) {
+      for (const p of this.remotePlayers.values()) {
+        if (p.teamId === this.teamId) ids.add(p.id);
+      }
     }
-    return ids;
+    return Array.from(ids);
+  }
+
+  async joinTeamChannel(teamId: string, teamColor: string, leaderId: string, leaderName?: string) {
+    if (!this.online) return;
+    if (this.teamId === teamId && this.teamChannel) {
+      if (leaderId) this.teamLeaderId = leaderId;
+      this.teamColor = teamColor;
+      this.teamMembers.set(this.userId, { id: this.userId, username: this.username });
+      if (leaderId && leaderId !== this.userId && leaderName) {
+        this.teamMembers.set(leaderId, { id: leaderId, username: leaderName });
+      }
+      this.cb.onStateChange();
+      return;
+    }
+
+    await this.teardownTeamChannel(true);
+    this.teamId = teamId;
+    this.teamColor = teamColor;
+    this.teamLeaderId = leaderId;
+    this.teamMembers.clear();
+    this.teamMembers.set(this.userId, { id: this.userId, username: this.username });
+    if (leaderId && leaderId !== this.userId) {
+      this.teamMembers.set(leaderId, { id: leaderId, username: leaderName || 'Leader' });
+    }
+
+    const ch = supabase.channel(`team:${teamId}`, {
+      config: { broadcast: { self: false }, presence: { key: this.userId } }
+    });
+
+    const syncFromPresence = () => {
+      if (this.teamChannel !== ch) return;
+      const state = ch.presenceState() as Record<string, Array<{ id?: string; username?: string; leaderId?: string }>>;
+      let updated = false;
+      for (const [key, metas] of Object.entries(state)) {
+        const meta = metas?.[0];
+        const mid = meta?.id || key;
+        if (!mid) continue;
+        const pending = this.pendingTeamLeaveTimers.get(mid);
+        if (pending) {
+          clearTimeout(pending);
+          this.pendingTeamLeaveTimers.delete(mid);
+        }
+        if (!this.teamMembers.has(mid)) {
+          this.teamMembers.set(mid, {
+            id: mid,
+            username: meta?.username || this.remotePlayers.get(mid)?.username || 'Teammate'
+          });
+          updated = true;
+        }
+      }
+      this.teamMembers.set(this.userId, { id: this.userId, username: this.username });
+      if (updated) this.cb.onStateChange();
+    };
+
+    ch.on('presence', { event: 'sync' }, syncFromPresence);
+    ch.on('presence', { event: 'join' }, syncFromPresence);
+    ch.on('presence', { event: 'leave' }, ({ key, leftPresences }) => {
+      if (this.teamChannel !== ch) return;
+      const meta = (leftPresences as Array<{ id?: string }>)?.[0];
+      const departedId = meta?.id || key;
+      if (!departedId || departedId === this.userId) return;
+      const existing = this.pendingTeamLeaveTimers.get(departedId);
+      if (existing) clearTimeout(existing);
+      // Debounce briefly so a clean team_leave broadcast (with random newLeaderId) wins!
+      const t = setTimeout(() => {
+        this.pendingTeamLeaveTimers.delete(departedId);
+        if (this.teamChannel !== ch) return;
+        this.handleTeamMemberDeparted(departedId, false);
+      }, 180);
+      this.pendingTeamLeaveTimers.set(departedId, t);
+    });
+
+    ch.on('broadcast', { event: 'team_leave' }, ({ payload }) => {
+      if (this.teamChannel !== ch || !payload?.memberId) return;
+      const departedId: string = payload.memberId;
+      const pending = this.pendingTeamLeaveTimers.get(departedId);
+      if (pending) {
+        clearTimeout(pending);
+        this.pendingTeamLeaveTimers.delete(departedId);
+      }
+      const hadMember = this.teamMembers.delete(departedId);
+      this.teamMembers.set(this.userId, { id: this.userId, username: this.username });
+      const remaining = Array.from(this.teamMembers.values());
+      if (remaining.length <= 1) {
+        if (hadMember || departedId === this.teamLeaderId) {
+          this.dismissTeamLocal();
+        }
+        return;
+      }
+      if (payload.newLeaderId) {
+        const leaderChanged = this.teamLeaderId !== payload.newLeaderId;
+        this.teamLeaderId = payload.newLeaderId;
+        const leaderName =
+          payload.newLeaderName ||
+          this.teamMembers.get(payload.newLeaderId)?.username ||
+          (payload.newLeaderId === this.userId ? this.username : 'Teammate');
+        if (leaderChanged) {
+          this.cb.onTeamLeaderChanged(payload.newLeaderId, leaderName, payload.newLeaderId === this.userId);
+        }
+        this.cb.onStateChange();
+      } else {
+        this.handleTeamMemberDeparted(departedId, false, true);
+      }
+    });
+
+    ch.on('broadcast', { event: 'team_leader' }, ({ payload }) => {
+      if (this.teamChannel !== ch || !payload?.leaderId) return;
+      if (this.teamLeaderId === payload.leaderId) return;
+      this.teamLeaderId = payload.leaderId;
+      const leaderName =
+        payload.leaderName ||
+        this.teamMembers.get(payload.leaderId)?.username ||
+        (payload.leaderId === this.userId ? this.username : 'Teammate');
+      this.cb.onTeamLeaderChanged(payload.leaderId, leaderName, payload.leaderId === this.userId);
+      this.cb.onStateChange();
+    });
+
+    this.teamChannel = ch;
+    await ch.subscribe((status) => {
+      if (status === 'SUBSCRIBED' && this.teamChannel === ch) {
+        ch.track({
+          id: this.userId,
+          username: this.username,
+          teamColor: this.teamColor,
+          leaderId: this.teamLeaderId
+        }).catch(() => {});
+      }
+    });
+    this.cb.onStateChange();
+  }
+
+  private dismissTeamLocal() {
+    void this.teardownTeamChannel(true);
+    this.teamId = null;
+    this.teamColor = null;
+    this.teamLeaderId = null;
+    this.teamMembers.clear();
+    this.cb.onTeamDismissed();
+    this.cb.onStateChange();
+  }
+
+  private handleTeamMemberDeparted(departedId: string, alreadyHandledLeader: boolean, alreadyRemoved = false) {
+    if (!this.teamId || departedId === this.userId) return;
+    if (!alreadyRemoved && !this.teamMembers.has(departedId) && departedId !== this.teamLeaderId) return;
+    this.teamMembers.delete(departedId);
+    this.teamMembers.set(this.userId, { id: this.userId, username: this.username });
+    const remaining = Array.from(this.teamMembers.values());
+    if (remaining.length <= 1) {
+      this.dismissTeamLocal();
+      return;
+    }
+    if (departedId === this.teamLeaderId && !alreadyHandledLeader && remaining.length >= 2) {
+      // Deterministic pseudo-random choice across remaining members so all clients agree!
+      const sorted = [...remaining].sort((a, b) => a.id.localeCompare(b.id));
+      const seedStr = `${this.teamId}:${departedId}`;
+      let hash = 2166136261;
+      for (let i = 0; i < seedStr.length; i++) {
+        hash ^= seedStr.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+      }
+      const next = sorted[(hash >>> 0) % sorted.length];
+      this.teamLeaderId = next.id;
+      this.cb.onTeamLeaderChanged(next.id, next.username, next.id === this.userId);
+    }
+    this.cb.onStateChange();
+  }
+
+  async leaveTeam(disconnecting = false) {
+    if (!this.teamId) return;
+    const ch = this.teamChannel;
+    const wasLeader = this.isTeamLeader();
+    const remaining = Array.from(this.teamMembers.values()).filter((m) => m.id !== this.userId);
+    let newLeaderId: string | undefined;
+    let newLeaderName: string | undefined;
+    if (wasLeader && remaining.length >= 2) {
+      const picked = remaining[Math.floor(Math.random() * remaining.length)];
+      newLeaderId = picked.id;
+      newLeaderName = picked.username;
+    }
+    if (ch) {
+      try {
+        await ch.send({
+          type: 'broadcast',
+          event: 'team_leave',
+          payload: {
+            memberId: this.userId,
+            memberName: this.username,
+            newLeaderId,
+            newLeaderName,
+            disconnecting
+          }
+        });
+      } catch { /* ignore */ }
+    }
+    await this.teardownTeamChannel(true);
+    this.teamId = null;
+    this.teamColor = null;
+    this.teamLeaderId = null;
+    this.teamMembers.clear();
+    if (!disconnecting) this.cb.onToast('You left the team.');
+    this.cb.onStateChange();
   }
 
   pickUniqueTeamColor(): string {
@@ -179,6 +423,7 @@ export class NetManager {
         fromName: payload.fromName,
         teamId: payload.teamId,
         teamColor: payload.teamColor,
+        teamLeaderId: payload.teamLeaderId,
         remaining: 15
       });
     });
@@ -193,6 +438,12 @@ export class NetManager {
         this.friends.add(payload.fromId);
         this.cb.onFriendAccepted(payload.fromId, payload.fromName);
       } else if (payload.kind === 'team') {
+        if (this.teamId && this.teamColor) {
+          this.teamMembers.set(payload.fromId, { id: payload.fromId, username: payload.fromName });
+          if (!this.teamChannel) {
+            void this.joinTeamChannel(this.teamId, this.teamColor, this.teamLeaderId || this.userId, this.username);
+          }
+        }
         this.cb.onToast(`${payload.fromName} joined your team!`, 'level');
         this.cb.onStateChange();
       } else if (payload.kind === 'ally') {
@@ -250,6 +501,17 @@ export class NetManager {
     ch.on('broadcast', { event: 'boss_drop' }, ({ payload }) => {
       if (!payload || payload.fromId === this.userId) return;
       this.cb.onBossDropSpawn(payload);
+    });
+
+    ch.on('broadcast', { event: 'void_portal_spawn' }, ({ payload }) => {
+      if (!payload || payload.fromId === this.userId) return;
+      this.cb.onVoidPortalSpawned({
+        x: payload.x,
+        y: payload.y,
+        remaining: payload.remaining ?? 30,
+        sourceMapId: payload.sourceMapId,
+        openedBy: payload.openedBy || 'An Exile'
+      });
     });
 
     ch.on('broadcast', { event: 'world_delta' }, ({ payload }) => {
@@ -343,7 +605,11 @@ export class NetManager {
       if (!this.teamId) {
         this.teamId = `team_${this.userId.slice(0, 6)}_${Date.now().toString(36)}`;
         this.teamColor = this.pickUniqueTeamColor();
+        this.teamLeaderId = this.userId;
+        void this.joinTeamChannel(this.teamId, this.teamColor, this.userId, this.username);
         this.cb.onTeamJoined(this.teamId, this.teamColor);
+      } else if (!this.teamChannel && this.teamColor) {
+        void this.joinTeamChannel(this.teamId, this.teamColor, this.teamLeaderId || this.userId, this.username);
       }
       if (this.getTeamMembers().length >= 4) {
         this.cb.onToast('Your team is already full (4 players max).');
@@ -364,7 +630,8 @@ export class NetManager {
         fromName: this.username,
         toId,
         teamId: this.teamId,
-        teamColor: this.teamColor
+        teamColor: this.teamColor,
+        teamLeaderId: this.teamLeaderId
       }
     }).catch(() => {});
     this.cb.onToast(`Sent ${kind} request (15s timeout).`);
@@ -378,9 +645,10 @@ export class NetManager {
         this.friends.add(req.fromId);
         this.cb.onFriendAccepted(req.fromId, req.fromName);
       } else if (req.kind === 'team' && req.teamId) {
-        this.teamId = req.teamId;
-        this.teamColor = req.teamColor || this.pickUniqueTeamColor();
-        this.cb.onTeamJoined(this.teamId, this.teamColor);
+        const tColor = req.teamColor || this.pickUniqueTeamColor();
+        const tLeader = req.teamLeaderId || req.fromId;
+        void this.joinTeamChannel(req.teamId, tColor, tLeader, req.fromName);
+        this.cb.onTeamJoined(req.teamId, tColor);
       } else if (req.kind === 'ally') {
         this.allies.add(req.fromId);
         this.flaggedByMe.delete(req.fromId);
@@ -505,6 +773,22 @@ export class NetManager {
         ownerName: this.username,
         isBoss: true,
         items
+      }
+    }).catch(() => {});
+  }
+
+  broadcastVoidPortalSpawn(x: number, y: number, remaining: number, sourceMapId: MapId) {
+    if (!this.channel || !this.online) return;
+    this.channel.send({
+      type: 'broadcast',
+      event: 'void_portal_spawn',
+      payload: {
+        fromId: this.userId,
+        openedBy: this.username,
+        x,
+        y,
+        remaining,
+        sourceMapId
       }
     }).catch(() => {});
   }

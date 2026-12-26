@@ -98,6 +98,7 @@ export class GameUI {
       b.classList.remove('hidden'); b.style.animation = 'none'; void b.offsetWidth; b.style.animation = '';
       setTimeout(() => b.classList.add('hidden'), 1050);
     };
+    engine.onTeamDismissed = () => this.showTeamDismissedBanner();
 
     // Detect Password Recovery or Email Confirmation redirect from Supabase email link
     let handledAutoLogin = false;
@@ -347,6 +348,11 @@ export class GameUI {
     document.addEventListener('click', (ev) => {
       if (!(ev.target as HTMLElement)?.closest('#player-ctx-menu')) this.ctxMenu.classList.add('hidden');
     });
+    document.addEventListener('touchstart', (ev) => {
+      if (!this.ctxMenu.classList.contains('hidden') && !(ev.target as HTMLElement)?.closest('#player-ctx-menu')) {
+        this.ctxMenu.classList.add('hidden');
+      }
+    }, { passive: true });
   }
 
   private lastMousePos = { x: 0, y: 0 };
@@ -382,6 +388,9 @@ export class GameUI {
 
     add(isFriend ? '★ Already Friends' : 'Add Friend', '', isFriend, () => this.engine.net.sendRequest('friend', peer.id));
     add(sameTeam ? 'In Your Team' : 'Add to Team (max 4)', '', sameTeam, () => this.engine.net.sendRequest('team', peer.id));
+    if (sameTeam) {
+      add('Leave Team', 'danger', false, () => { void this.engine.net.leaveTeam(false); });
+    }
     add(isAlly ? '🛡 Mutual Ally (Session)' : 'Set as Ally (No Betrayal)', '', isAlly, () => this.engine.net.sendRequest('ally', peer.id));
     add(tradeBanned ? `Trade Banned (${this.engine.formatSec(this.engine.tradeBanRemainingSec)})` : 'Request Trade', '', tradeBanned, () => this.engine.net.sendRequest('trade', peer.id));
     add(
@@ -391,8 +400,8 @@ export class GameUI {
       () => this.engine.net.flagAsEnemy(peer.id)
     );
 
-    this.ctxMenu.style.left = `${Math.min(window.innerWidth - 205, sx)}px`;
-    this.ctxMenu.style.top = `${Math.min(window.innerHeight - 210, sy)}px`;
+    this.ctxMenu.style.left = `${Math.max(8, Math.min(window.innerWidth - 210, sx))}px`;
+    this.ctxMenu.style.top = `${Math.max(8, Math.min(window.innerHeight - 235, sy))}px`;
     this.ctxMenu.classList.remove('hidden');
   }
 
@@ -641,8 +650,12 @@ export class GameUI {
     document.getElementById('btn-audio')!.addEventListener('click', () => this.showToast(this.engine.audio.toggleMute() ? 'Audio muted' : 'Audio enabled'));
     document.getElementById('btn-guide')!.addEventListener('click', () => this.toggleGuideOverlay());
     document.getElementById('btn-close-guide')!.addEventListener('click', () => this.toggleGuideOverlay(false));
+    document.getElementById('btn-leave-team')?.addEventListener('click', () => {
+      void this.engine.net.leaveTeam(false);
+    });
     document.getElementById('btn-logout')!.addEventListener('click', async () => {
       this.engine.saveGame();
+      await this.engine.net.leaveTeam(true);
       await this.engine.net.leaveChannel();
       await supabase.auth.signOut();
       window.location.reload();
@@ -716,6 +729,16 @@ export class GameUI {
     document.getElementById('tp-online')!.textContent = snap.online
       ? `● Server #${snap.serverShard} • ${snap.remoteCount + 1} Online`
       : `● Server #${snap.serverShard} (Solo)`;
+
+    const teamPill = document.getElementById('team-pill');
+    if (teamPill) {
+      teamPill.classList.toggle('hidden', !snap.inTeam);
+      if (snap.inTeam) {
+        document.getElementById('team-dot')!.style.background = snap.teamColor || '#38bdf8';
+        document.getElementById('team-pill-text')!.textContent =
+          `Team (${snap.teamSize}/4) • ${snap.isTeamLeader ? '👑 Leader' : snap.teamLeaderName}`;
+      }
+    }
     document.getElementById('mm-map-name')!.textContent = snap.mapName.toUpperCase();
     document.getElementById('mm-zoom-label')!.textContent = `${snap.zoomPct}%`;
 
@@ -821,6 +844,17 @@ export class GameUI {
     const el = document.getElementById('territory-banner')!;
     document.getElementById('tb-name')!.textContent = name; document.getElementById('tb-sub')!.textContent = sub;
     el.classList.remove('hidden'); el.style.animation = 'none'; void el.offsetWidth; el.style.animation = '';
+  }
+
+  private teamDismissTimer: number | null = null;
+  private showTeamDismissedBanner() {
+    const b = document.getElementById('team-dismissed-banner')!;
+    if (this.teamDismissTimer !== null) clearTimeout(this.teamDismissTimer);
+    b.classList.remove('hidden'); b.style.animation = 'none'; void b.offsetWidth; b.style.animation = '';
+    this.teamDismissTimer = window.setTimeout(() => {
+      b.classList.add('hidden');
+      this.teamDismissTimer = null;
+    }, 1000);
   }
 
   private showToast(msg: string, cls?: string) {

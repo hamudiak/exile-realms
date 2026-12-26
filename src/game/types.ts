@@ -701,6 +701,7 @@ export interface SocialRequest {
   fromName: string;
   teamId?: string;
   teamColor?: string;
+  teamLeaderId?: string;
   remaining: number; // seconds (15s timeout)
 }
 
