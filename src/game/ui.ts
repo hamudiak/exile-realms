@@ -16,6 +16,7 @@ import {
 import { QUESTS, getQuestTierInfo, getScaledQuest } from './quests';
 import { DEFAULT_EQUIPPED_SKILLS, SKILLS, SKILL_ORDER, SKILL_SLOT_KEYS } from './skills';
 import { SUMMON_ORDER, SUMMON_SKILLS, getSummonStats } from './summons';
+import { ThreeDragonShopPreview } from './threeDragons';
 import {
   leavePublicServer,
   sendPasswordResetEmail,
@@ -74,6 +75,7 @@ export class GameUI {
   private refreshActiveTreeUi: (() => void) | null = null;
   private cleanupTreeModal: (() => void) | null = null;
   private shopPreviewRafId = 0;
+  private shopThreePreview: ThreeDragonShopPreview | null = null;
 
   private hoveredStatusId: string | null = null;
   private lastStatusIcons: StatusIconInfo[] = [];
@@ -965,6 +967,7 @@ export class GameUI {
     this.refreshActiveTreeUi = null;
     if (this.treeRafId) { cancelAnimationFrame(this.treeRafId); this.treeRafId = 0; }
     if (this.shopPreviewRafId) { cancelAnimationFrame(this.shopPreviewRafId); this.shopPreviewRafId = 0; }
+    if (this.shopThreePreview) { this.shopThreePreview.destroy(); this.shopThreePreview = null; }
     this.activeModal = null; this.selectedCurrency = null; this.engine.paused = false;
     this.engine.keys.clear(); this.engine.mouse.downL = false; this.engine.mouse.downR = false;
     const win = this.modalBackdrop.querySelector('.modal-window');
@@ -1294,6 +1297,7 @@ export class GameUI {
     this.refreshActiveTreeUi = null;
     if (this.treeRafId) { cancelAnimationFrame(this.treeRafId); this.treeRafId = 0; }
     if (this.shopPreviewRafId) { cancelAnimationFrame(this.shopPreviewRafId); this.shopPreviewRafId = 0; }
+    if (this.shopThreePreview) { this.shopThreePreview.destroy(); this.shopThreePreview = null; }
     this.hideTooltip(); this.modalBody.innerHTML = ''; this.modalBody.scrollTop = 0;
     if (this.activeModal === 'bag') this.renderBagModal();
     else if (this.activeModal === 'tree') this.renderTreeModal();
@@ -1693,19 +1697,27 @@ export class GameUI {
         grid.appendChild(card);
       });
 
+      this.shopThreePreview = new ThreeDragonShopPreview();
+      const use3dShop = this.shopThreePreview.isActive();
       const startMs = performance.now();
       const animatePreviews = (now: number) => {
         if (this.activeModal !== 'shop' || this.shopTab !== 'dragons') {
           this.shopPreviewRafId = 0;
+          if (this.shopThreePreview) { this.shopThreePreview.destroy(); this.shopThreePreview = null; }
           return;
         }
         const t = (now - startMs) / 1000;
         for (const p of previews) {
+          const breathOn = p.hovered || (t % 4.6) > 3.1;
+          const tailWhip = p.hovered ? 0.65 : 0;
+          if (use3dShop && this.shopThreePreview) {
+            this.shopThreePreview.renderToCanvas(p.canvas, p.dragonId, t, breathOn, tailWhip);
+            continue;
+          }
           const c = p.ctx;
           const w = p.canvas.width, h = p.canvas.height;
           c.clearRect(0, 0, w, h);
 
-          // Themed showcase glow backdrop
           const bgCol = p.dragonId === 'nemesis_dragon'
             ? 'rgba(14, 165, 233, 0.28)'
             : p.dragonId === 'inferno_dragon'
@@ -1717,18 +1729,6 @@ export class GameUI {
           c.fillStyle = grad;
           c.fillRect(0, 0, w, h);
 
-          // Engraved pedestal ring
-          c.save();
-          c.strokeStyle = DRAGONS[p.dragonId].glowColor + '55';
-          c.lineWidth = 1.5;
-          c.beginPath();
-          c.ellipse(w * 0.48, h * 0.84, 58, 12, 0, 0, Math.PI * 2);
-          c.stroke();
-          c.restore();
-
-          // Render exact animated 3D-shaded dragon model (periodically flares breath or on hover/tap!)
-          const breathOn = p.hovered || (t % 4.6) > 3.5;
-          const tailWhip = p.hovered ? 0.6 : 0;
           c.save();
           c.translate(w * 0.46, h * 0.72);
           c.scale(1.62, 1.62);

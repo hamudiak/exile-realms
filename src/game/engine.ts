@@ -37,6 +37,7 @@ import { QUESTS, getQuestTierInfo, getScaledQuest } from './quests';
 import { DEFAULT_EQUIPPED_SKILLS, SKILLS, SKILL_ORDER, SKILL_SLOT_KEYS, getDefaultSkillsForClass } from './skills';
 import { SpriteBank } from './sprites';
 import { SUMMON_DECAY_SEC, SUMMON_ORDER, SUMMON_POST_CD_SEC, SUMMON_SKILLS, getSummonStats } from './summons';
+import { DragonRenderEntry, DragonStrikeEntry } from './threeDragons';
 import { ThreeEnemyRenderer } from './threeEnemies';
 import {
   claimNextGuestId,
@@ -6141,7 +6142,14 @@ export class GameEngine {
         if (bs.tickTimer <= 0) {
           bs.tickTimer = 0.22;
           const playerBase = this.stats.physDmg + this.stats.fireDmg + this.stats.coldDmg + this.stats.lightDmg;
-          const tickDmg = Math.max(12, Math.round((playerBase + ds.atk) * def.skill1.dmgMult * 0.42));
+          const isSolar = mount.dragonId === 'inferno_dragon';
+          const isFrost = mount.dragonId === 'nemesis_dragon';
+          // Each dragon has a distinct Skill 1 combat shape matching its 3D VFX!
+          // Abyssal: wide roaring fire cone | Inferno: tight long piercing solar beam | Nemesis: wide sweeping frost wave
+          const coneHalf = isSolar ? 0.25 : isFrost ? 0.54 : 0.44;
+          const closeRad = isSolar ? 24 : 32;
+          const tickFactor = isSolar ? 0.48 : 0.42;
+          const tickDmg = Math.max(12, Math.round((playerBase + ds.atk) * def.skill1.dmgMult * tickFactor));
           const range = def.skill1.radius;
           for (const e of this.world.enemies) {
             if (e.dead || e.dormant) continue;
@@ -6149,9 +6157,8 @@ export class GameEngine {
             if (d > range + e.radius) continue;
             const angTo = Math.atan2(e.y - this.player.y, e.x - this.player.x);
             const diff = Math.abs(Math.atan2(Math.sin(angTo - bs.angle), Math.cos(angTo - bs.angle)));
-            if (diff <= 0.42 || d < 28) {
-              const isFrost = mount.dragonId === 'nemesis_dragon';
-              this.damageEnemy(e, tickDmg, Math.random() < 0.22, !isFrost, isFrost, 0.03, isFrost);
+            if (diff <= coneHalf || d < closeRad) {
+              this.damageEnemy(e, tickDmg, Math.random() < (isSolar ? 0.3 : 0.22), !isFrost, isFrost, isSolar ? 0.06 : 0.03, isFrost);
             }
           }
           const tipX = this.player.x + Math.cos(bs.angle) * (range * 0.72);
@@ -8029,8 +8036,75 @@ export class GameEngine {
     for (const item of drawList) item.draw();
 
     const dnState = this.getDayNightState();
-    if (this.threeEnemies.isActive()) {
-      this.threeEnemies.render(this.world.enemies, cx, cy, this.logicalW, this.logicalH, this.time, this.lastFrameDt, dnState.nightIntensity, this.mobileMode);
+    const useThreeDragons = this.threeEnemies.isActive();
+    if (useThreeDragons) {
+      const threeDragons: DragonRenderEntry[] = [];
+      for (const rp of this.net.remotePlayers.values()) {
+        if (!rp.alive || !rp.mountedDragonId) continue;
+        const fallbackAng = rp.facing === 1 ? Math.PI : rp.facing === 2 ? 0 : rp.facing === 3 ? -Math.PI / 2 : Math.PI / 2;
+        const dragonAng = rp.dragonBreathing ? (rp.dragonBreathAngle ?? rp.moveAngle ?? fallbackAng) : (rp.moveAngle ?? fallbackAng);
+        threeDragons.push({
+          id: `rem_${rp.id}`,
+          dragonId: rp.mountedDragonId,
+          x: rp.x,
+          y: rp.y,
+          angle: dragonAng,
+          level: rp.mountLevel ?? 1,
+          moving: rp.moving,
+          tailWhip: rp.dragonTailWhip ?? 0,
+          breathing: !!rp.dragonBreathing,
+          breathAngle: rp.dragonBreathAngle ?? dragonAng,
+          cloakColor: rp.teamColor || '#38bdf8',
+          hitFlash: rp.hitFlash > 0
+        });
+      }
+      if (!this.dead && localEqMount) {
+        const moving = Math.hypot(this.player.vx, this.player.vy) > 5;
+        const breathing = !!this.dragonBreathState?.active;
+        const breathAng = this.dragonBreathState?.angle ?? this.playerMoveAngle;
+        let opacity = this.hasBuff('invis') ? 0.34 : this.isGuiUntargetable ? 0.72 : 1;
+        let scaleX = 1;
+        let scaleY = 1;
+        if (this.serverPortalFx) {
+          const p = Math.max(0, Math.min(1, 1 - this.serverPortalFx.timer / this.serverPortalFx.maxTimer));
+          if (this.serverPortalFx.phase === 'out') {
+            opacity = Math.max(0.05, 1 - p * 0.95);
+            scaleX = 1 - p * 0.55;
+            scaleY = 1 + p * 0.35;
+          } else {
+            opacity = Math.max(0.15, p);
+            scaleX = 0.45 + p * 0.55;
+            scaleY = 1.35 - p * 0.35;
+          }
+        }
+        threeDragons.push({
+          id: 'local_player',
+          dragonId: localEqMount.dragonId,
+          x: this.player.x,
+          y: this.player.y + 2,
+          angle: breathing ? breathAng : this.playerMoveAngle,
+          level: localEqMount.level,
+          moving,
+          tailWhip: this.dragonTailWhipTimer,
+          breathing,
+          breathAngle: breathAng,
+          cloakColor: this.net.teamColor || '#d93848',
+          opacity,
+          hitFlash: this.player.hitFlash > 0,
+          scaleX,
+          scaleY
+        });
+      }
+      const threeStrikes: DragonStrikeEntry[] = [];
+      for (const st of this.dragonStrikes) {
+        if (st.timer < 0) continue;
+        threeStrikes.push({ x: st.x, y: st.y, progress: st.timer / st.duration, dragonId: st.dragonId });
+      }
+      this.threeEnemies.render(
+        this.world.enemies, cx, cy, this.logicalW, this.logicalH,
+        this.time, this.lastFrameDt, dnState.nightIntensity, this.mobileMode,
+        threeDragons, threeStrikes
+      );
     }
 
     // Mobile-only aim indicator & closest-threat lock reticle (never shown on desktop PC!)
@@ -8173,12 +8247,14 @@ export class GameEngine {
             octx.lineWidth = 1.5;
             octx.beginPath(); octx.arc(0, -10, 25, 0, Math.PI * 2); octx.stroke();
           }
-          if (rp.hitFlash > 0) octx.filter = 'brightness(2.2)';
-          drawMountedDragon(
-            octx, 0, 0, dragonAng, this.time, rp.mountedDragonId!, rp.mountLevel ?? 1,
-            rp.moving, rp.dragonTailWhip ?? 0, !!rp.dragonBreathing, rp.dragonBreathAngle ?? dragonAng,
-            rp.teamColor || '#38bdf8', dragonFaceLeft
-          );
+          if (!useThreeDragons) {
+            if (rp.hitFlash > 0) octx.filter = 'brightness(2.2)';
+            drawMountedDragon(
+              octx, 0, 0, dragonAng, this.time, rp.mountedDragonId!, rp.mountLevel ?? 1,
+              rp.moving, rp.dragonTailWhip ?? 0, !!rp.dragonBreathing, rp.dragonBreathAngle ?? dragonAng,
+              rp.teamColor || '#38bdf8', dragonFaceLeft
+            );
+          }
           octx.restore();
         }
       });
@@ -8237,12 +8313,14 @@ export class GameEngine {
               octx.scale(0.45 + p * 0.55, 1.35 - p * 0.35);
             }
           }
-          if (this.player.hitFlash > 0) octx.filter = 'brightness(2.2)';
-          drawMountedDragon(
-            octx, 0, 0, dragonAng, this.time, localEqMount.dragonId, localEqMount.level, moving,
-            this.dragonTailWhipTimer, breathing, breathAng,
-            this.net.teamColor || '#d93848', dragonFaceLeft
-          );
+          if (!useThreeDragons) {
+            if (this.player.hitFlash > 0) octx.filter = 'brightness(2.2)';
+            drawMountedDragon(
+              octx, 0, 0, dragonAng, this.time, localEqMount.dragonId, localEqMount.level, moving,
+              this.dragonTailWhipTimer, breathing, breathAng,
+              this.net.teamColor || '#d93848', dragonFaceLeft
+            );
+          }
           octx.restore();
         }
       });
@@ -8250,14 +8328,16 @@ export class GameEngine {
     hdDragons.sort((a, b) => a.y - b.y);
     for (const d of hdDragons) d.draw();
 
-    // 8b. Falling HD Dragon Abomination / Cataclysm / Maelstrom Targeted Strikes!
-    for (const st of this.dragonStrikes) {
-      if (st.timer < 0) continue;
-      octx.save();
-      octx.translate(toScreenX(st.x), toScreenY(st.y));
-      octx.scale(hdScaleX, hdScaleY);
-      drawDragonSkillStrike(octx, 0, 0, st.timer / st.duration, st.dragonId);
-      octx.restore();
+    // 8b. Falling Dragon Strikes (2D fallback only — WebGL renders 3D spikes/meteors/lances in Three.js!)
+    if (!useThreeDragons) {
+      for (const st of this.dragonStrikes) {
+        if (st.timer < 0) continue;
+        octx.save();
+        octx.translate(toScreenX(st.x), toScreenY(st.y));
+        octx.scale(hdScaleX, hdScaleY);
+        drawDragonSkillStrike(octx, 0, 0, st.timer / st.duration, st.dragonId);
+        octx.restore();
+      }
     }
 
     octx.textAlign = 'center';

@@ -61,11 +61,11 @@ export const DRAGONS: Record<DragonId, DragonDef> = {
       cooldown: 11.25,
       manaCostPct: 0.2,
       duration: 4.0,
-      radius: 175,
+      radius: 178,
       dmgMult: 1.0,
       color: '#ff521b',
       accentColor: '#ffe082',
-      description: 'Spits a torrent of volcanic fire toward your aim for 4s (11.25s CD • drains 20% Mana over time). Scales with player stats + Drake ATK.'
+      description: 'Roaring 3D volumetric dragonfire torrent cone for 4s (11.25s CD • drains 20% Mana over time). Wide AoE cone.'
     },
     skill2: {
       id: 'abomination',
@@ -105,11 +105,11 @@ export const DRAGONS: Record<DragonId, DragonDef> = {
       cooldown: 11.25,
       manaCostPct: 0.2,
       duration: 3.8,
-      radius: 168,
+      radius: 210,
       dmgMult: 0.92,
       color: '#f59e0b',
       accentColor: '#fef08a',
-      description: 'Channels a golden solar-flame beam toward your aim for 3.8s (11.25s CD • drains 20% Mana over time). Heavy Ignite burn.'
+      description: 'Long-range piercing 3D solar-plasma lance beam with orbiting sun-rings for 3.8s (11.25s CD • drains 20% Mana over time). Focused high-DPS Ignite beam.'
     },
     skill2: {
       id: 'cinder_cataclysm',
@@ -149,11 +149,11 @@ export const DRAGONS: Record<DragonId, DragonDef> = {
       cooldown: 11.25,
       manaCostPct: 0.2,
       duration: 3.8,
-      radius: 170,
+      radius: 188,
       dmgMult: 0.9,
       color: '#06b6d4',
       accentColor: '#e0f2fe',
-      description: 'Channels a freezing glacial-cyan torrent toward your aim for 3.8s (11.25s CD • drains 20% Mana over time). Applies heavy Chill & Shock.'
+      description: 'Wide sweeping 3D glacial frost-shard wave & triple-helix ice crystal storm for 3.8s (11.25s CD • drains 20% Mana over time). Heavy Chill & Shock.'
     },
     skill2: {
       id: 'nemesis_maelstrom',

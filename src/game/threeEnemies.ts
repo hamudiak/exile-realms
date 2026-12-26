@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { DragonRenderEntry, DragonStrikeEntry, ThreeDragonManager } from './threeDragons';
 import { Enemy, EnemyArchetype } from './types';
 
 type RigFamily = 'slime' | 'beast' | 'humanoid' | 'caster' | 'brute' | 'ghost' | 'chest' | 'boss' | 'ultra';
@@ -249,6 +250,7 @@ export class ThreeEnemyRenderer {
   private dying: DyingEntry[] = [];
   private activeIds = new Map<number, RigJoints>();
   private motionCache = new Map<number, { x: number; y: number; yaw: number }>();
+  private dragonManager: ThreeDragonManager;
   private enabled = false;
   private hadVisible = true;
   private lastW = 1;
@@ -282,6 +284,7 @@ export class ThreeEnemyRenderer {
     this.rimLight = new THREE.DirectionalLight(0x6ec5ff, 0.9);
     this.rimLight.position.set(-180, -80, 120);
     this.scene.add(this.hemiLight, this.sunLight, this.rimLight);
+    this.dragonManager = new ThreeDragonManager(this.scene);
 
     this.textures = {
       scales: makeDetailTexture('scales'),
@@ -347,11 +350,13 @@ export class ThreeEnemyRenderer {
       this.renderer = new THREE.WebGLRenderer({
         canvas,
         alpha: true,
-        antialias: !mobileMode,
+        antialias: true,
         powerPreference: 'high-performance'
       });
       this.renderer.setClearColor(0x000000, 0);
-      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobileMode ? 1.0 : 1.5));
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.15;
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobileMode ? 1.35 : 2.0));
       this.enabled = true;
     } catch {
       this.renderer = null;
@@ -367,7 +372,7 @@ export class ThreeEnemyRenderer {
     if (!this.renderer) return;
     this.lastW = Math.max(1, cssW);
     this.lastH = Math.max(1, cssH);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobileMode ? 1.0 : 1.5));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobileMode ? 1.35 : 2.0));
     this.renderer.setSize(this.lastW, this.lastH, false);
   }
 
@@ -980,7 +985,9 @@ export class ThreeEnemyRenderer {
     time: number,
     dt: number,
     nightIntensity: number,
-    mobileMode: boolean
+    mobileMode: boolean,
+    dragons: DragonRenderEntry[] = [],
+    dragonStrikes: DragonStrikeEntry[] = []
   ) {
     if (!this.renderer || !this.enabled) return;
 
@@ -1137,7 +1144,11 @@ export class ThreeEnemyRenderer {
       }
     }
 
-    if (count === 0 && this.dying.length === 0) {
+    const dragonVisCount = this.dragonManager.update(
+      dragons, dragonStrikes, camX, camY, logicalW, logicalH, time, dt
+    );
+
+    if (count === 0 && this.dying.length === 0 && dragonVisCount === 0) {
       if (this.hadVisible) {
         this.renderer.clear();
         this.hadVisible = false;
@@ -1149,6 +1160,7 @@ export class ThreeEnemyRenderer {
   }
 
   destroy() {
+    this.dragonManager.destroy();
     for (const list of this.pools.values()) {
       for (const r of list) {
         this.scene.remove(r.root);
