@@ -68,6 +68,10 @@ export class GameUI {
   treeMoved = false;
   treeDragStart = { x: 0, y: 0 };
   private treeRafId = 0;
+  private treeCameraInitialized = false;
+  private treeInspectorCollapsed = false;
+  private refreshActiveTreeUi: (() => void) | null = null;
+  private cleanupTreeModal: (() => void) | null = null;
   private shopPreviewRafId = 0;
 
   private hoveredStatusId: string | null = null;
@@ -107,7 +111,14 @@ export class GameUI {
     engine.onOpenPortalModal = () => this.openModal('map');
     engine.onDeath = (lostXp) => this.showDeath(lostXp);
     engine.onVictory = () => document.getElementById('victory-overlay')!.classList.remove('hidden');
-    engine.onStateChange = () => { if (this.activeModal) this.renderModal(); };
+    engine.onStateChange = () => {
+      if (!this.activeModal) return;
+      if (this.activeModal === 'tree' && this.refreshActiveTreeUi) {
+        this.refreshActiveTreeUi();
+        return;
+      }
+      this.renderModal();
+    };
     engine.onRemotePlayerContext = (peer, sx, sy) => this.openPlayerContextMenu(peer, sx, sy);
     engine.onRequestsChange = (reqs) => this.renderSocialRequests(reqs);
     engine.onTradeChange = (tr) => this.renderTradeWindow(tr);
@@ -949,6 +960,8 @@ export class GameUI {
   }
 
   closeModal() {
+    if (this.cleanupTreeModal) { this.cleanupTreeModal(); this.cleanupTreeModal = null; }
+    this.refreshActiveTreeUi = null;
     if (this.treeRafId) { cancelAnimationFrame(this.treeRafId); this.treeRafId = 0; }
     if (this.shopPreviewRafId) { cancelAnimationFrame(this.shopPreviewRafId); this.shopPreviewRafId = 0; }
     this.activeModal = null; this.selectedCurrency = null; this.engine.paused = false;
@@ -1274,6 +1287,8 @@ export class GameUI {
   private hideTooltip() { this.tooltip.classList.add('hidden'); }
 
   private renderModal() {
+    if (this.cleanupTreeModal) { this.cleanupTreeModal(); this.cleanupTreeModal = null; }
+    this.refreshActiveTreeUi = null;
     if (this.treeRafId) { cancelAnimationFrame(this.treeRafId); this.treeRafId = 0; }
     if (this.shopPreviewRafId) { cancelAnimationFrame(this.shopPreviewRafId); this.shopPreviewRafId = 0; }
     this.hideTooltip(); this.modalBody.innerHTML = ''; this.modalBody.scrollTop = 0;
@@ -1667,6 +1682,7 @@ export class GameUI {
   }
 
   private renderTreeModal() {
+    const isMobile = this.isMobileDevice() || this.engine.mobileMode;
     this.modalTitle.textContent = `Atlas Passive Skill Tree — ${PASSIVE_NODES.length.toLocaleString()} Upgrades`;
     this.modalSubtitle.textContent = `${this.engine.unspentPassives} ${this.engine.unspentPassives === 1 ? 'Point' : 'Points'} Available • 4 Highway Rings • 34 Cluster Wheels • +100 Ridables Nodes`;
 
@@ -1675,13 +1691,17 @@ export class GameUI {
     const wingLabel = (w: string) =>
       w === 'deadeye' ? 'Deadeye (Ranger)' : w === 'juggernaut' ? 'Juggernaut (Marauder)' : w === 'elementalist' ? 'Elementalist (Witch)' : w === 'dragonrider' ? 'Dragonrider (Ridables)' : 'Atlas Origin';
 
-    // Wide deterministic starfield spanning full 1,171-node Atlas
-    const stars = Array.from({ length: 180 }, (_, i) => ({
+    // Wide deterministic starfield spanning full Atlas (skipped on mobile for crisp 60 FPS)
+    const stars = isMobile ? [] : Array.from({ length: 180 }, (_, i) => ({
       x: ((i * 617 + 193) % 4200) - 2100,
       y: ((i * 991 + 317) % 4200) - 2100,
       r: (i % 4 === 0 ? 2.4 : i % 2 === 0 ? 1.5 : 0.9),
       a: 0.12 + (i % 5) * 0.08
     }));
+
+    let treeDirty = true;
+    let isGliding = false;
+    const allocRipples: { x: number; y: number; startedAt: number; color: string }[] = [];
 
     const toolbar = document.createElement('div');
     toolbar.className = 'tree-toolbar-poe';
@@ -1701,6 +1721,7 @@ export class GameUI {
         this.treeFilter = f;
         toolbar.querySelectorAll('.filter-tab').forEach((el) => el.classList.remove('active'));
         btn.classList.add('active');
+        treeDirty = true;
       });
       leftTools.appendChild(btn);
     });
@@ -1708,7 +1729,7 @@ export class GameUI {
     const searchInp = document.createElement('input');
     searchInp.type = 'text';
     searchInp.className = 'tree-search-input';
-    searchInp.placeholder = 'Search 1,171 nodes (Enter = jump)...';
+    searchInp.placeholder = isMobile ? 'Search nodes...' : `Search ${PASSIVE_NODES.length.toLocaleString()} nodes (Enter = jump)...`;
     searchInp.value = this.treeSearch;
 
     const matchBadge = document.createElement('span');
@@ -1723,10 +1744,17 @@ export class GameUI {
       matchBadge.classList.remove('hidden');
     };
 
+    const syncZoomLabels = () => {
+      const txt = `${Math.round(this.treeZoom * 100)}%`;
+      zLbl.textContent = txt;
+      fZoomLbl.textContent = txt;
+    };
+
     searchInp.addEventListener('input', () => {
       this.treeSearch = searchInp.value;
       searchCycleIdx = 0;
       refreshSearchBadge();
+      treeDirty = true;
     });
     searchInp.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter') {
@@ -1737,8 +1765,9 @@ export class GameUI {
           this.selectedPassiveId = target.id;
           this.treeZoom = Math.max(0.68, this.treeZoom);
           this.treeOffset = { x: -target.x * this.treeZoom, y: -target.y * this.treeZoom };
-          zLbl.textContent = `${Math.round(this.treeZoom * 100)}%`;
+          syncZoomLabels();
           renderInspector(target.id);
+          treeDirty = true;
         }
       }
     });
@@ -1746,18 +1775,18 @@ export class GameUI {
 
     const rightTools = document.createElement('div');
     rightTools.className = 'tree-tool-group';
-    const zOut = document.createElement('button'); zOut.className = 'tree-mini-btn'; zOut.textContent = '−'; zOut.title = 'Zoom Out';
-    const zLbl = document.createElement('span'); zLbl.className = 'tree-zoom-lbl'; zLbl.textContent = `${Math.round(this.treeZoom * 100)}%`;
-    const zIn = document.createElement('button'); zIn.className = 'tree-mini-btn'; zIn.textContent = '+'; zIn.title = 'Zoom In';
-    const zCore = document.createElement('button'); zCore.className = 'tree-mini-btn'; zCore.textContent = 'Core';
-    const zFull = document.createElement('button'); zFull.className = 'tree-mini-btn'; zFull.textContent = 'Full Atlas';
+    const zOut = document.createElement('button'); zOut.className = 'tree-mini-btn tree-desktop-zoom'; zOut.textContent = '−'; zOut.title = 'Zoom Out';
+    const zLbl = document.createElement('span'); zLbl.className = 'tree-zoom-lbl tree-desktop-zoom'; zLbl.textContent = `${Math.round(this.treeZoom * 100)}%`;
+    const zIn = document.createElement('button'); zIn.className = 'tree-mini-btn tree-desktop-zoom'; zIn.textContent = '+'; zIn.title = 'Zoom In';
+    const zCore = document.createElement('button'); zCore.className = 'tree-mini-btn tree-desktop-zoom'; zCore.textContent = 'Core';
+    const zFull = document.createElement('button'); zFull.className = 'tree-mini-btn tree-desktop-zoom'; zFull.textContent = 'Full Atlas';
     const rs = document.createElement('button'); rs.className = 'btn-secondary'; rs.style.padding = '4px 10px'; rs.style.fontSize = '11px'; rs.textContent = 'Respec All';
     rs.addEventListener('click', () => this.engine.respecPassives());
     rightTools.append(zOut, zLbl, zIn, zCore, zFull, rs);
     toolbar.append(leftTools, rightTools);
 
     const workspace = document.createElement('div');
-    workspace.className = 'tree-workspace';
+    workspace.className = `tree-workspace${this.treeInspectorCollapsed ? ' inspector-collapsed' : ''}`;
 
     const stage = document.createElement('div');
     stage.className = 'tree-stage';
@@ -1765,8 +1794,22 @@ export class GameUI {
     canvas.id = 'tree-canvas';
     const stageHint = document.createElement('div');
     stageHint.className = 'tree-stage-hint';
-    stageHint.textContent = `Drag to pan • Scroll to zoom • Full Atlas shows all ${PASSIVE_NODES.length.toLocaleString()} upgrades`;
-    stage.append(canvas, stageHint);
+    stageHint.textContent = isMobile
+      ? 'Drag • Pinch to zoom • Tap node'
+      : `Drag to pan • Scroll to zoom • Full Atlas shows all ${PASSIVE_NODES.length.toLocaleString()} upgrades`;
+
+    // Floating compact controls overlaid inside .tree-stage for mobile view
+    const floatControls = document.createElement('div');
+    floatControls.className = 'tree-float-controls';
+    const fOut = document.createElement('button'); fOut.className = 'tree-float-btn'; fOut.textContent = '−'; fOut.title = 'Zoom Out';
+    const fZoomLbl = document.createElement('span'); fZoomLbl.className = 'tree-zoom-lbl'; fZoomLbl.style.color = '#e2e8f0'; fZoomLbl.style.minWidth = '32px'; fZoomLbl.textContent = `${Math.round(this.treeZoom * 100)}%`;
+    const fIn = document.createElement('button'); fIn.className = 'tree-float-btn'; fIn.textContent = '+'; fIn.title = 'Zoom In';
+    const fCore = document.createElement('button'); fCore.className = 'tree-float-btn'; fCore.textContent = 'Core';
+    const fFull = document.createElement('button'); fFull.className = 'tree-float-btn'; fFull.textContent = 'Full';
+    const fInfo = document.createElement('button'); fInfo.className = `tree-float-btn${this.treeInspectorCollapsed ? '' : ' active'}`; fInfo.textContent = this.treeInspectorCollapsed ? 'ℹ Info' : '✕ Info'; fInfo.title = 'Toggle Inspector Panel';
+    floatControls.append(fOut, fZoomLbl, fIn, fCore, fFull, fInfo);
+
+    stage.append(canvas, stageHint, floatControls);
 
     const inspector = document.createElement('div');
     inspector.className = 'tree-inspector';
@@ -1774,12 +1817,34 @@ export class GameUI {
 
     this.modalBody.append(toolbar, workspace);
 
-    const stageRect = stage.getBoundingClientRect();
-    const cssW = Math.max(420, Math.round(stageRect.width || 880));
-    const cssH = Math.max(320, Math.round(stageRect.height || 540));
-    const dpr = Math.min(this.isMobileDevice() ? 1.5 : 2, window.devicePixelRatio || 1);
-    canvas.width = Math.round(cssW * dpr);
-    canvas.height = Math.round(cssH * dpr);
+    const dpr = Math.min(isMobile ? 1.15 : 2, window.devicePixelRatio || 1);
+    const ctx = canvas.getContext('2d')!;
+    let cssW = 0;
+    let cssH = 0;
+    let cachedBgGrad: CanvasGradient | null = null;
+
+    const resizeTreeCanvas = () => {
+      const rect = stage.getBoundingClientRect();
+      const nextW = Math.max(240, Math.round(rect.width || 880));
+      const nextH = Math.max(180, Math.round(rect.height || 540));
+      if (nextW === cssW && nextH === cssH) return;
+      cssW = nextW;
+      cssH = nextH;
+      canvas.width = Math.round(cssW * dpr);
+      canvas.height = Math.round(cssH * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (!isMobile) {
+        const bg = ctx.createRadialGradient(cssW / 2, cssH / 2, 24, cssW / 2, cssH / 2, Math.max(cssW, cssH) * 0.72);
+        bg.addColorStop(0, '#181c30');
+        bg.addColorStop(0.55, '#0d1120');
+        bg.addColorStop(1, '#05070d');
+        cachedBgGrad = bg;
+      } else {
+        cachedBgGrad = null;
+      }
+      treeDirty = true;
+    };
+    resizeTreeCanvas();
 
     // Performance caches: avoid running BFS & measureText 60x/sec!
     let cachedPathKey = '';
@@ -1788,20 +1853,35 @@ export class GameUI {
     let cachedPathEdgeSet = new Set<string>();
     const labelWidthCache = new Map<string, number>();
 
-    const ctx = canvas.getContext('2d')!;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const setInspectorCollapsed = (collapsed: boolean) => {
+      this.treeInspectorCollapsed = collapsed;
+      workspace.classList.toggle('inspector-collapsed', collapsed);
+      fInfo.classList.toggle('active', !collapsed);
+      fInfo.textContent = collapsed ? 'ℹ Info' : '✕ Info';
+      requestAnimationFrame(() => resizeTreeCanvas());
+    };
+    fInfo.addEventListener('click', () => setInspectorCollapsed(!this.treeInspectorCollapsed));
 
     const focusCore = () => {
-      this.treeZoom = +Math.max(0.5, Math.min(0.82, Math.min(cssW / 920, cssH / 760))).toFixed(2);
+      this.treeZoom = +Math.max(0.46, Math.min(0.82, Math.min(cssW / 920, cssH / 760))).toFixed(2);
       this.treeOffset = { x: 0, y: -35 * this.treeZoom };
-      zLbl.textContent = `${Math.round(this.treeZoom * 100)}%`;
+      syncZoomLabels();
+      treeDirty = true;
     };
     const fitFullAtlas = () => {
       this.treeZoom = +Math.max(0.12, Math.min(0.28, Math.min(cssW / 4900, cssH / 4900) * 0.96)).toFixed(2);
       this.treeOffset = { x: 0, y: 0 };
-      zLbl.textContent = `${Math.round(this.treeZoom * 100)}%`;
+      syncZoomLabels();
+      treeDirty = true;
     };
-    focusCore();
+
+    // Preserve camera pan & zoom across re-renders while the tree is being used!
+    if (!this.treeCameraInitialized) {
+      focusCore();
+      this.treeCameraInitialized = true;
+    } else {
+      syncZoomLabels();
+    }
 
     let hoveredId: string | null = null;
     let activeInspectorId = this.selectedPassiveId;
@@ -1824,6 +1904,22 @@ export class GameUI {
       const hay = `${n.name} ${n.wing} ${n.tier} ${n.statLines.join(' ')} ${n.summary}`.toLowerCase();
       return hay.includes(q);
     };
+
+    const spawnAllocRipple = (nodeId: string) => {
+      const nd = PASSIVE_MAP[nodeId];
+      if (!nd) return;
+      allocRipples.push({ x: nd.x, y: nd.y, startedAt: performance.now() * 0.001, color: wingCol(nd.wing) });
+      treeDirty = true;
+    };
+
+    const refreshTreeInPlace = () => {
+      ptPill.textContent = `✦ ${this.engine.unspentPassives} Pts`;
+      this.modalSubtitle.textContent = `LIVE • UNTARGETABLE • ${this.engine.unspentPassives} ${this.engine.unspentPassives === 1 ? 'Point' : 'Points'} Available • 4 Highway Rings • 34 Cluster Wheels • +100 Ridables Nodes`;
+      cachedPathKey = '';
+      renderInspector(this.selectedPassiveId);
+      treeDirty = true;
+    };
+    this.refreshActiveTreeUi = refreshTreeInPlace;
 
     const renderInspector = (targetId?: string) => {
       const showId = targetId ?? hoveredId ?? this.selectedPassiveId;
@@ -1912,7 +2008,8 @@ export class GameUI {
         btn.textContent = 'Allocate Upgrade (1 Point)';
         btn.addEventListener('click', () => {
           if (this.engine.allocatePassive(node.id)) {
-            this.renderModal();
+            spawnAllocRipple(node.id);
+            refreshTreeInPlace();
           }
         });
         act.appendChild(btn);
@@ -1924,9 +2021,12 @@ export class GameUI {
         btn.addEventListener('click', () => {
           let changed = false;
           for (const pid of path) {
-            if (this.engine.allocatePassive(pid)) changed = true;
+            if (this.engine.allocatePassive(pid)) {
+              spawnAllocRipple(pid);
+              changed = true;
+            }
           }
-          if (changed) this.renderModal();
+          if (changed) refreshTreeInPlace();
         });
         act.appendChild(btn);
       } else if (st === 'available') {
@@ -1936,14 +2036,12 @@ export class GameUI {
       }
     };
 
+    let touchMode: 'none' | 'pan' | 'pinch' = 'none';
+
     const draw = (nowSec: number) => {
       ctx.clearRect(0, 0, cssW, cssH);
-      // Deep obsidian cosmic PoE backdrop
-      const bg = ctx.createRadialGradient(cssW / 2, cssH / 2, 24, cssW / 2, cssH / 2, Math.max(cssW, cssH) * 0.72);
-      bg.addColorStop(0, '#181c30');
-      bg.addColorStop(0.55, '#0d1120');
-      bg.addColorStop(1, '#05070d');
-      ctx.fillStyle = bg;
+      // Cached obsidian backdrop on desktop, crisp flat fill on mobile for maximum smoothness
+      ctx.fillStyle = cachedBgGrad ?? '#090d18';
       ctx.fillRect(0, 0, cssW, cssH);
 
       const previewTarget = hoveredId ?? (getStateOf(this.selectedPassiveId) === 'locked' ? this.selectedPassiveId : null);
@@ -1976,7 +2074,7 @@ export class GameUI {
       ctx.translate(cssW / 2 + this.treeOffset.x, cssH / 2 + this.treeOffset.y);
       ctx.scale(this.treeZoom, this.treeZoom);
 
-      // Viewport culling bounds in world coordinates (keeps 1,171 nodes at locked 60 FPS!)
+      // Viewport culling bounds in world coordinates (keeps 1,271 nodes at locked 60 FPS!)
       const pad = 120 / Math.max(0.16, this.treeZoom);
       const view = {
         minX: (-cssW / 2 - this.treeOffset.x) / this.treeZoom - pad,
@@ -1985,8 +2083,8 @@ export class GameUI {
         maxY: (cssH / 2 - this.treeOffset.y) / this.treeZoom + pad
       };
 
-      // Starfield
-      if (this.treeZoom >= 0.25) {
+      // Starfield (skipped on mobile)
+      if (!isMobile && this.treeZoom >= 0.25) {
         for (const s of stars) {
           if (s.x < view.minX || s.x > view.maxX || s.y < view.minY || s.y > view.maxY) continue;
           ctx.fillStyle = `rgba(240, 232, 206, ${s.a})`;
@@ -1994,8 +2092,8 @@ export class GameUI {
         }
       }
 
-      // Authentic PoE Cluster Wheels (30 wheels), Nebulae, Rotating Astrolabe & Framed Wing Crests
-      drawPoEClusterBackdrop(ctx, nowSec, CLUSTER_WHEELS, view, this.treeZoom);
+      // Authentic PoE Cluster Wheels, Nebulae, Rotating Astrolabe & Framed Wing Crests
+      drawPoEClusterBackdrop(ctx, nowSec, CLUSTER_WHEELS, view, this.treeZoom, isMobile);
 
       // Precomputed conduits (viewport culled): BATCH all unallocated edges into ONE stroke for silky 60 FPS!
       const specialEdges: { n: (typeof PASSIVE_NODES)[number]; o: (typeof PASSIVE_NODES)[number]; kind: 'both' | 'path' | 'next' }[] = [];
@@ -2028,7 +2126,7 @@ export class GameUI {
           ctx.strokeStyle = '#fde68a';
           ctx.lineWidth = this.treeZoom < 0.35 ? 5 : 2.8;
           ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
-          if (this.treeZoom >= 0.42) {
+          if (!isMobile && this.treeZoom >= 0.42) {
             const t = (nowSec * 0.45 + (n.x + o.y) * 0.002) % 1;
             ctx.fillStyle = '#fff9db';
             ctx.beginPath(); ctx.arc(n.x + (o.x - n.x) * t, n.y + (o.y - n.y) * t, 2.2, 0, Math.PI * 2); ctx.fill();
@@ -2049,6 +2147,7 @@ export class GameUI {
 
       // Viewport-culled PoE node medallions & LOD labels
       const hasSearch = this.treeSearch.trim().length > 0;
+      const isMovingTouch = touchMode !== 'none' || isGliding;
       for (const n of PASSIVE_NODES) {
         if (n.x < view.minX || n.x > view.maxX || n.y < view.minY || n.y > view.maxY) continue;
         const st = getStateOf(n.id);
@@ -2060,7 +2159,7 @@ export class GameUI {
         drawPoENodeFrame(
           ctx, n, n.x, n.y, r, wingCol(n.wing), st,
           hoveredId === n.id, this.selectedPassiveId === n.id, dimmed, nowSec,
-          searchHit, onPath, this.treeZoom
+          searchHit, onPath, this.treeZoom, isMobile && (isMovingTouch || n.tier === 'minor')
         );
 
         const showLabel =
@@ -2069,7 +2168,7 @@ export class GameUI {
           onPath ||
           searchHit ||
           (n.tier === 'keystone' && this.treeZoom >= 0.42) ||
-          ((n.tier === 'notable' || n.tier === 'origin') && this.treeZoom >= 0.68) ||
+          ((n.tier === 'notable' || n.tier === 'origin') && this.treeZoom >= (isMobile ? 0.78 : 0.68)) ||
           (n.tier === 'minor' && this.treeZoom >= 1.35);
 
         if (showLabel) {
@@ -2097,6 +2196,23 @@ export class GameUI {
         }
       }
 
+      // Crisp expanding allocation ripple rings (0.45s tactile feedback on upgrade)
+      const rippleNow = performance.now() * 0.001;
+      for (let i = allocRipples.length - 1; i >= 0; i--) {
+        const rp = allocRipples[i];
+        const age = rippleNow - rp.startedAt;
+        if (age >= 0.45) { allocRipples.splice(i, 1); continue; }
+        const p = age / 0.45;
+        ctx.save();
+        ctx.globalAlpha = (1 - p) * 0.9;
+        ctx.strokeStyle = rp.color;
+        ctx.lineWidth = Math.max(1.5, (1 - p) * 5);
+        ctx.beginPath();
+        ctx.arc(rp.x, rp.y, 14 + p * 44, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       ctx.restore();
     };
 
@@ -2106,13 +2222,31 @@ export class GameUI {
       const sy = ((clientY - rect.top) / Math.max(1, rect.height)) * cssH;
       const wx = (sx - (cssW / 2 + this.treeOffset.x)) / this.treeZoom;
       const wy = (sy - (cssH / 2 + this.treeOffset.y)) / this.treeZoom;
-      return (
-        PASSIVE_NODES.find(
-          (n) => Math.hypot(wx - n.x, wy - n.y) <= (n.tier === 'keystone' ? 30 : n.tier === 'minor' ? 14 : 23)
-        ) ?? null
-      );
+      const zoomBoost = isMobile ? Math.min(1.65, Math.max(1, 0.72 / Math.max(0.22, this.treeZoom))) : 1;
+      let best: (typeof PASSIVE_NODES)[number] | null = null;
+      let bestDist = Infinity;
+      for (const n of PASSIVE_NODES) {
+        const baseR = isMobile
+          ? (n.tier === 'keystone' ? 34 : n.tier === 'minor' ? 20 : 28)
+          : (n.tier === 'keystone' ? 30 : n.tier === 'minor' ? 14 : 23);
+        const hitR = baseR * zoomBoost;
+        const dx = wx - n.x;
+        const dy = wy - n.y;
+        const d = Math.hypot(dx, dy);
+        if (d <= hitR && d < bestDist) {
+          bestDist = d;
+          best = n;
+        }
+      }
+      return best;
     };
     const getNodeAt = (ev: MouseEvent) => getNodeAtCoords(ev.clientX, ev.clientY);
+
+    const clampOffset = () => {
+      const lim = Math.max(480, 2100 * this.treeZoom);
+      this.treeOffset.x = Math.max(-lim, Math.min(lim, this.treeOffset.x));
+      this.treeOffset.y = Math.max(-lim, Math.min(lim, this.treeOffset.y));
+    };
 
     const updateZoom = (next: number, clientX?: number, clientY?: number) => {
       const clamped = Math.max(0.16, Math.min(1.85, +next.toFixed(2)));
@@ -2128,12 +2262,18 @@ export class GameUI {
       } else {
         this.treeZoom = clamped;
       }
-      zLbl.textContent = `${Math.round(this.treeZoom * 100)}%`;
+      clampOffset();
+      syncZoomLabels();
+      treeDirty = true;
     };
     zOut.addEventListener('click', () => updateZoom(this.treeZoom * 0.8));
     zIn.addEventListener('click', () => updateZoom(this.treeZoom * 1.25));
     zCore.addEventListener('click', () => focusCore());
     zFull.addEventListener('click', () => fitFullAtlas());
+    fOut.addEventListener('click', () => updateZoom(this.treeZoom * 0.8));
+    fIn.addEventListener('click', () => updateZoom(this.treeZoom * 1.25));
+    fCore.addEventListener('click', () => focusCore());
+    fFull.addEventListener('click', () => fitFullAtlas());
 
     canvas.addEventListener('wheel', (ev) => {
       ev.preventDefault();
@@ -2143,6 +2283,9 @@ export class GameUI {
     canvas.addEventListener('mousedown', (ev) => {
       this.treeDragging = true;
       this.treeMoved = false;
+      velX = 0;
+      velY = 0;
+      isGliding = false;
       this.treeDragStart = { x: ev.clientX - this.treeOffset.x, y: ev.clientY - this.treeOffset.y };
     });
 
@@ -2150,10 +2293,11 @@ export class GameUI {
       if (this.treeDragging) {
         const nx = ev.clientX - this.treeDragStart.x;
         const ny = ev.clientY - this.treeDragStart.y;
-        const lim = Math.max(480, 2100 * this.treeZoom);
         if (Math.hypot(nx - this.treeOffset.x, ny - this.treeOffset.y) > 4) this.treeMoved = true;
-        this.treeOffset.x = Math.max(-lim, Math.min(lim, nx));
-        this.treeOffset.y = Math.max(-lim, Math.min(lim, ny));
+        this.treeOffset.x = nx;
+        this.treeOffset.y = ny;
+        clampOffset();
+        treeDirty = true;
         return;
       }
       const n = getNodeAt(ev);
@@ -2162,6 +2306,7 @@ export class GameUI {
         hoveredId = nextId;
         canvas.style.cursor = n ? 'pointer' : 'grab';
         if (nextId !== activeInspectorId) renderInspector(nextId ?? this.selectedPassiveId);
+        treeDirty = true;
       }
       if (n) {
         const st = getStateOf(n.id);
@@ -2196,43 +2341,69 @@ export class GameUI {
       }
     });
 
+    const handleNodeTap = (n: (typeof PASSIVE_NODES)[number]) => {
+      this.selectedPassiveId = n.id;
+      const st = getStateOf(n.id);
+      if (st === 'available' && this.engine.unspentPassives > 0) {
+        if (this.engine.allocatePassive(n.id)) {
+          spawnAllocRipple(n.id);
+          refreshTreeInPlace();
+          return;
+        }
+      } else if (isMobile && this.treeInspectorCollapsed && st === 'locked') {
+        setInspectorCollapsed(false);
+      }
+      renderInspector(n.id);
+      treeDirty = true;
+    };
+
     canvas.addEventListener('mouseup', (ev) => {
       const wasDrag = this.treeMoved;
       this.treeDragging = false;
       if (wasDrag) return;
       const n = getNodeAt(ev);
       if (!n) return;
-      this.selectedPassiveId = n.id;
-      const st = getStateOf(n.id);
-      if (st === 'available' && this.engine.unspentPassives > 0) {
-        if (this.engine.allocatePassive(n.id)) {
-          ptPill.textContent = `✦ ${this.engine.unspentPassives} Pts`;
-        }
-      }
-      renderInspector(n.id);
+      handleNodeTap(n);
     });
 
-    // Touch Pan, Tap-to-Select/Allocate & Two-Finger Pinch-to-Zoom on Mobile Skill Tree
-    let touchMode: 'none' | 'pan' | 'pinch' = 'none';
+    // Touch Pan + Inertia, Tap-to-Select/Allocate & Simultaneous Two-Finger Pinch+Pan
     let touchStartPt = { x: 0, y: 0 };
     let touchMoved = false;
     let treePinchDist = 0;
+    let prevPinchMidX = 0;
+    let prevPinchMidY = 0;
+    let velX = 0;
+    let velY = 0;
+    let lastTouchX = 0;
+    let lastTouchY = 0;
+    let lastTouchTs = 0;
 
     canvas.addEventListener('touchstart', (ev) => {
       ev.preventDefault();
       if (ev.touches.length === 1) {
         touchMode = 'pan';
         touchMoved = false;
+        velX = 0;
+        velY = 0;
+        isGliding = false;
         const t = ev.touches[0];
         touchStartPt = { x: t.clientX, y: t.clientY };
+        lastTouchX = t.clientX;
+        lastTouchY = t.clientY;
+        lastTouchTs = performance.now();
         this.treeDragStart = { x: t.clientX - this.treeOffset.x, y: t.clientY - this.treeOffset.y };
       } else if (ev.touches.length === 2) {
         touchMode = 'pinch';
         touchMoved = true;
+        velX = 0;
+        velY = 0;
+        isGliding = false;
         treePinchDist = Math.hypot(
           ev.touches[0].clientX - ev.touches[1].clientX,
           ev.touches[0].clientY - ev.touches[1].clientY
         );
+        prevPinchMidX = (ev.touches[0].clientX + ev.touches[1].clientX) / 2;
+        prevPinchMidY = (ev.touches[0].clientY + ev.touches[1].clientY) / 2;
       }
     }, { passive: false });
 
@@ -2240,24 +2411,38 @@ export class GameUI {
       ev.preventDefault();
       if (touchMode === 'pan' && ev.touches.length === 1) {
         const t = ev.touches[0];
-        const nx = t.clientX - this.treeDragStart.x;
-        const ny = t.clientY - this.treeDragStart.y;
-        const lim = Math.max(480, 2100 * this.treeZoom);
+        const now = performance.now();
+        const dt = Math.max(8, now - lastTouchTs);
+        const frameScale = 16.67 / dt;
+        const dx = t.clientX - lastTouchX;
+        const dy = t.clientY - lastTouchY;
+        velX = velX * 0.35 + dx * frameScale * 0.65;
+        velY = velY * 0.35 + dy * frameScale * 0.65;
+        lastTouchX = t.clientX;
+        lastTouchY = t.clientY;
+        lastTouchTs = now;
         if (Math.hypot(t.clientX - touchStartPt.x, t.clientY - touchStartPt.y) > 6) touchMoved = true;
-        this.treeOffset.x = Math.max(-lim, Math.min(lim, nx));
-        this.treeOffset.y = Math.max(-lim, Math.min(lim, ny));
+        this.treeOffset.x = t.clientX - this.treeDragStart.x;
+        this.treeOffset.y = t.clientY - this.treeDragStart.y;
+        clampOffset();
+        treeDirty = true;
       } else if (ev.touches.length === 2) {
         const curDist = Math.hypot(
           ev.touches[0].clientX - ev.touches[1].clientX,
           ev.touches[0].clientY - ev.touches[1].clientY
         );
+        const midX = (ev.touches[0].clientX + ev.touches[1].clientX) / 2;
+        const midY = (ev.touches[0].clientY + ev.touches[1].clientY) / 2;
         if (treePinchDist > 10) {
-          const midX = (ev.touches[0].clientX + ev.touches[1].clientX) / 2;
-          const midY = (ev.touches[0].clientY + ev.touches[1].clientY) / 2;
+          this.treeOffset.x += midX - prevPinchMidX;
+          this.treeOffset.y += midY - prevPinchMidY;
           updateZoom(this.treeZoom * (curDist / treePinchDist), midX, midY);
         }
+        prevPinchMidX = midX;
+        prevPinchMidY = midY;
         treePinchDist = curDist;
         touchMode = 'pinch';
+        treeDirty = true;
       }
     }, { passive: false });
 
@@ -2265,39 +2450,86 @@ export class GameUI {
       if (touchMode === 'pan' && !touchMoved && ev.changedTouches.length > 0) {
         const t = ev.changedTouches[0];
         const n = getNodeAtCoords(t.clientX, t.clientY);
-        if (n) {
-          this.selectedPassiveId = n.id;
-          const st = getStateOf(n.id);
-          if (st === 'available' && this.engine.unspentPassives > 0) {
-            if (this.engine.allocatePassive(n.id)) {
-              ptPill.textContent = `✦ ${this.engine.unspentPassives} Pts`;
-            }
-          }
-          renderInspector(n.id);
-        }
+        if (n) handleNodeTap(n);
+      } else if (touchMode === 'pan' && touchMoved && performance.now() - lastTouchTs < 90) {
+        velX = Math.max(-36, Math.min(36, velX));
+        velY = Math.max(-36, Math.min(36, velY));
+        isGliding = Math.abs(velX) > 0.18 || Math.abs(velY) > 0.18;
+      } else {
+        velX = 0;
+        velY = 0;
+        isGliding = false;
       }
-      if (ev.touches.length === 0) { touchMode = 'none'; treePinchDist = 0; }
-      else if (ev.touches.length === 1) {
+      if (ev.touches.length === 0) {
+        touchMode = 'none';
+        treePinchDist = 0;
+      } else if (ev.touches.length === 1) {
         touchMode = 'pan';
         touchMoved = true;
+        velX = 0;
+        velY = 0;
+        isGliding = false;
         const t = ev.touches[0];
+        lastTouchX = t.clientX;
+        lastTouchY = t.clientY;
+        lastTouchTs = performance.now();
         this.treeDragStart = { x: t.clientX - this.treeOffset.x, y: t.clientY - this.treeOffset.y };
       }
     });
 
-    window.addEventListener('mouseup', () => { this.treeDragging = false; });
+    const onWindowMouseUp = () => { this.treeDragging = false; };
+    window.addEventListener('mouseup', onWindowMouseUp);
+
+    let resizeObs: ResizeObserver | null = null;
+    const onWindowResize = () => resizeTreeCanvas();
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObs = new ResizeObserver(() => resizeTreeCanvas());
+      resizeObs.observe(stage);
+    } else {
+      window.addEventListener('resize', onWindowResize);
+    }
+
+    this.cleanupTreeModal = () => {
+      window.removeEventListener('mouseup', onWindowMouseUp);
+      if (resizeObs) { resizeObs.disconnect(); resizeObs = null; }
+      else { window.removeEventListener('resize', onWindowResize); }
+    };
+
     canvas.addEventListener('mouseleave', () => {
       hoveredId = null;
       this.hideTooltip();
       refreshSearchBadge();
-    renderInspector(this.selectedPassiveId);
+      renderInspector(this.selectedPassiveId);
+      treeDirty = true;
     });
 
     refreshSearchBadge();
     renderInspector(this.selectedPassiveId);
+
+    const idleIntervalMs = isMobile ? 95 : 34;
+    let lastDrawTs = 0;
     const tick = (ts: number) => {
       if (this.activeModal !== 'tree') { this.treeRafId = 0; return; }
-      draw(ts * 0.001);
+      if (Math.abs(velX) > 0.18 || Math.abs(velY) > 0.18) {
+        this.treeOffset.x += velX;
+        this.treeOffset.y += velY;
+        clampOffset();
+        velX *= 0.9;
+        velY *= 0.9;
+        isGliding = true;
+        treeDirty = true;
+      } else if (isGliding) {
+        velX = 0;
+        velY = 0;
+        isGliding = false;
+        treeDirty = true;
+      }
+      if (allocRipples.length > 0) treeDirty = true;
+      if (treeDirty || ts - lastDrawTs >= idleIntervalMs) {
+        draw(ts * 0.001);
+        lastDrawTs = ts;
+        treeDirty = false;
+      }
       this.treeRafId = requestAnimationFrame(tick);
     };
     this.treeRafId = requestAnimationFrame(tick);

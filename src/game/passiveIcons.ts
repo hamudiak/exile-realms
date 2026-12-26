@@ -93,60 +93,75 @@ export function drawPoEClusterBackdrop(
   time: number,
   wheels?: { x: number; y: number; r: number; wing: string; title: string }[],
   view?: { minX: number; maxX: number; minY: number; maxY: number },
-  zoom = 1
+  zoom = 1,
+  fastMode = false
 ) {
-  // 4 Vast Cosmic colored wing nebulae spanning the entire Atlas
-  const nebulae: [number, number, number, string][] = [
-    [620, -360, 980, 'rgba(34, 197, 94, 0.08)'],
-    [-620, -360, 980, 'rgba(59, 130, 246, 0.09)'],
-    [0, 680, 960, 'rgba(239, 68, 68, 0.09)'],
-    [0, -2040, 520, 'rgba(249, 115, 22, 0.09)'],
-    [2040, 0, 520, 'rgba(249, 115, 22, 0.09)'],
-    [0, 2040, 520, 'rgba(245, 158, 11, 0.09)'],
-    [-2040, 0, 520, 'rgba(234, 88, 12, 0.09)']
-  ];
-  for (const [nx, ny, nr, col] of nebulae) {
-    const g = ctx.createRadialGradient(nx, ny, 30, nx, ny, nr);
-    g.addColorStop(0, col);
-    g.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(nx, ny, nr, 0, Math.PI * 2); ctx.fill();
+  // 4 Vast Cosmic colored wing nebulae spanning the entire Atlas (skip on mobile fastMode for fill-rate)
+  if (!fastMode) {
+    const nebulae: [number, number, number, string][] = [
+      [620, -360, 980, 'rgba(34, 197, 94, 0.08)'],
+      [-620, -360, 980, 'rgba(59, 130, 246, 0.09)'],
+      [0, 680, 960, 'rgba(239, 68, 68, 0.09)'],
+      [0, -2040, 520, 'rgba(249, 115, 22, 0.09)'],
+      [2040, 0, 520, 'rgba(249, 115, 22, 0.09)'],
+      [0, 2040, 520, 'rgba(245, 158, 11, 0.09)'],
+      [-2040, 0, 520, 'rgba(234, 88, 12, 0.09)']
+    ];
+    for (const [nx, ny, nr, col] of nebulae) {
+      const g = ctx.createRadialGradient(nx, ny, 30, nx, ny, nr);
+      g.addColorStop(0, col);
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(nx, ny, nr, 0, Math.PI * 2); ctx.fill();
+    }
   }
 
-  // Viewport-culled Carved Bronze Cluster Wheels (all 30 wheels across 4 rings!)
+  // Viewport-culled Carved Bronze Cluster Wheels (all 30+ wheels across 4 rings!)
   const wheelList = wheels ?? [
     { x: 212, y: -122, r: 162, wing: 'deadeye', title: '' },
     { x: -212, y: -122, r: 162, wing: 'elementalist', title: '' },
     { x: 0, y: 212, r: 152, wing: 'juggernaut', title: '' }
   ];
-  const detailed = zoom >= 0.36;
+  const detailed = !fastMode && zoom >= 0.36;
   for (const w of wheelList) {
     if (view && (w.x + w.r < view.minX || w.x - w.r > view.maxX || w.y + w.r < view.minY || w.y - w.r > view.maxY)) {
       continue;
     }
     const col = w.wing === 'deadeye' ? '#4ee083' : w.wing === 'elementalist' ? '#5ea8ff' : w.wing === 'dragonrider' ? '#f97316' : '#f0645b';
-    drawClusterWheel(ctx, w.x, w.y, w.r, w.r * 0.46, detailed ? 8 : 0, col);
+    if (fastMode) {
+      ctx.strokeStyle = col + '2e';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.arc(w.x, w.y, w.r, 0, Math.PI * 2); ctx.stroke();
+    } else {
+      drawClusterWheel(ctx, w.x, w.y, w.r, w.r * 0.46, detailed ? 8 : 0, col);
+    }
   }
 
   // Slowly rotating central Atlas Astrolabe around Origin (0,0)
   ctx.save();
   ctx.translate(0, 0);
-  ctx.rotate(time * 0.04);
-  ctx.strokeStyle = 'rgba(224, 185, 106, 0.22)';
-  ctx.lineWidth = 1.4;
-  ctx.beginPath(); ctx.arc(0, 0, 68, 0, Math.PI * 2); ctx.stroke();
-  ctx.strokeStyle = 'rgba(224, 185, 106, 0.14)';
-  ctx.setLineDash([6, 8]);
-  ctx.beginPath(); ctx.arc(0, 0, 96, 0, Math.PI * 2); ctx.stroke();
-  ctx.setLineDash([]);
-  for (let i = 0; i < 12; i++) {
-    const a = (i * Math.PI) / 6;
-    ctx.strokeStyle = i % 3 === 0 ? 'rgba(245, 210, 106, 0.34)' : 'rgba(224, 185, 106, 0.14)';
-    ctx.lineWidth = i % 3 === 0 ? 1.8 : 1;
-    ctx.beginPath();
-    ctx.moveTo(Math.cos(a) * 58, Math.sin(a) * 58);
-    ctx.lineTo(Math.cos(a) * (i % 3 === 0 ? 78 : 70), Math.sin(a) * (i % 3 === 0 ? 78 : 70));
-    ctx.stroke();
+  if (fastMode) {
+    ctx.strokeStyle = 'rgba(224, 185, 106, 0.22)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.arc(0, 0, 68, 0, Math.PI * 2); ctx.stroke();
+  } else {
+    ctx.rotate(time * 0.04);
+    ctx.strokeStyle = 'rgba(224, 185, 106, 0.22)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.arc(0, 0, 68, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = 'rgba(224, 185, 106, 0.14)';
+    ctx.setLineDash([6, 8]);
+    ctx.beginPath(); ctx.arc(0, 0, 96, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+    for (let i = 0; i < 12; i++) {
+      const a = (i * Math.PI) / 6;
+      ctx.strokeStyle = i % 3 === 0 ? 'rgba(245, 210, 106, 0.34)' : 'rgba(224, 185, 106, 0.14)';
+      ctx.lineWidth = i % 3 === 0 ? 1.8 : 1;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * 58, Math.sin(a) * 58);
+      ctx.lineTo(Math.cos(a) * (i % 3 === 0 ? 78 : 70), Math.sin(a) * (i % 3 === 0 ? 78 : 70));
+      ctx.stroke();
+    }
   }
   ctx.restore();
 
@@ -806,7 +821,8 @@ export function drawPoENodeFrame(
   pulse = 0,
   searchHit = false,
   pathPreview = false,
-  zoom = 1
+  zoom = 1,
+  fastMode = false
 ) {
   ctx.save();
   if (dimmed && !searchHit && !pathPreview) ctx.globalAlpha = 0.24;
@@ -840,8 +856,9 @@ export function drawPoENodeFrame(
     return;
   }
 
-  // Ambient PoE radial halo (skip expensive gradients when zoomed out or locked)
-  if (zoom >= 0.34 && (state === 'allocated' || state === 'available' || hovered || selected || pathPreview)) {
+  // Ambient PoE radial halo (skip expensive gradients on fastMode / zoomed out / locked)
+  const useSimpleFill = fastMode && zoom < 0.55;
+  if (!useSimpleFill && zoom >= 0.34 && (state === 'allocated' || state === 'available' || hovered || selected || pathPreview)) {
     const glowR = radius * (node.tier === 'keystone' ? 2.15 : 1.9);
     const glowCol = pathPreview
       ? '#67e8f9'
@@ -892,11 +909,15 @@ export function drawPoENodeFrame(
   if (node.tier === 'keystone') {
     // Gothic spiked octagonal PoE Keystone frame
     octagonPath(ctx, cx, cy, radius + 6);
-    const rimGrad = ctx.createLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius);
-    rimGrad.addColorStop(0, '#5c4b2e');
-    rimGrad.addColorStop(0.5, '#1d1c22');
-    rimGrad.addColorStop(1, '#4a3d24');
-    ctx.fillStyle = rimGrad;
+    if (useSimpleFill) {
+      ctx.fillStyle = state === 'allocated' ? '#3e321a' : '#242c40';
+    } else {
+      const rimGrad = ctx.createLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius);
+      rimGrad.addColorStop(0, '#5c4b2e');
+      rimGrad.addColorStop(0.5, '#1d1c22');
+      rimGrad.addColorStop(1, '#4a3d24');
+      ctx.fillStyle = rimGrad;
+    }
     ctx.fill();
     ctx.strokeStyle = outerRim;
     ctx.lineWidth = hovered || selected ? 3.2 : 2.5;
@@ -904,50 +925,60 @@ export function drawPoENodeFrame(
 
     // Inner beveled socket well
     octagonPath(ctx, cx, cy, radius + 0.5);
-    const bg = ctx.createRadialGradient(cx - radius * 0.25, cy - radius * 0.3, 2, cx, cy, radius);
-    if (state === 'allocated') {
-      bg.addColorStop(0, wingColor + '66');
-      bg.addColorStop(0.65, '#151926');
-      bg.addColorStop(1, '#090b12');
+    if (useSimpleFill) {
+      ctx.fillStyle = state === 'allocated' ? wingColor + '44' : '#161b2a';
     } else {
-      bg.addColorStop(0, '#2a3248');
-      bg.addColorStop(1, '#0b0e17');
+      const bg = ctx.createRadialGradient(cx - radius * 0.25, cy - radius * 0.3, 2, cx, cy, radius);
+      if (state === 'allocated') {
+        bg.addColorStop(0, wingColor + '66');
+        bg.addColorStop(0.65, '#151926');
+        bg.addColorStop(1, '#090b12');
+      } else {
+        bg.addColorStop(0, '#2a3248');
+        bg.addColorStop(1, '#0b0e17');
+      }
+      ctx.fillStyle = bg;
     }
-    ctx.fillStyle = bg;
     ctx.fill();
     ctx.strokeStyle = state === 'allocated' ? wingColor : '#80693f';
     ctx.lineWidth = 1.6;
     ctx.stroke();
 
     // 4 sculpted corner spikes + colored gemstones
-    for (let i = 0; i < 4; i++) {
-      const a = (i * Math.PI) / 2 + Math.PI / 4;
-      const gx = cx + Math.cos(a) * (radius + 6);
-      const gy = cy + Math.sin(a) * (radius + 6);
-      ctx.strokeStyle = outerRim;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(a) * (radius + 1), cy + Math.sin(a) * (radius + 1));
-      ctx.lineTo(cx + Math.cos(a) * (radius + 10), cy + Math.sin(a) * (radius + 10));
-      ctx.stroke();
+    if (!useSimpleFill || hovered || selected) {
+      for (let i = 0; i < 4; i++) {
+        const a = (i * Math.PI) / 2 + Math.PI / 4;
+        const gx = cx + Math.cos(a) * (radius + 6);
+        const gy = cy + Math.sin(a) * (radius + 6);
+        ctx.strokeStyle = outerRim;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(a) * (radius + 1), cy + Math.sin(a) * (radius + 1));
+        ctx.lineTo(cx + Math.cos(a) * (radius + 10), cy + Math.sin(a) * (radius + 10));
+        ctx.stroke();
 
-      ctx.fillStyle = state === 'allocated' ? wingColor : '#b89448';
-      ctx.beginPath(); ctx.arc(gx, gy, 2.3, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = state === 'allocated' ? wingColor : '#b89448';
+        ctx.beginPath(); ctx.arc(gx, gy, 2.3, 0, Math.PI * 2); ctx.fill();
+      }
     }
   } else {
     // Hammered gold/bronze circular Notable or Origin medallion
     ctx.beginPath(); ctx.arc(cx, cy, radius + 4.4, 0, Math.PI * 2);
-    const bevel = ctx.createLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius);
-    bevel.addColorStop(0, state === 'allocated' ? '#e5be68' : '#4a4e61');
-    bevel.addColorStop(1, '#12151f');
-    ctx.fillStyle = bevel;
+    if (useSimpleFill) {
+      ctx.fillStyle = state === 'allocated' ? '#3e321a' : '#242c40';
+    } else {
+      const bevel = ctx.createLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius);
+      bevel.addColorStop(0, state === 'allocated' ? '#e5be68' : '#4a4e61');
+      bevel.addColorStop(1, '#12151f');
+      ctx.fillStyle = bevel;
+    }
     ctx.fill();
     ctx.strokeStyle = outerRim;
     ctx.lineWidth = node.tier === 'origin' || hovered || selected ? 2.8 : 2.1;
     ctx.stroke();
 
     // 4 cardinal filigree prongs on Notables (8 on Origin) — skip when zoomed far out for crispness
-    if (zoom >= 0.34) {
+    if (!useSimpleFill && zoom >= 0.34) {
       const prongs = node.tier === 'origin' ? 8 : 4;
       ctx.strokeStyle = outerRim;
       ctx.lineWidth = node.tier === 'origin' ? 1.8 : 1.5;
@@ -961,27 +992,33 @@ export function drawPoENodeFrame(
     }
 
     // Recessed enamel well
-    const bg = ctx.createRadialGradient(cx - radius * 0.28, cy - radius * 0.3, 1, cx, cy, radius);
-    if (state === 'allocated') {
-      bg.addColorStop(0, wingColor + '66');
-      bg.addColorStop(0.7, '#161b2a');
-      bg.addColorStop(1, '#0b0e15');
+    if (useSimpleFill) {
+      ctx.fillStyle = state === 'allocated' ? wingColor + '44' : '#161b2a';
     } else {
-      bg.addColorStop(0, '#2a334a');
-      bg.addColorStop(1, '#0d111a');
+      const bg = ctx.createRadialGradient(cx - radius * 0.28, cy - radius * 0.3, 1, cx, cy, radius);
+      if (state === 'allocated') {
+        bg.addColorStop(0, wingColor + '66');
+        bg.addColorStop(0.7, '#161b2a');
+        bg.addColorStop(1, '#0b0e15');
+      } else {
+        bg.addColorStop(0, '#2a334a');
+        bg.addColorStop(1, '#0d111a');
+      }
+      ctx.fillStyle = bg;
     }
     ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-    ctx.fillStyle = bg;
     ctx.fill();
 
     // Specular rim arc
-    ctx.strokeStyle = 'rgba(255, 248, 220, 0.22)';
-    ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.arc(cx, cy, radius - 1.2, -Math.PI * 0.85, -Math.PI * 0.2); ctx.stroke();
+    if (!useSimpleFill) {
+      ctx.strokeStyle = 'rgba(255, 248, 220, 0.22)';
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(cx, cy, radius - 1.2, -Math.PI * 0.85, -Math.PI * 0.2); ctx.stroke();
+    }
   }
 
   // Rich multi-tone bespoke emblem inside (skip tiny sub-pixel icons when zoomed far out for smooth FPS)
-  if (zoom >= 0.34 || hovered || selected) {
+  if (zoom >= (fastMode ? 0.48 : 0.34) || hovered || selected) {
     const iconMain = state === 'allocated' ? wingColor : state === 'available' ? '#f5df9c' : '#94a3b8';
     const iconAcc = state === 'allocated' ? '#fff7dc' : state === 'available' ? wingColor : '#cbd5e1';
     drawPassiveIcon(ctx, node.icon, cx, cy, radius, iconMain, iconAcc, state !== 'locked');
