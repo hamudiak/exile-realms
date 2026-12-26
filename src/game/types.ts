@@ -58,6 +58,8 @@ export type PropType =
   | 'void_breach_portal'
   | 'void_exit_portal';
 
+export type CharacterClass = 'damage_dealer' | 'support';
+
 export type ItemRarity = 'normal' | 'magic' | 'rare' | 'unique';
 export type EquipSlot = 'weapon' | 'armor' | 'helm' | 'boots' | 'ring' | 'amulet';
 
@@ -65,7 +67,8 @@ export type StatKey =
   | 'maxHp' | 'maxMana' | 'physDmg' | 'fireDmg' | 'coldDmg' | 'lightDmg'
   | 'attackSpeed' | 'critChance' | 'moveSpeed' | 'armor' | 'eleResist'
   | 'lifeOnKill' | 'itemRarity' | 'manaRegen' | 'lifeRegen' | 'extraProj'
-  | 'aoeScale' | 'cooldownRed' | 'lifeLeech' | 'vaalChargeRate';
+  | 'aoeScale' | 'cooldownRed' | 'lifeLeech' | 'vaalChargeRate'
+  | 'healPower' | 'shieldPower' | 'auraEffect' | 'threatWard';
 
 export interface ItemAffix {
   stat: StatKey;
@@ -84,6 +87,7 @@ export interface EquipmentItem {
   implicit: ItemAffix;
   affixes: ItemAffix[];
   flavor?: string;
+  itemClass?: CharacterClass;
 }
 
 export type CurrencyType = 'transmutation' | 'alchemy' | 'chaos' | 'void_shard';
@@ -113,7 +117,12 @@ export type SkillMechanism =
   | 'spell_beam' | 'spell_drain' | 'spell_starfall' | 'spell_venom'
   | 'area_zone'
   | 'support_buff' | 'support_heal' | 'support_cleanse' | 'support_blink' | 'support_chrono'
-  | 'vaal_supernova' | 'vaal_winter' | 'vaal_eclipse' | 'vaal_legion';
+  | 'vaal_supernova' | 'vaal_winter' | 'vaal_eclipse' | 'vaal_legion'
+  | 'sup_radiant_bolt' | 'sup_burst_heal' | 'sup_chain_heal'
+  | 'sup_crit_banner' | 'sup_speed_hymn' | 'sup_chorus_aura'
+  | 'sup_absorb_shield' | 'sup_reflect_shield' | 'sup_elem_shield' | 'sup_bulwark_shield'
+  | 'sup_truesight_ward' | 'sup_hazard_ward'
+  | 'sup_invis_veil' | 'sup_invis_dome' | 'sup_aegis_dome' | 'sup_team_invuln';
 
 export type SkillId = string;
 
@@ -132,17 +141,18 @@ export interface SkillDef {
   color: string;
   accentColor: string;
   glyph: string;
+  classRestriction?: CharacterClass;
   dmgMult?: number;
   radius?: number;
   duration?: number;
-  zoneKind?: 'consecrated' | 'blizzard' | 'magma' | 'miasma' | 'storm' | 'gravity' | 'bramble' | 'runic';
+  zoneKind?: 'consecrated' | 'blizzard' | 'magma' | 'miasma' | 'storm' | 'gravity' | 'bramble' | 'runic' | 'aegis_dome' | 'renewal_lotus' | 'shadow_sanctuary';
   buffKind?: 'aegis' | 'fury' | 'clarity' | 'vampiric' | 'chrono';
   element?: 'phys' | 'fire' | 'cold' | 'light' | 'poison' | 'chaos' | 'holy';
 }
 
 export interface GroundZone {
   id: number;
-  kind: 'consecrated' | 'blizzard' | 'magma' | 'miasma' | 'storm' | 'gravity' | 'bramble' | 'runic';
+  kind: 'consecrated' | 'blizzard' | 'magma' | 'miasma' | 'storm' | 'gravity' | 'bramble' | 'runic' | 'aegis_dome' | 'renewal_lotus' | 'shadow_sanctuary';
   x: number;
   y: number;
   radius: number;
@@ -159,6 +169,10 @@ export interface GroundZone {
   poison?: boolean;
   shock?: boolean;
   overdrive?: boolean;
+  shieldPerSec?: number;
+  grantCritSpeed?: boolean;
+  grantInvis?: boolean;
+  cleansePoison?: boolean;
 }
 
 export interface SkillSlotState {
@@ -644,11 +658,13 @@ export interface ComputedStats {
   attackSpeed: number; critChance: number; moveSpeed: number; armor: number; eleResist: number;
   lifeOnKill: number; itemRarity: number; manaRegen: number; lifeRegen: number; extraProj: number;
   aoeScale: number; cooldownRed: number; lifeLeech: number; vaalChargeRate: number;
+  healPower: number; shieldPower: number; auraEffect: number; threatWard: number;
 }
 
-export type EquipPreference = 'auto' | 'dps' | 'tank' | 'elemental' | 'speed_mf';
+export type EquipPreference = 'auto' | 'dps' | 'tank' | 'elemental' | 'speed_mf' | 'support';
 
 export interface SaveData {
+  characterClass?: CharacterClass;
   level: number;
   xp: number;
   unspentPassives: number;
@@ -743,3 +759,37 @@ export interface ServerWorldState {
   slainBosses: number[];
   bossDefeated: boolean;
 }
+
+export interface TeamSupportPayload {
+  fromId: string;
+  fromName: string;
+  teamId: string;
+  skillName: string;
+  healPct?: number;
+  shieldPct?: number;
+  cleanseAll?: boolean;
+  cleansePoisonNoHeal?: boolean;
+  buffs?: { id: string; label: string; duration: number; color: string }[];
+  floatText?: string;
+  color?: string;
+}
+
+export interface ChatMessagePayload {
+  id: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  kind: 'global' | 'quick';
+  mapId?: MapId;
+  shardId?: number;
+  teamColor?: string | null;
+}
+
+export const QUICK_CHAT_OPTIONS: readonly { label: string; icon: string }[] = [
+  { label: 'Hi', icon: '👋' },
+  { label: "Let's be friends", icon: '🤝' },
+  { label: 'Follow me', icon: '👣' },
+  { label: 'Help me!', icon: '🆘' },
+  { label: "Let's go!", icon: '⚔️' },
+  { label: 'Thanks!', icon: '✨' }
+];

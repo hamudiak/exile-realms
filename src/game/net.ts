@@ -1,7 +1,7 @@
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { TEAM_COLORS } from './mapCatalog';
 import { supabase } from './supabase';
-import { CurrencyType, EquipmentItem, MapId, PlayerAfflictionPayload, RemotePlayer, ServerWorldState, SocialRequest, TradeOffer } from './types';
+import { ChatMessagePayload, CurrencyType, EquipmentItem, MapId, PlayerAfflictionPayload, RemotePlayer, ServerWorldState, SocialRequest, TeamSupportPayload, TradeOffer } from './types';
 
 export interface NetCallbacks {
   onToast: (msg: string, cls?: string) => void;
@@ -15,6 +15,8 @@ export interface NetCallbacks {
   onTeamLeaderChanged: (leaderId: string, leaderName: string, isMe: boolean) => void;
   onAllyAccepted: (peerId: string, peerName: string) => void;
   onVoidPortalSpawned: (data: { x: number; y: number; remaining: number; sourceMapId: MapId; openedBy: string }) => void;
+  onChatReceived: (msg: ChatMessagePayload) => void;
+  onTeamSupportReceived: (payload: TeamSupportPayload) => void;
   onTradeStart: (tradeId: string, partnerId: string, partnerName: string) => void;
   onTradeUpdate: (tradeId: string, offer: TradeOffer) => void;
   onTradeCancel: (tradeId: string, byId: string, duringCountdown: boolean) => void;
@@ -54,6 +56,7 @@ export class NetManager {
   teamColor: string | null = null;
   teamLeaderId: string | null = null;
   teamChannel: RealtimeChannel | null = null;
+  globalChatChannel: RealtimeChannel | null = null;
   teamMembers = new Map<string, { id: string; username: string }>();
   private pendingTeamLeaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -68,6 +71,51 @@ export class NetManager {
     this.userId = uid;
     this.username = username;
     this.online = !!uid;
+    if (this.online) void this.joinGlobalChat();
+  }
+
+  setGuestIdentity(guestId: string) {
+    this.userId = `guest_${guestId}`;
+    this.username = `Guest ${guestId}`;
+    this.online = false;
+    void this.joinGlobalChat();
+  }
+
+  async joinGlobalChat() {
+    if (this.globalChatChannel) return;
+    const ch = supabase.channel('global:chat', {
+      config: { broadcast: { self: false } }
+    });
+    ch.on('broadcast', { event: 'chat' }, ({ payload }) => {
+      if (!payload || typeof payload.text !== 'string' || !payload.text.trim()) return;
+      if (payload.senderId === this.userId) return;
+      this.cb.onChatReceived(payload as ChatMessagePayload);
+    });
+
+    ch.on('broadcast', { event: 'team_support' }, ({ payload }) => {
+      if (!payload || payload.fromId === this.userId) return;
+      if (!this.teamId || payload.teamId !== this.teamId) return;
+      this.cb.onTeamSupportReceived(payload as TeamSupportPayload);
+    });
+    this.globalChatChannel = ch;
+    await ch.subscribe();
+  }
+
+  async leaveGlobalChat() {
+    const ch = this.globalChatChannel;
+    this.globalChatChannel = null;
+    if (!ch) return;
+    try { await supabase.removeChannel(ch); } catch { /* ignore */ }
+  }
+
+  broadcastChat(msg: ChatMessagePayload) {
+    if (this.globalChatChannel) {
+      this.globalChatChannel.send({ type: 'broadcast', event: 'chat', payload: msg }).catch(() => {});
+      return;
+    }
+    if (msg.kind === 'quick' && this.channel) {
+      this.channel.send({ type: 'broadcast', event: 'chat', payload: msg }).catch(() => {});
+    }
   }
 
   clearSessionRelations() {
@@ -75,6 +123,7 @@ export class NetManager {
     this.flaggedByMe.clear();
     this.flaggedMe.clear();
     void this.teardownTeamChannel(true);
+    void this.leaveGlobalChat();
     this.teamId = null;
     this.teamColor = null;
     this.teamLeaderId = null;
@@ -236,6 +285,12 @@ export class NetManager {
         (payload.leaderId === this.userId ? this.username : 'Teammate');
       this.cb.onTeamLeaderChanged(payload.leaderId, leaderName, payload.leaderId === this.userId);
       this.cb.onStateChange();
+    });
+
+    ch.on('broadcast', { event: 'team_support' }, ({ payload }) => {
+      if (!payload || payload.fromId === this.userId) return;
+      if (!this.teamId || payload.teamId !== this.teamId) return;
+      this.cb.onTeamSupportReceived(payload as TeamSupportPayload);
     });
 
     this.teamChannel = ch;
@@ -514,6 +569,18 @@ export class NetManager {
       });
     });
 
+    ch.on('broadcast', { event: 'chat' }, ({ payload }) => {
+      if (!payload || typeof payload.text !== 'string' || !payload.text.trim()) return;
+      if (payload.senderId === this.userId) return;
+      this.cb.onChatReceived(payload as ChatMessagePayload);
+    });
+
+    ch.on('broadcast', { event: 'team_support' }, ({ payload }) => {
+      if (!payload || payload.fromId === this.userId) return;
+      if (!this.teamId || payload.teamId !== this.teamId) return;
+      this.cb.onTeamSupportReceived(payload as TeamSupportPayload);
+    });
+
     ch.on('broadcast', { event: 'world_delta' }, ({ payload }) => {
       if (!payload) return;
       this.cb.onWorldStateDelta(payload);
@@ -732,6 +799,16 @@ export class NetManager {
       event: 'boss_hit',
       payload: { toId, bossName, damage, affliction }
     }).catch(() => {});
+  }
+
+  broadcastTeamSupport(payload: TeamSupportPayload) {
+    if (!this.online || !this.teamId) return;
+    if (this.channel) {
+      this.channel.send({ type: 'broadcast', event: 'team_support', payload }).catch(() => {});
+    }
+    if (this.teamChannel) {
+      this.teamChannel.send({ type: 'broadcast', event: 'team_support', payload }).catch(() => {});
+    }
   }
 
   broadcastDeathUnflag() {

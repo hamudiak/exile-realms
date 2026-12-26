@@ -1,5 +1,5 @@
 import { createClient, Session } from '@supabase/supabase-js';
-import { SaveData, ServerWorldState, WorldDropPayloadItem } from './types';
+import { CharacterClass, SaveData, ServerWorldState, WorldDropPayloadItem } from './types';
 
 export const SUPABASE_URL = 'https://muauaahwjhazumiarfkm.supabase.co';
 export const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_dALdfyZOiNG4-h_mM0xOcw_0G2Srdpw';
@@ -19,6 +19,7 @@ export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
 export interface CloudProfile {
   id: string;
   username: string;
+  character_class?: CharacterClass | null;
   save_data: Partial<SaveData>;
   trade_ban_remaining_sec: number;
   trade_cancel_count: number;
@@ -274,4 +275,73 @@ export async function saveMapServerState(mapId: string, shardId: number, state: 
 
 export async function resetMapServerState(mapId: string, shardId: number): Promise<void> {
   await saveMapServerState(mapId, shardId, { openedProps: [], slainBosses: [], bossDefeated: false });
+}
+
+const GUEST_ID_KEY = 'exile_guest_id_v1';
+const GUEST_LOCAL_SEQ_KEY = 'exile_guest_local_seq_v1';
+const GUEST_CLASS_KEY = 'exile_guest_class_v1';
+
+export function getLockedGuestClass(): CharacterClass | null {
+  try {
+    const val = localStorage.getItem(GUEST_CLASS_KEY);
+    return val === 'damage_dealer' || val === 'support' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export function lockGuestClass(cls: CharacterClass): CharacterClass {
+  const existing = getLockedGuestClass();
+  if (existing) return existing;
+  try { localStorage.setItem(GUEST_CLASS_KEY, cls); } catch { /* ignore */ }
+  return cls;
+}
+
+export async function lockAccountCharacterClass(uid: string, cls: CharacterClass): Promise<boolean> {
+  try {
+    const { data, error } = await supabase
+      .from('profiles')
+      .update({ character_class: cls })
+      .eq('id', uid)
+      .is('character_class', null)
+      .select('character_class')
+      .maybeSingle();
+    if (error) return false;
+    return !!data || true;
+  } catch {
+    return false;
+  }
+}
+
+export function getCachedGuestId(): string | null {
+  try {
+    const val = localStorage.getItem(GUEST_ID_KEY);
+    return val && /^\d{8}$/.test(val) ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function claimNextGuestId(): Promise<string> {
+  const cached = getCachedGuestId();
+  if (cached) return cached;
+
+  try {
+    const { data, error } = await supabase.rpc('claim_next_guest_id');
+    if (!error && typeof data === 'string' && /^\d{8}$/.test(data)) {
+      try { localStorage.setItem(GUEST_ID_KEY, data); } catch { /* ignore */ }
+      return data;
+    }
+  } catch { /* fallback below */ }
+
+  let next = 1;
+  try {
+    const raw = localStorage.getItem(GUEST_LOCAL_SEQ_KEY);
+    const parsed = raw ? parseInt(raw, 10) : 0;
+    next = Number.isFinite(parsed) && parsed >= 1 ? parsed + 1 : 1;
+    localStorage.setItem(GUEST_LOCAL_SEQ_KEY, String(next));
+  } catch { /* ignore */ }
+  const id = String(next).padStart(8, '0');
+  try { localStorage.setItem(GUEST_ID_KEY, id); } catch { /* ignore */ }
+  return id;
 }

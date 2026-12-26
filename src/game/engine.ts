@@ -12,15 +12,20 @@ import {
 import { NetManager } from './net';
 import { PASSIVE_MAP, canAllocateNode } from './passives';
 import { QUESTS } from './quests';
-import { DEFAULT_EQUIPPED_SKILLS, SKILLS, SKILL_ORDER, SKILL_SLOT_KEYS } from './skills';
+import { DEFAULT_EQUIPPED_SKILLS, SKILLS, SKILL_ORDER, SKILL_SLOT_KEYS, getDefaultSkillsForClass } from './skills';
 import { SpriteBank } from './sprites';
 import { SUMMON_ORDER, SUMMON_SKILLS, getSummonStats } from './summons';
 import {
+  claimNextGuestId,
   claimWorldDrop,
   fetchFriendIds,
   fetchMapServerState,
   fetchOrCreateProfile,
   fetchWorldDrops,
+  getCachedGuestId,
+  getLockedGuestClass,
+  lockAccountCharacterClass,
+  lockGuestClass,
   pushCloudSave,
   resetMapServerState,
   saveFriendship,
@@ -31,6 +36,8 @@ import {
 import {
   ActiveBuff,
   Afterimage,
+  CharacterClass,
+  ChatMessagePayload,
   ComputedStats,
   CurrencyType,
   DreadZone,
@@ -60,6 +67,7 @@ import {
   SummonSkillId,
   SummonUnit,
   SupportGemId,
+  TeamSupportPayload,
   Telegraph,
   TerritoryId,
   TradeOffer,
@@ -93,6 +101,9 @@ interface AfkAmbushEvent {
 export interface HudSnapshot {
   hp: number;
   maxHp: number;
+  shield: number;
+  maxShield: number;
+  characterClass: CharacterClass;
   mana: number;
   maxMana: number;
   level: number;
@@ -164,6 +175,9 @@ export class GameEngine {
     anim: 0,
     hp: 100,
     maxHp: 100,
+    shield: 0,
+    maxShield: 0,
+    shieldTimer: 0,
     mana: 60,
     maxMana: 60,
     iFrames: 0,
@@ -175,6 +189,8 @@ export class GameEngine {
     stepDustTimer: 0
   };
 
+  characterClass: CharacterClass = 'damage_dealer';
+  classLocked = false;
   level = 1;
   xp = 0;
   unspentPassives = 3;
@@ -276,7 +292,8 @@ export class GameEngine {
     maxHp: 100, maxMana: 60, physDmg: 16, fireDmg: 0, coldDmg: 0, lightDmg: 0,
     attackSpeed: 0, critChance: 8, moveSpeed: 0, armor: 18, eleResist: 0,
     lifeOnKill: 2, itemRarity: 0, manaRegen: 4, lifeRegen: 1, extraProj: 0,
-    aoeScale: 0, cooldownRed: 0, lifeLeech: 0, vaalChargeRate: 0
+    aoeScale: 0, cooldownRed: 0, lifeLeech: 0, vaalChargeRate: 0,
+    healPower: 0, shieldPower: 0, auraEffect: 0, threatWard: 0
   };
 
   projectiles: Projectile[] = [];
@@ -321,6 +338,11 @@ export class GameEngine {
   onTradeChange: (trade: TradeSession | null) => void = () => {};
   onTradeSuccess: () => void = () => {};
   onTeamDismissed: () => void = () => {};
+  onChatMessage: (msg: ChatMessagePayload) => void = () => {};
+
+  chatBubbles = new Map<string, { text: string; createdAt: number; duration: number; isQuick: boolean }>();
+  quickWheelOpen = false;
+  private guestIdReady: Promise<string> | null = null;
 
   constructor(canvas: HTMLCanvasElement, overlayCanvas: HTMLCanvasElement, minimapCanvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -371,6 +393,12 @@ export class GameEngine {
       },
       onVoidPortalSpawned: (data) => {
         this.handleRemoteVoidPortalSpawn(data);
+      },
+      onChatReceived: (msg) => {
+        this.handleIncomingChat(msg);
+      },
+      onTeamSupportReceived: (payload) => {
+        this.handleIncomingTeamSupport(payload);
       },
       onAllyAccepted: (_peerId, peerName) => {
         this.onToast(`${peerName} is now your ALLY for this session (cannot betray)!`, 'level');
@@ -593,18 +621,34 @@ export class GameEngine {
     }
   }
 
-  async setOnlineAccount(uid: string, username: string, accessToken: string) {
+  async setOnlineAccount(uid: string, username: string, accessToken: string): Promise<{ needsClassSelect: boolean }> {
     this.net.setIdentity(uid, username);
     this.accessToken = accessToken;
     let targetMap: MapId = 'verdant_expanse';
+    let needsClassSelect = false;
     const prof = await fetchOrCreateProfile(uid, username);
     if (prof) {
       this.net.username = prof.username;
       this.tradeBanRemainingSec = prof.trade_ban_remaining_sec || 0;
       this.tradeCancelCount = prof.trade_cancel_count || 0;
-      if (prof.save_data && typeof prof.save_data === 'object' && prof.save_data.level) {
+      const savedHasLevel = !!(prof.save_data && typeof prof.save_data === 'object' && prof.save_data.level);
+      if (prof.character_class === 'damage_dealer' || prof.character_class === 'support') {
+        this.characterClass = prof.character_class;
+        this.classLocked = true;
+      } else if (savedHasLevel) {
+        const legacyCls = prof.save_data.characterClass === 'support' ? 'support' : 'damage_dealer';
+        this.characterClass = legacyCls;
+        this.classLocked = true;
+        void lockAccountCharacterClass(uid, legacyCls);
+      } else {
+        this.classLocked = false;
+        needsClassSelect = true;
+      }
+      if (savedHasLevel) {
         targetMap = this.applySaveData(prof.save_data as SaveData);
       }
+    } else {
+      needsClassSelect = true;
     }
     const { shardId, isNewServer } = this.chooseLoginShard(targetMap);
     this.serverShard = shardId;
@@ -613,29 +657,98 @@ export class GameEngine {
 
     const fids = await fetchFriendIds(uid);
     this.net.friends = new Set(fids);
-    this.travelToMap(targetMap, false, { forceReload: true, isRelogin: true });
+    if (!needsClassSelect) {
+      this.travelToMap(targetMap, false, { forceReload: true, isRelogin: true });
+    }
     this.onStateChange();
+    return { needsClassSelect };
   }
 
-  enterGuestSession() {
+  enterGuestSession(): { needsClassSelect: boolean } {
+    const cachedGuestId = getCachedGuestId();
+    if (cachedGuestId) {
+      this.net.setGuestIdentity(cachedGuestId);
+      this.guestIdReady = Promise.resolve(cachedGuestId);
+    } else {
+      this.guestIdReady = claimNextGuestId().then((id) => {
+        this.net.setGuestIdentity(id);
+        this.onStateChange();
+        return id;
+      });
+    }
+    const lockedGuestCls = getLockedGuestClass();
+    let needsClassSelect = false;
     let targetMap: MapId = 'verdant_expanse';
     if (this.hasSave()) {
       try {
         const raw = localStorage.getItem(SAVE_KEY);
-        if (raw) targetMap = this.applySaveData(JSON.parse(raw) as SaveData);
+        if (raw) {
+          const parsed = JSON.parse(raw) as SaveData;
+          if (lockedGuestCls) {
+            this.characterClass = lockedGuestCls;
+            this.classLocked = true;
+          } else {
+            const cls: CharacterClass = parsed.characterClass === 'support' ? 'support' : 'damage_dealer';
+            this.characterClass = lockGuestClass(cls);
+            this.classLocked = true;
+          }
+          targetMap = this.applySaveData(parsed);
+        }
       } catch { /* ignore */ }
+    } else if (lockedGuestCls) {
+      this.characterClass = lockedGuestCls;
+      this.classLocked = true;
+    } else {
+      this.classLocked = false;
+      needsClassSelect = true;
     }
     const { shardId, isNewServer } = this.chooseLoginShard(targetMap);
     this.serverShard = shardId;
     this.enteredNewServerOnLogin = isNewServer;
     this.sessionShardStates.clear();
-    this.travelToMap(targetMap, false, { forceReload: true, isRelogin: true });
+    if (!needsClassSelect) {
+      this.travelToMap(targetMap, false, { forceReload: true, isRelogin: true });
+      this.onToast(
+        isNewServer
+          ? `✦ Lucky! Joined fresh Server #${shardId} on ${MAPS[targetMap].name} (bosses & chests reset!)`
+          : `Server #${shardId} reset for new session — bosses & chests refreshed!`,
+        'level'
+      );
+    }
+    return { needsClassSelect };
+  }
+
+  lockCharacterClass(cls: CharacterClass) {
+    if (this.classLocked) {
+      this.onToast('Character class is permanently locked and cannot be changed.', 'unique');
+      return;
+    }
+    this.characterClass = cls;
+    this.classLocked = true;
+    this.equipped = createStarterGear(cls);
+    this.equippedSkills = getDefaultSkillsForClass(cls);
+    this.equipPreference = cls === 'support' ? 'support' : 'auto';
+    if (cls === 'support') {
+      this.skillSlots['radiant_bolt'] = { id: 'radiant_bolt', cooldown: 0, gems: ['gmp'] };
+      this.skillSlots['sanctuary_heal'] = { id: 'sanctuary_heal', cooldown: 0, gems: ['conc_area'] };
+    }
+    this.recomputeStats();
+    this.player.hp = this.player.maxHp;
+    this.player.mana = this.player.maxMana;
+    if (this.net.online && this.net.userId) {
+      void lockAccountCharacterClass(this.net.userId, cls);
+    } else {
+      lockGuestClass(cls);
+    }
+    this.travelToMap('verdant_expanse', false, { forceReload: true, isRelogin: false });
+    this.saveGame();
     this.onToast(
-      isNewServer
-        ? `✦ Lucky! Joined fresh Server #${shardId} on ${MAPS[targetMap].name} (bosses & chests reset!)`
-        : `Server #${shardId} reset for new session — bosses & chests refreshed!`,
+      cls === 'support'
+        ? '✨ Permanently locked as SUPPORT! Healing, Shields, Wards & Team Invulnerability unlocked.'
+        : '⚔ Permanently locked as DAMAGE DEALER! High DPS, Volleys & Critical Strikes unlocked.',
       'level'
     );
+    this.onStateChange();
   }
 
   private async loadMapWorldDrops(mapId: MapId) {
@@ -672,6 +785,7 @@ export class GameEngine {
       if (this.skillSlots[s]?.gems?.length) skillGems[s] = [...this.skillSlots[s].gems];
     }
     return {
+      characterClass: this.characterClass,
       level: this.level, xp: this.xp, unspentPassives: this.unspentPassives,
       allocatedPassives: Array.from(this.allocatedPassives), equipped: this.equipped,
       inventory: this.inventory, currency: this.currency, gemStash: this.gemStash, skillGems,
@@ -686,11 +800,15 @@ export class GameEngine {
   }
 
   private applySaveData(d: Partial<SaveData>): MapId {
+    if (!this.classLocked && (d.characterClass === 'damage_dealer' || d.characterClass === 'support')) {
+      this.characterClass = d.characterClass;
+      this.classLocked = true;
+    }
     this.level = d.level || 1;
     this.xp = d.xp || 0;
     this.unspentPassives = d.unspentPassives ?? 0;
     this.allocatedPassives = new Set(d.allocatedPassives?.length ? d.allocatedPassives : ['origin']);
-    this.equipped = d.equipped || createStarterGear();
+    this.equipped = d.equipped || createStarterGear(this.characterClass);
     this.inventory = d.inventory || [];
     this.currency = {
       transmutation: d.currency?.transmutation ?? 2,
@@ -705,11 +823,11 @@ export class GameEngine {
     if (d.equippedSkills?.length === 5 && d.equippedSkills.every((sid) => !!SKILLS[sid])) {
       this.equippedSkills = [...d.equippedSkills];
     } else {
-      this.equippedSkills = [...DEFAULT_EQUIPPED_SKILLS];
+      this.equippedSkills = getDefaultSkillsForClass(this.characterClass);
     }
-    this.equipPreference = d.equipPreference && ['auto', 'dps', 'tank', 'elemental', 'speed_mf'].includes(d.equipPreference)
+    this.equipPreference = d.equipPreference && ['auto', 'dps', 'tank', 'elemental', 'speed_mf', 'support'].includes(d.equipPreference)
       ? d.equipPreference
-      : 'auto';
+      : (this.characterClass === 'support' ? 'support' : 'auto');
     this.summonLevels = d.summonLevels || {};
     this.equippedSummons = d.equippedSummons?.length === 4 ? [...d.equippedSummons] : [null, null, null, null];
     this.quests = d.quests || {};
@@ -751,12 +869,13 @@ export class GameEngine {
     this.xp = 0;
     this.unspentPassives = 3;
     this.allocatedPassives = new Set(['origin']);
-    this.equipped = createStarterGear();
+    this.equipped = createStarterGear(this.characterClass);
     this.inventory = [];
     this.currency = { transmutation: 3, alchemy: 1, chaos: 2, void_shard: 0 };
     this.gemStash = ['gmp', 'added_fire', 'fork'];
-    this.equippedSkills = [...DEFAULT_EQUIPPED_SKILLS];
-    this.equipPreference = 'auto';
+    this.equippedSkills = getDefaultSkillsForClass(this.characterClass);
+    this.equipPreference = this.characterClass === 'support' ? 'support' : 'auto';
+    this.player.shield = 0; this.player.maxShield = 0; this.player.shieldTimer = 0;
     this.skillSlots = Object.fromEntries(
       SKILL_ORDER.map((id) => [
         id,
@@ -1157,12 +1276,15 @@ export class GameEngine {
   recomputeStats() {
     const prevMaxHp = this.player.maxHp || 100;
     const prevMaxMana = this.player.maxMana || 60;
+    const isSup = this.characterClass === 'support';
     const s: ComputedStats = {
-      maxHp: Math.round(100 + (this.level - 1) * 4.2), maxMana: Math.round(60 + (this.level - 1) * 1.8),
-      physDmg: Math.round(8 + (this.level - 1) * 0.6), fireDmg: 0, coldDmg: 0, lightDmg: 0,
+      maxHp: Math.round(100 + (this.level - 1) * 4.2),
+      maxMana: Math.round((60 + (this.level - 1) * 1.8) * (isSup ? 1.15 : 1)),
+      physDmg: Math.round(8 + (this.level - 1) * 0.6), fireDmg: 0, coldDmg: 0, lightDmg: isSup ? Math.round(6 + (this.level - 1) * 0.6) : 0,
       attackSpeed: 0, critChance: 8, moveSpeed: 0, armor: 10, eleResist: 0,
-      lifeOnKill: 2, itemRarity: 0, manaRegen: 5, lifeRegen: 1.5, extraProj: 0,
-      aoeScale: 0, cooldownRed: 0, lifeLeech: 0, vaalChargeRate: 0
+      lifeOnKill: 2, itemRarity: 0, manaRegen: isSup ? 6.5 : 5, lifeRegen: isSup ? 2.5 : 1.5, extraProj: 0,
+      aoeScale: isSup ? 12 : 0, cooldownRed: isSup ? 12 : 0, lifeLeech: 0, vaalChargeRate: 0,
+      healPower: isSup ? 20 : 0, shieldPower: isSup ? 20 : 0, auraEffect: isSup ? 15 : 0, threatWard: isSup ? 15 : 0
     };
     for (const item of Object.values(this.equipped)) {
       if (!item) continue;
@@ -1486,7 +1608,7 @@ export class GameEngine {
       }
     }
     if (q.itemReward) {
-      this.inventory.push(generateItem(Math.max(this.level, 1), q.itemReward.rarity, q.itemReward.slot));
+      this.inventory.push(generateItem(Math.max(this.level, 1), q.itemReward.rarity, q.itemReward.slot, this.characterClass));
     }
     this.audio.playLoot('unique');
     this.onToast(`Claimed: ${q.title} (${q.rewardText})`, 'unique');
@@ -1502,6 +1624,48 @@ export class GameEngine {
         ? `LV. ${tDef.levelRange[0]} BOSS`
         : `LV. ${tDef.levelRange[0]}–${tDef.levelRange[1]}`;
     this.onTerritoryEnter(tDef.name, `${mDef.name.toUpperCase()} • ${lvText}`);
+  }
+
+  async sendChatMessage(rawText: string, kind: 'global' | 'quick') {
+    const text = rawText.trim().slice(0, 120);
+    if (!text) return;
+    if (!this.net.online && this.guestIdReady) {
+      await this.guestIdReady;
+    }
+    const msg: ChatMessagePayload = {
+      id: `chat_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      senderId: this.net.userId || '__local__',
+      senderName: this.net.username || 'Guest 00000001',
+      text,
+      kind,
+      mapId: this.world.id,
+      shardId: this.serverShard,
+      teamColor: this.net.teamColor
+    };
+    this.chatBubbles.set('__local__', {
+      text,
+      createdAt: performance.now(),
+      duration: 4.2,
+      isQuick: kind === 'quick'
+    });
+    this.onChatMessage(msg);
+    this.audio.playClick();
+    this.net.broadcastChat(msg);
+    this.registerPlayerActivity();
+  }
+
+  private handleIncomingChat(msg: ChatMessagePayload) {
+    if (msg.kind === 'quick') {
+      const sameMap = msg.mapId === this.world.id && msg.shardId === this.serverShard;
+      if (!sameMap && !this.net.remotePlayers.has(msg.senderId)) return;
+    }
+    this.chatBubbles.set(msg.senderId, {
+      text: msg.text,
+      createdAt: performance.now(),
+      duration: 4.2,
+      isQuick: msg.kind === 'quick'
+    });
+    this.onChatMessage(msg);
   }
 
   private bindEvents() {
@@ -1524,6 +1688,8 @@ export class GameEngine {
       this.net.broadcastLeave();
     });
     window.addEventListener('keydown', (e) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       const k = e.key.toLowerCase();
       if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
       this.keys.add(k);
@@ -1730,8 +1896,14 @@ export class GameEngine {
       attackSpeed: 3.0, critChance: 4.4, extraProj: 42, aoeScale: 2.2,
       cooldownRed: 2.6, lifeLeech: 8.5, maxHp: 0.95, armor: 0.85,
       eleResist: 2.3, lifeRegen: 3.2, lifeOnKill: 2.6, maxMana: 0.65,
-      manaRegen: 2.4, moveSpeed: 2.4, itemRarity: 1.4, vaalChargeRate: 1.5
+      manaRegen: 2.4, moveSpeed: 2.4, itemRarity: 1.4, vaalChargeRate: 1.5,
+      healPower: 0.8, shieldPower: 0.8, auraEffect: 0.8, threatWard: 0.8
     };
+    if (this.characterClass === 'support') {
+      w.healPower = 6.2; w.shieldPower = 6.0; w.auraEffect = 5.6; w.threatWard = 4.8;
+      w.cooldownRed *= 2.2; w.manaRegen *= 2.0; w.aoeScale *= 1.8; w.maxMana *= 1.6;
+      w.physDmg *= 0.45; w.extraProj *= 0.4;
+    }
     const wingCounts = { deadeye: 0, juggernaut: 0, elementalist: 0 };
     const statHits: Partial<Record<StatKey, number>> = {};
 
@@ -1790,9 +1962,13 @@ export class GameEngine {
     } else if (pref === 'speed_mf') {
       label = 'Speed & Loot (MF)';
       (['moveSpeed', 'itemRarity', 'attackSpeed', 'vaalChargeRate', 'extraProj'] as StatKey[]).forEach((k) => { w[k] *= 2.3; });
+    } else if (pref === 'support') {
+      label = 'Support & Auras';
+      (['healPower', 'shieldPower', 'auraEffect', 'threatWard', 'cooldownRed', 'manaRegen', 'aoeScale'] as StatKey[]).forEach((k) => { w[k] = Math.max(4, w[k]) * 2.2; });
     } else {
       const topWing = (Object.entries(wingCounts) as [string, number][]).sort((a, b) => b[1] - a[1])[0];
-      if (topWing && topWing[1] >= 1) {
+      if (this.characterClass === 'support') label = 'Auto • Support';
+      else if (topWing && topWing[1] >= 1) {
         label = `Auto • ${topWing[0][0].toUpperCase()}${topWing[0].slice(1)}`;
       }
     }
@@ -1802,7 +1978,8 @@ export class GameEngine {
       attackSpeed: 'Atk Speed', critChance: 'Crit %', extraProj: '+Proj', aoeScale: 'AoE',
       cooldownRed: 'CDR', lifeLeech: 'Leech', maxHp: 'Max Life', armor: 'Armour',
       eleResist: 'Ele Res', lifeRegen: 'Life Regen', lifeOnKill: 'Life/Kill', maxMana: 'Max Mana',
-      manaRegen: 'Mana Regen', moveSpeed: 'Move Spd', itemRarity: 'Rarity %', vaalChargeRate: 'Vaal Rate'
+      manaRegen: 'Mana Regen', moveSpeed: 'Move Spd', itemRarity: 'Rarity %', vaalChargeRate: 'Vaal Rate',
+      healPower: 'Heal Pwr', shieldPower: 'Shield Str', auraEffect: 'Aura Pwr', threatWard: 'Ward %'
     };
     const topStats = (Object.keys(w) as StatKey[])
       .sort((a, b) => (b === 'extraProj' ? w[b] * 0.14 : w[b]) - (a === 'extraProj' ? w[a] * 0.14 : w[a]))
@@ -2020,7 +2197,21 @@ export class GameEngine {
 
   applyPlayerAffliction(aff: PlayerAfflictionPayload) {
     if (this.dead || this.pvpProtectTimer > 0 || this.isGuiUntargetable) return;
-    this.playerDebuffs[aff.kind] = Math.max(this.playerDebuffs[aff.kind], aff.duration);
+    if (this.hasBuff('team_invuln')) {
+      this.spawnFloat(this.player.x, this.player.y - 30, 'IMMUNE!', '#fde047', 1.0);
+      return;
+    }
+    if (this.hasBuff('threat_ward') && ['blindness', 'dizziness', 'nausea', 'silenced'].includes(aff.kind)) {
+      this.spawnFloat(this.player.x, this.player.y - 30, 'WARDED!', '#e879f9', 1.0);
+      return;
+    }
+    if (this.hasBuff('hazard_ward') && ['poison', 'no_healing', 'slowness'].includes(aff.kind)) {
+      this.spawnFloat(this.player.x, this.player.y - 30, 'WARDED!', '#2dd4bf', 1.0);
+      return;
+    }
+    const wardRed = Math.min(0.65, this.stats.threatWard / 100);
+    const dur = Math.max(0.4, aff.duration * (1 - wardRed));
+    this.playerDebuffs[aff.kind] = Math.max(this.playerDebuffs[aff.kind], dur);
     if (aff.kind === 'poison') {
       this.playerPoisonDps = Math.max(this.playerPoisonDps, aff.poisonDps ?? 6);
     }
@@ -2171,9 +2362,9 @@ export class GameEngine {
   private rollPlayerDamage(mult = 1): { damage: number; crit: boolean; fire: number; cold: boolean; light: number } {
     const base = this.stats.physDmg + this.stats.fireDmg + this.stats.coldDmg + this.stats.lightDmg;
     const spread = 0.88 + Math.random() * 0.24;
-    const furyDmg = this.hasBuff('fury') ? 1.35 : 1;
+    const furyDmg = (this.hasBuff('fury') ? 1.35 : 1) * (this.hasBuff('crit_aura') ? 1.3 : 1) * (this.hasBuff('sanctuary_blessing') ? 1.25 : 1);
     const runeDmg = this.hasBuff('runic_overdrive') ? 1.3 : 1;
-    const critBonus = this.hasBuff('fury') ? 20 : 0;
+    const critBonus = (this.hasBuff('fury') ? 20 : 0) + (this.hasBuff('crit_aura') ? 35 : 0) + (this.hasBuff('chorus_aura') ? 25 : 0) + (this.hasBuff('sanctuary_blessing') ? 25 : 0);
     const crit = Math.random() * 100 < (this.stats.critChance + critBonus);
     const dmg = Math.max(1, Math.round(base * mult * furyDmg * runeDmg * spread * (crit ? 1.75 : 1)));
     return { damage: dmg, crit, fire: this.stats.fireDmg, cold: this.stats.coldDmg > 0, light: this.stats.lightDmg };
@@ -2202,8 +2393,8 @@ export class GameEngine {
     if (this.dead || !this.started) return;
     const def = SKILLS[skillId];
     if (!def) return;
-    // Purify Cleanse can be used even while SILENCED!
-    if (this.playerDebuffs.silenced > 0 && skillId !== 'purify_cleanse') {
+    // Purify Cleanse & Truesight Ward can be used even while SILENCED!
+    if (this.playerDebuffs.silenced > 0 && skillId !== 'purify_cleanse' && skillId !== 'truesight_ward') {
       if (this.silenceWarnCooldown <= 0) {
         this.silenceWarnCooldown = 0.55;
         this.spawnFloat(this.player.x, this.player.y - 24, 'SILENCED!', '#e879f9', 1.0);
@@ -2229,11 +2420,11 @@ export class GameEngine {
     else this.player.mana -= manaCost;
 
     const haste = gems.includes('faster_attacks') ? 0.78 : 1;
-    const clarityCd = this.hasBuff('clarity') ? 0.65 : 1;
-    const cdr = Math.max(0.42, (1 - this.stats.cooldownRed / 100) * clarityCd);
-    const aspdBuff = (this.hasBuff('haste') ? 0.25 : 0) + (this.hasBuff('fury') ? 0.25 : 0) + (this.hasBuff('chrono') ? 0.35 : 0);
-    const aspd = Math.max(0.4, 1 / (1 + this.stats.attackSpeed / 100 + aspdBuff));
-    slot.cooldown = (skillId === 'split_arrow' ? def.baseCooldown * aspd : def.baseCooldown * cdr) * haste;
+    const clarityCd = (this.hasBuff('clarity') ? 0.65 : 1) * (this.hasBuff('speed_aura') ? 0.75 : 1);
+    const cdr = Math.max(0.35, (1 - this.stats.cooldownRed / 100) * clarityCd);
+    const aspdBuff = (this.hasBuff('haste') ? 0.25 : 0) + (this.hasBuff('fury') ? 0.25 : 0) + (this.hasBuff('chrono') ? 0.35 : 0) + (this.hasBuff('speed_aura') ? 0.4 : 0) + (this.hasBuff('chorus_aura') ? 0.3 : 0);
+    const aspd = Math.max(0.35, 1 / (1 + this.stats.attackSpeed / 100 + aspdBuff));
+    slot.cooldown = ((skillId === 'split_arrow' || skillId === 'radiant_bolt') ? def.baseCooldown * aspd : def.baseCooldown * cdr) * haste;
 
     const dx = this.mouse.wx - this.player.x;
     const dy = this.mouse.wy - (this.player.y - 6);
@@ -2726,6 +2917,275 @@ export class GameEngine {
         this.onToast('TIME DILATION: Nearby foes chilled & +35% Speed!', 'level');
         break;
       }
+      // ==================== 17 Dedicated Support Class Skill Mechanisms ====================
+      case 'sup_radiant_bolt': {
+        this.player.attackRecoil = 0.1;
+        const count = 1 + extraProj;
+        for (let i = 0; i < count; i++) {
+          const a = angle + (i - (count - 1) / 2) * (count > 1 ? 0.16 : 0);
+          const r = this.rollPlayerDamage(dmgM);
+          this.projectiles.push({
+            id: this.nextEntityId++, fromPlayer: true, kind: 'light_bolt',
+            x: this.player.x + Math.cos(a) * 8, y: this.player.y - 6 + Math.sin(a) * 8,
+            vx: Math.cos(a) * 240, vy: Math.sin(a) * 240,
+            damage: r.damage, crit: r.crit, life: 0.78, maxLife: 0.78, radius: 5,
+            color: '#fde68a', hitIds: new Set(),
+            forkLeft: gems.includes('fork') ? 1 : 0, chainLeft: gems.includes('chain') ? 2 : 0,
+            addFire, addCold: elemCold, addShock: true, lifeLeech, pierce: 0,
+            splashRadius: 20
+          });
+        }
+        const microHeal = Math.round(this.player.maxHp * 0.04 * (1 + this.stats.healPower / 100));
+        this.healPlayer(microHeal);
+        for (const u of this.summonUnits) if (!u.dead) u.hp = Math.min(u.maxHp, u.hp + microHeal);
+        this.audio.playArc();
+        break;
+      }
+      case 'sup_burst_heal': {
+        const healMult = 1 + this.stats.healPower / 100;
+        const heal = Math.round(this.player.maxHp * 0.36 * healMult);
+        this.healPlayer(heal);
+        for (const u of this.summonUnits) if (!u.dead) u.hp = Math.min(u.maxHp, u.hp + heal);
+        const dur = (def.duration ?? 6) * (1 + this.stats.auraEffect / 200);
+        this.addBuff('regen', 'Sanctuary Regen', dur, '#4ade80');
+        this.spawnFloat(this.player.x, this.player.y - 26, `+${heal} HP`, '#4ade80', 1.25);
+        this.burstParticles(this.player.x, this.player.y - 6, '#4ade80', 24);
+        this.audio.playFlask();
+        this.shareTeamSupport(def.name, {
+          healPct: 0.36 * healMult,
+          buffs: [{ id: 'regen', label: 'Sanctuary Regen', duration: dur, color: '#4ade80' }],
+          floatText: 'HEALED!', color: '#4ade80'
+        });
+        break;
+      }
+      case 'sup_chain_heal': {
+        const healMult = 1 + this.stats.healPower / 100;
+        const heal = Math.round(this.player.maxHp * 0.3 * healMult);
+        this.healPlayer(heal);
+        for (const u of this.summonUnits) if (!u.dead) u.hp = Math.min(u.maxHp, u.hp + heal);
+        this.playerDebuffs.poison = 0; this.playerDebuffs.slowness = 0;
+        for (const rp of this.net.remotePlayers.values()) {
+          if (this.net.teamId && rp.teamId === this.net.teamId) {
+            this.spawnLightningArc(this.player.x, this.player.y - 8, rp.x, rp.y - 8, '#86efac');
+          }
+        }
+        this.spawnFloat(this.player.x, this.player.y - 26, `MEND +${heal}!`, '#86efac', 1.2);
+        this.burstParticles(this.player.x, this.player.y - 6, '#86efac', 20);
+        this.audio.playLevelUp();
+        this.shareTeamSupport(def.name, {
+          healPct: 0.3 * healMult,
+          cleansePoisonNoHeal: true,
+          floatText: 'SOUL MEND!', color: '#86efac'
+        });
+        break;
+      }
+      case 'sup_aegis_dome': {
+        const rad = (def.radius ?? 105) * aoeMult;
+        const dur = (def.duration ?? 8) * (1 + this.stats.auraEffect / 220);
+        const r = this.rollPlayerDamage(def.dmgMult ?? 0.45);
+        this.groundZones.push({
+          id: this.nextEntityId++, kind: 'aegis_dome', x: this.player.x, y: this.player.y,
+          radius: rad, life: dur, maxLife: dur, tickTimer: 0.1,
+          color: '#facc15', accent: '#fef3c7', damage: r.damage,
+          healPlayerPct: 0.07 * (1 + this.stats.healPower / 100),
+          shieldPerSec: this.player.maxHp * 0.08 * (1 + this.stats.shieldPower / 100),
+          grantCritSpeed: true
+        });
+        this.grantShield(Math.round(this.player.maxHp * 0.25 * (1 + this.stats.shieldPower / 100)), dur);
+        this.burstParticles(this.player.x, this.player.y - 6, '#facc15', 28);
+        this.audio.playLevelUp();
+        this.shareTeamSupport(def.name, {
+          shieldPct: 0.25 * (1 + this.stats.shieldPower / 100),
+          healPct: 0.15 * (1 + this.stats.healPower / 100),
+          buffs: [{ id: 'sanctuary_blessing', label: 'Aegis Sanctuary', duration: dur, color: '#facc15' }],
+          floatText: 'AEGIS SANCTUARY!', color: '#facc15'
+        });
+        this.onToast('AEGIS SANCTUARY: Healing, Shielding, +25% Crit & +30% Speed!', 'level');
+        break;
+      }
+      case 'sup_crit_banner': {
+        const dur = (def.duration ?? 9) * (1 + this.stats.auraEffect / 180);
+        this.addBuff('crit_aura', 'Precision (+35% Crit)', dur, '#f97316');
+        this.burstParticles(this.player.x, this.player.y - 8, '#f97316', 22);
+        this.audio.playLevelUp();
+        this.shareTeamSupport(def.name, {
+          buffs: [{ id: 'crit_aura', label: 'Precision (+35% Crit)', duration: dur, color: '#f97316' }],
+          floatText: '+35% CRIT!', color: '#f97316'
+        });
+        this.onToast('BANNER OF PRECISION: +35% Crit & +30% Damage to team!', 'unique');
+        break;
+      }
+      case 'sup_speed_hymn': {
+        const dur = (def.duration ?? 9) * (1 + this.stats.auraEffect / 180);
+        this.addBuff('speed_aura', 'Zephyr (+45% Spd)', dur, '#38bdf8');
+        this.burstParticles(this.player.x, this.player.y - 8, '#38bdf8', 22);
+        this.audio.playLevelUp();
+        this.shareTeamSupport(def.name, {
+          buffs: [{ id: 'speed_aura', label: 'Zephyr (+45% Spd)', duration: dur, color: '#38bdf8' }],
+          floatText: '+45% SPEED!', color: '#38bdf8'
+        });
+        this.onToast('ZEPHYR HYMN: +45% Move, +40% Atk Speed & -25% CDR!', 'level');
+        break;
+      }
+      case 'sup_chorus_aura': {
+        const dur = (def.duration ?? 10) * (1 + this.stats.auraEffect / 180);
+        const healMult = 1 + this.stats.healPower / 100;
+        this.healPlayer(Math.round(this.player.maxHp * 0.22 * healMult));
+        this.addBuff('chorus_aura', 'Celestial Chorus', dur, '#f5d0fe');
+        this.addBuff('regen', 'Chorus Regen', 6, '#4ade80');
+        this.burstParticles(this.player.x, this.player.y - 8, '#f5d0fe', 30);
+        this.audio.playLevelUp();
+        this.shareTeamSupport(def.name, {
+          healPct: 0.22 * healMult,
+          buffs: [
+            { id: 'chorus_aura', label: 'Celestial Chorus', duration: dur, color: '#f5d0fe' },
+            { id: 'regen', label: 'Chorus Regen', duration: 6, color: '#4ade80' }
+          ],
+          floatText: 'CHORUS AURA!', color: '#f5d0fe'
+        });
+        this.onToast('CELESTIAL CHORUS: +25% Crit, +30% Spd, +30% Def & Heal!', 'level');
+        break;
+      }
+      case 'sup_absorb_shield': {
+        const sp = 1 + this.stats.shieldPower / 100;
+        const amt = Math.round(this.player.maxHp * 0.48 * sp);
+        this.grantShield(amt, def.duration ?? 10);
+        this.burstParticles(this.player.x, this.player.y - 8, '#22d3ee', 24);
+        this.audio.playLevelUp();
+        this.shareTeamSupport(def.name, { shieldPct: 0.48 * sp, floatText: 'KINETIC SHIELD!', color: '#22d3ee' });
+        this.onToast(`KINETIC BARRIER: +${amt} Absorb Shield!`, 'level');
+        break;
+      }
+      case 'sup_reflect_shield': {
+        const sp = 1 + this.stats.shieldPower / 100;
+        const amt = Math.round(this.player.maxHp * 0.32 * sp);
+        const dur = def.duration ?? 9;
+        this.grantShield(amt, dur);
+        this.addBuff('reflect_shield', 'Mirror Reflect (150%)', dur, '#c084fc');
+        this.burstParticles(this.player.x, this.player.y - 8, '#c084fc', 24);
+        this.audio.playVoidRift();
+        this.shareTeamSupport(def.name, {
+          shieldPct: 0.32 * sp,
+          buffs: [{ id: 'reflect_shield', label: 'Mirror Reflect (150%)', duration: dur, color: '#c084fc' }],
+          floatText: 'MIRROR SHIELD!', color: '#c084fc'
+        });
+        this.onToast(`MIRROR THORN SHIELD: +${amt} Shield & 150% Reflect!`, 'void');
+        break;
+      }
+      case 'sup_elem_shield': {
+        const sp = 1 + this.stats.shieldPower / 100;
+        const amt = Math.round(this.player.maxHp * 0.36 * sp);
+        const dur = def.duration ?? 10;
+        this.grantShield(amt, dur);
+        this.addBuff('elem_shield', 'Prismatic Ward', dur, '#818cf8');
+        this.burstParticles(this.player.x, this.player.y - 8, '#818cf8', 24);
+        this.audio.playLevelUp();
+        this.shareTeamSupport(def.name, {
+          shieldPct: 0.36 * sp,
+          buffs: [{ id: 'elem_shield', label: 'Prismatic Ward', duration: dur, color: '#818cf8' }],
+          floatText: 'PRISMATIC SHIELD!', color: '#818cf8'
+        });
+        this.onToast(`PRISMATIC SHIELD: +${amt} Shield, +45% Res & +50% Armor!`, 'level');
+        break;
+      }
+      case 'sup_bulwark_shield': {
+        const sp = 1 + this.stats.shieldPower / 100;
+        const amt = Math.round(this.player.maxHp * 0.28 * sp);
+        const dur = def.duration ?? 9;
+        this.grantShield(amt, dur);
+        this.addBuff('bulwark_shield', 'Bulwark Nova Shield', dur, '#fbbf24');
+        this.burstParticles(this.player.x, this.player.y - 8, '#fbbf24', 24);
+        this.audio.playLevelUp();
+        this.shareTeamSupport(def.name, {
+          shieldPct: 0.28 * sp,
+          buffs: [{ id: 'bulwark_shield', label: 'Bulwark Nova Shield', duration: dur, color: '#fbbf24' }],
+          floatText: 'BULWARK SHIELD!', color: '#fbbf24'
+        });
+        this.onToast(`BULWARK NOVA SHIELD: +${amt} Shield (explodes when broken)!`, 'level');
+        break;
+      }
+      case 'sup_truesight_ward': {
+        const dur = (def.duration ?? 12) * (1 + this.stats.auraEffect / 220);
+        this.addBuff('threat_ward', 'Truesight Ward (No Eye/Blind)', dur, '#e879f9');
+        this.playerDebuffs.blindness = 0; this.playerDebuffs.dizziness = 0;
+        this.playerDebuffs.nausea = 0; this.playerDebuffs.silenced = 0;
+        if (this.world.worldHazards) {
+          for (const h of this.world.worldHazards) if (h.kind === 'blood_totem') { h.active = false; h.charge = 0; }
+        }
+        this.burstParticles(this.player.x, this.player.y - 8, '#e879f9', 26);
+        this.audio.playLevelUp();
+        this.shareTeamSupport(def.name, {
+          buffs: [{ id: 'threat_ward', label: 'Truesight Ward', duration: dur, color: '#e879f9' }],
+          floatText: 'TRUESIGHT WARD!', color: '#e879f9'
+        });
+        this.onToast('TRUESIGHT WARD: Immune to Blood-Eye Totems, Blindness, Dizzy & Silence!', 'void');
+        break;
+      }
+      case 'sup_hazard_ward': {
+        const dur = (def.duration ?? 12) * (1 + this.stats.auraEffect / 220);
+        this.addBuff('hazard_ward', 'Sanctuary Tether (No Trap/Poison)', dur, '#2dd4bf');
+        this.playerDebuffs.poison = 0; this.playerDebuffs.no_healing = 0; this.playerDebuffs.slowness = 0;
+        if (this.world.worldHazards) {
+          for (const h of this.world.worldHazards) if (h.kind === 'abyss_maw') { h.active = false; h.charge = 0; }
+        }
+        this.burstParticles(this.player.x, this.player.y - 8, '#2dd4bf', 26);
+        this.audio.playLevelUp();
+        this.shareTeamSupport(def.name, {
+          cleansePoisonNoHeal: true,
+          buffs: [{ id: 'hazard_ward', label: 'Sanctuary Tether', duration: dur, color: '#2dd4bf' }],
+          floatText: 'HAZARD WARD!', color: '#2dd4bf'
+        });
+        this.onToast('SANCTUARY TETHER: Immune to Abyssal Maws, Poison, No-Heal & Slow!', 'level');
+        break;
+      }
+      case 'sup_invis_veil': {
+        const dur = (def.duration ?? 5.5) * (1 + this.stats.auraEffect / 240);
+        this.addBuff('invis', 'Invisible (Stealth Veil)', dur, '#94a3b8');
+        if (this.world.worldHazards) {
+          for (const h of this.world.worldHazards) { h.active = false; h.charge = 0; }
+        }
+        this.burstParticles(this.player.x, this.player.y - 8, '#cbd5e1', 20);
+        this.audio.playDash();
+        this.shareTeamSupport(def.name, {
+          buffs: [{ id: 'invis', label: 'Invisible (Stealth Veil)', duration: dur, color: '#94a3b8' }],
+          floatText: 'INVISIBLE!', color: '#cbd5e1'
+        });
+        this.onToast('PHANTOM VEIL: Invisible to monsters, ghosts & traps (+30% Speed)!', 'level');
+        break;
+      }
+      case 'sup_invis_dome': {
+        const rad = (def.radius ?? 96) * aoeMult;
+        const dur = def.duration ?? 8;
+        this.groundZones.push({
+          id: this.nextEntityId++, kind: 'shadow_sanctuary', x: this.player.x, y: this.player.y,
+          radius: rad, life: dur, maxLife: dur, tickTimer: 0.25,
+          color: '#64748b', accent: '#cbd5e1', damage: 0,
+          healPlayerPct: 0.05 * (1 + this.stats.healPower / 100),
+          shieldPerSec: this.player.maxHp * 0.06 * (1 + this.stats.shieldPower / 100),
+          grantInvis: true
+        });
+        this.burstParticles(this.player.x, this.player.y - 6, '#94a3b8', 22);
+        this.audio.playVoidRift();
+        this.onToast('CLOAKED SANCTUARY: Stand inside to vanish from world threats!', 'level');
+        break;
+      }
+      case 'sup_team_invuln': {
+        const dur = (def.duration ?? 4.5) * (1 + this.stats.auraEffect / 260);
+        this.clearPlayerDebuffs();
+        this.addBuff('team_invuln', 'IMMORTAL SANCTUM (INVULN)', dur, '#fde047');
+        this.grantShield(Math.round(this.player.maxHp * 0.5 * (1 + this.stats.shieldPower / 100)), dur + 2);
+        this.burstParticles(this.player.x, this.player.y - 8, '#fde047', 40);
+        this.addShake(0.28, 3.0);
+        this.audio.playLevelUp();
+        this.shareTeamSupport(def.name, {
+          cleanseAll: true,
+          shieldPct: 0.5 * (1 + this.stats.shieldPower / 100),
+          buffs: [{ id: 'team_invuln', label: 'IMMORTAL SANCTUM', duration: dur, color: '#fde047' }],
+          floatText: 'INVULNERABLE!', color: '#fde047'
+        });
+        this.onToast(`✦ IMMORTAL SANCTUM: Team INVULNERABLE for ${dur.toFixed(1)}s! (45s CD)`, 'unique');
+        break;
+      }
       case 'vaal_supernova': {
         const rad = (def.radius ?? 155) * aoeMult;
         for (let k = 0; k < 16; k++) {
@@ -2945,11 +3405,11 @@ export class GameEngine {
     for (let i = 0; i < count; i++) {
       const roll = Math.random();
       let item: EquipmentItem;
-      if (guaranteedRare && i === 0) item = generateItem(itemLv, Math.random() < 0.2 * mapR ? 'unique' : 'rare');
-      else if (roll < 0.055 * (1 + rarityBonus * 0.5) * mapR) item = generateItem(itemLv, 'unique');
-      else if (roll < 0.25 * (1 + rarityBonus * 0.5) * mapR) item = generateItem(itemLv, 'rare');
-      else if (roll < 0.65) item = generateItem(itemLv, 'magic');
-      else item = generateItem(itemLv, 'normal');
+      if (guaranteedRare && i === 0) item = generateItem(itemLv, Math.random() < 0.2 * mapR ? 'unique' : 'rare', undefined, this.characterClass);
+      else if (roll < 0.055 * (1 + rarityBonus * 0.5) * mapR) item = generateItem(itemLv, 'unique', undefined, this.characterClass);
+      else if (roll < 0.25 * (1 + rarityBonus * 0.5) * mapR) item = generateItem(itemLv, 'rare', undefined, this.characterClass);
+      else if (roll < 0.65) item = generateItem(itemLv, 'magic', undefined, this.characterClass);
+      else item = generateItem(itemLv, 'normal', undefined, this.characterClass);
 
       droppedItemsForTeam.push(item);
       const a = Math.random() * Math.PI * 2;
@@ -3108,7 +3568,7 @@ export class GameEngine {
       this.tryDropVoidShard(e.x, e.y, true);
       this.tryDropVoidShard(e.x, e.y, true);
 
-      const ultraItem = rollChestBossUltraRare(Math.max(this.level, e.level));
+      const ultraItem = rollChestBossUltraRare(Math.max(this.level, e.level), this.characterClass);
       const ua = Math.random() * Math.PI * 2;
       this.groundLoot.push({
         id: this.nextEntityId++, kind: 'item',
@@ -3230,12 +3690,98 @@ export class GameEngine {
     }
   }
 
+  grantShield(amount: number, duration = 10) {
+    if (amount <= 0) return;
+    this.player.shield = Math.min(Math.round(this.player.maxHp * 1.4), Math.max(this.player.shield, Math.round(amount)));
+    this.player.maxShield = Math.max(this.player.maxShield, this.player.shield);
+    this.player.shieldTimer = Math.max(this.player.shieldTimer, duration);
+  }
+
+  private shareTeamSupport(skillName: string, opts: Omit<TeamSupportPayload, 'fromId' | 'fromName' | 'teamId' | 'skillName'>) {
+    if (!this.net.online || !this.net.teamId) return;
+    this.net.broadcastTeamSupport({
+      fromId: this.net.userId,
+      fromName: this.net.username,
+      teamId: this.net.teamId,
+      skillName,
+      ...opts
+    });
+  }
+
+  private handleIncomingTeamSupport(p: TeamSupportPayload) {
+    if (this.dead) return;
+    if (p.cleanseAll) this.clearPlayerDebuffs();
+    else if (p.cleansePoisonNoHeal) {
+      this.playerDebuffs.poison = 0; this.playerDebuffs.no_healing = 0; this.playerDebuffs.slowness = 0;
+    }
+    if (p.healPct) this.healPlayer(Math.round(this.player.maxHp * p.healPct));
+    if (p.shieldPct) this.grantShield(Math.round(this.player.maxHp * p.shieldPct), 10);
+    if (p.buffs) {
+      for (const b of p.buffs) this.addBuff(b.id, b.label, b.duration, b.color);
+    }
+    this.spawnFloat(this.player.x, this.player.y - 28, p.floatText || p.skillName, p.color || '#fde68a', 1.15);
+    this.burstParticles(this.player.x, this.player.y - 6, p.color || '#fde68a', 14);
+    this.audio.playLevelUp();
+    this.onToast(`✨ ${p.fromName} cast ${p.skillName} on your team!`, 'level');
+  }
+
   private damagePlayer(raw: number) {
     if (this.player.iFrames > 0 || this.pvpProtectTimer > 0 || this.isGuiUntargetable || this.dead) return;
-    const armorMit = this.stats.armor / (this.stats.armor + 110);
-    const resMit = Math.min(0.65, this.stats.eleResist / 100);
+    if (this.hasBuff('team_invuln')) {
+      this.spawnFloat(this.player.x, this.player.y - 24, 'IMMUNE!', '#fde047', 1.1);
+      this.burstParticles(this.player.x, this.player.y - 6, '#fde047', 6);
+      return;
+    }
+    const bonusArmor = (this.hasBuff('elem_shield') ? this.stats.armor * 0.5 : 0) + (this.hasBuff('chorus_aura') ? this.stats.armor * 0.3 : 0);
+    const totalArmor = this.stats.armor + bonusArmor;
+    const armorMit = totalArmor / (totalArmor + 110);
+    const bonusRes = (this.hasBuff('elem_shield') ? 45 : 0) + (this.hasBuff('chorus_aura') ? 30 : 0);
+    const resMit = Math.min(0.82, (this.stats.eleResist + bonusRes) / 100);
     const aegisMult = this.hasBuff('aegis') ? 0.55 : 1;
-    const mitigated = Math.max(1, Math.round(raw * (1 - armorMit * 0.65 - resMit * 0.25) * aegisMult));
+    let mitigated = Math.max(1, Math.round(raw * (1 - armorMit * 0.65 - resMit * 0.25) * aegisMult));
+
+    // Mirror Thorn Shield reflects 150% damage back to nearest attacker!
+    if (this.hasBuff('reflect_shield')) {
+      let nearest: Enemy | null = null, bd = 140;
+      for (const e of this.world.enemies) {
+        if (e.dead) continue;
+        const d = Math.hypot(e.x - this.player.x, e.y - this.player.y);
+        if (d < bd) { bd = d; nearest = e; }
+      }
+      if (nearest) {
+        const refDmg = Math.max(8, Math.round(raw * 1.5));
+        this.damageEnemy(nearest, refDmg, false, false, true, 0, false, false);
+        this.spawnFloat(nearest.x, nearest.y - 18, `REFLECT ${refDmg}!`, '#c084fc', 0.95);
+      }
+    }
+
+    // Absorb Shield takes damage BEFORE HP!
+    if (this.player.shield > 0) {
+      const absorbed = Math.min(this.player.shield, mitigated);
+      this.player.shield -= absorbed;
+      mitigated -= absorbed;
+      this.spawnFloat(this.player.x, this.player.y - 26, `🛡 -${absorbed}`, '#22d3ee', 0.95);
+      if (this.player.shield <= 0) {
+        this.player.shield = 0;
+        this.player.maxShield = 0;
+        if (this.hasBuff('bulwark_shield')) {
+          this.burstParticles(this.player.x, this.player.y - 6, '#fbbf24', 28);
+          this.addShake(0.24, 3.0);
+          this.spawnFloat(this.player.x, this.player.y - 30, 'BULWARK NOVA!', '#fbbf24', 1.25);
+          const novaDmg = Math.max(35, Math.round(this.player.maxHp * 0.65 * (1 + this.stats.shieldPower / 100)));
+          for (const e of this.world.enemies) {
+            if (!e.dead && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= 115) {
+              this.damageEnemy(e, novaDmg, true, false, true, 0, true, false);
+            }
+          }
+        }
+      }
+      if (mitigated <= 0) {
+        this.player.iFrames = 0.25;
+        return;
+      }
+    }
+
     this.player.hp -= mitigated;
     this.player.hitFlash = 0.16;
     this.player.iFrames = 0.42;
@@ -3543,6 +4089,16 @@ export class GameEngine {
       if (this.playerDebuffs.poison <= 0) this.playerPoisonDps = 0;
     }
 
+    // Shield timer decay
+    if (this.player.shield > 0) {
+      this.player.shieldTimer -= dt;
+      if (this.player.shieldTimer <= 0) {
+        this.player.shield = 0;
+        this.player.maxShield = 0;
+        this.player.shieldTimer = 0;
+      }
+    }
+
     const regenMult = this.hasBuff('regen') ? 4.5 : 1;
     this.healPlayer(this.stats.lifeRegen * regenMult * dt);
     const manaMultRegen = this.hasBuff('clarity') ? 3.0 : 1;
@@ -3566,7 +4122,7 @@ export class GameEngine {
       if (mx !== 0 || my !== 0) {
         const len = Math.hypot(mx, my); mx /= len; my /= len;
         const slowMult = this.playerDebuffs.slowness > 0 ? 0.5 : 1;
-        const speed = 84 * slowMult * (1 + this.stats.moveSpeed / 100 + (this.hasBuff('quicksilver') ? 0.38 : 0) + (this.hasBuff('haste') ? 0.25 : 0) + (this.hasBuff('chrono') ? 0.35 : 0) + (this.hasBuff('runic_overdrive') ? 0.25 : 0));
+        const speed = 84 * slowMult * (1 + this.stats.moveSpeed / 100 + (this.hasBuff('quicksilver') ? 0.38 : 0) + (this.hasBuff('haste') ? 0.25 : 0) + (this.hasBuff('chrono') ? 0.35 : 0) + (this.hasBuff('runic_overdrive') ? 0.25 : 0) + (this.hasBuff('speed_aura') ? 0.45 : 0) + (this.hasBuff('chorus_aura') ? 0.3 : 0) + (this.hasBuff('sanctuary_blessing') ? 0.3 : 0) + (this.hasBuff('invis') ? 0.3 : 0));
         this.player.vx = mx * speed; this.player.vy = my * speed;
         const res = this.resolveSolidMove(this.player.x, this.player.y, this.player.vx * dt, this.player.vy * dt, 5);
         this.player.x = res.x; this.player.y = res.y;
@@ -3893,7 +4449,7 @@ export class GameEngine {
 
       const d = Math.hypot(this.player.x - e.x, this.player.y - e.y);
       if (d > 420) continue;
-      if (e.stealthCloak && !e.ghostAlerted && !this.isGuiUntargetable && d < 125) {
+      if (e.stealthCloak && !e.ghostAlerted && !this.isGuiUntargetable && !this.hasBuff('invis') && d < 125) {
         e.ghostAlerted = true;
         e.aggroRange = 285;
         this.audio.playHorrorShriek();
@@ -3908,10 +4464,10 @@ export class GameEngine {
       const spd = e.speed * (e.chillTimer > 0 ? 0.65 : 1);
       e.attackTimer = Math.max(0, e.attackTimer - dt);
 
-      const bossCtx = e.behavior === 'boss' ? this.getBossCombatTargets(e) : null;
+      const bossCtx = e.behavior === 'boss' && !this.hasBuff('invis') ? this.getBossCombatTargets(e) : null;
       const bossActive = !!(bossCtx && bossCtx.primary);
 
-      if (bossActive || (!this.isGuiUntargetable && d < e.aggroRange)) {
+      if (bossActive || (!this.isGuiUntargetable && !this.hasBuff('invis') && d < e.aggroRange)) {
         const ang = bossActive
           ? Math.atan2(bossCtx!.primary!.y - e.y, bossCtx!.primary!.x - e.x)
           : Math.atan2(this.player.y - e.y, this.player.x - e.x);
@@ -4430,6 +4986,10 @@ export class GameEngine {
       if (pDist <= z.radius) {
         if (z.healPlayerPct) this.healPlayer(this.player.maxHp * z.healPlayerPct * dt);
         if (z.overdrive) this.addBuff('runic_overdrive', 'Runic Overdrive (+30% Dmg)', 0.45, '#06b6d4');
+        if (z.shieldPerSec) this.grantShield(Math.max(this.player.shield, Math.round(this.player.shield + z.shieldPerSec * dt)), 2.5);
+        if (z.grantCritSpeed) this.addBuff('sanctuary_blessing', 'Aegis Sanctuary', 0.45, '#facc15');
+        if (z.grantInvis) this.addBuff('invis', 'Cloaked Sanctuary', 0.45, '#94a3b8');
+        if (z.cleansePoison) { this.playerDebuffs.poison = 0; this.playerDebuffs.no_healing = 0; }
       }
       if (z.pullStrength) {
         for (const e of this.world.enemies) {
@@ -4793,7 +5353,24 @@ export class GameEngine {
           ctx.lineWidth = this.isGuiUntargetable ? 2.2 : 1.5;
           ctx.beginPath(); ctx.arc(dx, dy - 10, this.isGuiUntargetable ? 15 + Math.sin(this.time * 4) * 1.2 : 14, 0, Math.PI * 2); ctx.stroke();
         }
-        if (this.isGuiUntargetable) ctx.globalAlpha = 0.72;
+        if (this.hasBuff('team_invuln')) {
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 2.6;
+          ctx.beginPath(); ctx.arc(dx, dy - 10, 17 + Math.sin(this.time * 9) * 1.5, 0, Math.PI * 2); ctx.stroke();
+        } else if (this.player.shield > 0) {
+          ctx.strokeStyle = this.hasBuff('reflect_shield') ? '#c084fc' : this.hasBuff('bulwark_shield') ? '#fbbf24' : '#22d3ee';
+          ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(dx, dy - 10, 15.5, 0, Math.PI * 2); ctx.stroke();
+        }
+        if (this.hasBuff('threat_ward') || this.hasBuff('hazard_ward')) {
+          ctx.strokeStyle = this.hasBuff('threat_ward') ? 'rgba(232, 121, 249, 0.78)' : 'rgba(45, 212, 191, 0.78)';
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath(); ctx.ellipse(dx, dy - 1, 16, 8, 0, 0, Math.PI * 2); ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        if (this.hasBuff('invis')) ctx.globalAlpha = 0.34;
+        else if (this.isGuiUntargetable) ctx.globalAlpha = 0.72;
         if (this.player.hitFlash > 0) ctx.filter = 'brightness(2.4)';
         ctx.translate(dx, dy);
         ctx.transform(recoil, 0, lean, breathY, 0, 0);
@@ -5008,6 +5585,39 @@ export class GameEngine {
       octx.fillRect(rx - 19, ry + 9, Math.max(1, (rp.hp / Math.max(1, rp.maxHp)) * 38), 2);
     }
 
+    // HD Speech Cloud Bubbles above speaking players (Global & Quick Chat)
+    const bubbleNow = performance.now();
+    for (const [bid, b] of this.chatBubbles.entries()) {
+      const ageSec = (bubbleNow - b.createdAt) / 1000;
+      if (ageSec >= b.duration) {
+        this.chatBubbles.delete(bid);
+        continue;
+      }
+      if (bid === '__local__') {
+        this.drawSpeechCloud(
+          octx,
+          toScreenX(this.player.x),
+          toScreenY(this.player.y - 30),
+          b.text,
+          ageSec,
+          b.duration,
+          b.isQuick
+        );
+      } else {
+        const rp = this.net.remotePlayers.get(bid);
+        if (!rp || !rp.alive || rp.x < cx - 36 || rp.x > cx + this.logicalW + 36) continue;
+        this.drawSpeechCloud(
+          octx,
+          toScreenX(rp.x),
+          toScreenY(rp.y - 44),
+          b.text,
+          ageSec,
+          b.duration,
+          b.isQuick
+        );
+      }
+    }
+
     // Crisp Floating Damage / Heal Numbers
     for (const ft of this.floatingTexts) {
       const fx = toScreenX(ft.x), fy = toScreenY(ft.y);
@@ -5103,7 +5713,7 @@ export class GameEngine {
     if (!this.world.worldHazards) return;
     for (const h of this.world.worldHazards) {
       if (Math.abs(h.x - this.player.x) > 320 || Math.abs(h.y - this.player.y) > 320) continue;
-      if (this.isGuiUntargetable) {
+      if (this.isGuiUntargetable || this.hasBuff('invis') || this.hasBuff('team_invuln')) {
         h.active = false; h.charge = 0;
         continue;
       }
@@ -5114,6 +5724,7 @@ export class GameEngine {
       }
       const d = Math.hypot(this.player.x - h.x, this.player.y - h.y);
       if (h.kind === 'blood_totem') {
+        if (this.hasBuff('threat_ward')) { h.active = false; h.charge = 0; continue; }
         if (!h.active && d <= h.radius) {
           h.active = true; h.charge = 0;
           this.audio.playReaperToll();
@@ -5143,6 +5754,7 @@ export class GameEngine {
           }
         }
       } else {
+        if (this.hasBuff('hazard_ward')) { h.active = false; h.charge = 0; continue; }
         if (!h.active && d <= h.radius) {
           h.active = true; h.charge = 0;
           this.audio.playSpookyCreak();
@@ -5890,6 +6502,86 @@ export class GameEngine {
     mc.fillStyle = '#ff595e'; mc.beginPath(); mc.arc(px, py, 2.4, 0, Math.PI * 2); mc.fill();
   }
 
+  private drawSpeechCloud(
+    octx: CanvasRenderingContext2D,
+    anchorX: number,
+    anchorY: number,
+    text: string,
+    ageSec: number,
+    duration: number,
+    isQuick: boolean
+  ) {
+    const popScale = ageSec < 0.14 ? 0.72 + (ageSec / 0.14) * 0.28 : 1;
+    const rem = duration - ageSec;
+    const alpha = rem < 0.65 ? Math.max(0, rem / 0.65) : 1;
+    if (alpha <= 0.01) return;
+
+    octx.save();
+    octx.globalAlpha = alpha;
+    octx.font = '600 11px Inter, system-ui, sans-serif';
+    const maxLineW = 158;
+    const words = text.split(/\s+/);
+    const lines: string[] = [];
+    let cur = '';
+    for (const w of words) {
+      const test = cur ? `${cur} ${w}` : w;
+      if (octx.measureText(test).width > maxLineW && cur) {
+        lines.push(cur);
+        cur = w;
+        if (lines.length === 2) break;
+      } else {
+        cur = test;
+      }
+    }
+    if (cur && lines.length < 3) lines.push(cur);
+    if (lines.length === 0) lines.push(text.slice(0, 24));
+    const maxW = Math.max(34, ...lines.map((l) => octx.measureText(l).width));
+    const padX = 10;
+    const padY = 6;
+    const lineH = 14;
+    const boxW = Math.min(maxLineW + padX * 2, maxW + padX * 2);
+    const boxH = lines.length * lineH + padY * 2;
+    const cx = Math.max(boxW / 2 + 6, Math.min(this.cssW - boxW / 2 - 6, anchorX));
+    const bottomY = Math.max(boxH + 10, anchorY - 6);
+
+    octx.translate(cx, bottomY);
+    octx.scale(popScale, popScale);
+    octx.translate(-cx, -bottomY);
+
+    octx.fillStyle = 'rgba(0, 0, 0, 0.26)';
+    octx.beginPath();
+    octx.roundRect(cx - boxW / 2 + 1, bottomY - boxH + 2, boxW, boxH, 10);
+    octx.fill();
+
+    octx.fillStyle = 'rgba(252, 250, 245, 0.96)';
+    octx.strokeStyle = isQuick ? '#38bdf8' : '#d4b06a';
+    octx.lineWidth = 1.6;
+    octx.beginPath();
+    octx.roundRect(cx - boxW / 2, bottomY - boxH, boxW, boxH, 10);
+    octx.fill();
+    octx.stroke();
+
+    // Downward cloud tail
+    const tailX = Math.max(cx - boxW / 2 + 10, Math.min(cx + boxW / 2 - 10, anchorX));
+    octx.beginPath();
+    octx.moveTo(tailX - 5, bottomY - 0.5);
+    octx.lineTo(tailX + 5, bottomY - 0.5);
+    octx.lineTo(tailX, bottomY + 6);
+    octx.closePath();
+    octx.fill();
+    octx.stroke();
+    octx.fillStyle = 'rgba(252, 250, 245, 0.96)';
+    octx.fillRect(tailX - 4.5, bottomY - 2, 9, 2.5);
+
+    octx.fillStyle = '#111827';
+    octx.textAlign = 'center';
+    octx.textBaseline = 'middle';
+    lines.forEach((ln, idx) => {
+      octx.fillText(ln, cx, bottomY - boxH + padY + idx * lineH + lineH / 2);
+    });
+    octx.restore();
+  }
+
   private emitHud() {
     const tid = getTerritoryAt(this.world, this.player.x, this.player.y);
     const tDef = TERRITORIES[tid];
@@ -6000,6 +6692,8 @@ export class GameEngine {
 
     this.onHudUpdate({
       hp: Math.round(this.player.hp), maxHp: this.player.maxHp,
+      shield: Math.round(this.player.shield), maxShield: Math.round(this.player.maxShield),
+      characterClass: this.characterClass,
       mana: Math.round(this.player.mana), maxMana: this.player.maxMana,
       level: this.level, xp: this.xp, xpNeeded: this.xpNeededForLevel(this.level),
       unspentPassives: this.unspentPassives, vaalSouls: Math.floor(this.vaalSouls),

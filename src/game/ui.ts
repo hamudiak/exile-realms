@@ -23,12 +23,15 @@ import {
   updateAccountPassword
 } from './supabase';
 import {
+  CharacterClass,
+  ChatMessagePayload,
   CurrencyType,
   EquipPreference,
   EquipSlot,
   EquipmentItem,
   ItemRarity,
   MapSaga,
+  QUICK_CHAT_OPTIONS,
   RemotePlayer,
   SkillCategory,
   SkillId,
@@ -65,6 +68,9 @@ export class GameUI {
   private hoveredStatusId: string | null = null;
   private lastStatusIcons: StatusIconInfo[] = [];
   private immersiveFallback = false;
+  private chatOpen = false;
+  private quickWheelOpen = false;
+  private closeQuickWheelFn: (() => void) | null = null;
 
   private tooltip = document.getElementById('item-tooltip')!;
   private uiTooltip = document.getElementById('ui-tooltip')!;
@@ -82,6 +88,8 @@ export class GameUI {
     this.bindControls();
     this.bindMobileTouch();
     this.bindUniversalTooltips();
+    this.bindChat();
+    this.bindQuickChatWheel();
 
     engine.onHudUpdate = (snap) => this.updateHud(snap);
     engine.onTerritoryEnter = (name, sub) => this.showTerritoryBanner(name, sub);
@@ -99,6 +107,7 @@ export class GameUI {
       setTimeout(() => b.classList.add('hidden'), 1050);
     };
     engine.onTeamDismissed = () => this.showTeamDismissedBanner();
+    engine.onChatMessage = (msg) => this.pushChatFeedMessage(msg);
 
     // Detect Password Recovery or Email Confirmation redirect from Supabase email link
     let handledAutoLogin = false;
@@ -161,10 +170,41 @@ export class GameUI {
 
   private async enterGameOnline(uid: string, username: string, token: string) {
     document.getElementById('title-overlay')!.classList.add('hidden');
+    const res = await this.engine.setOnlineAccount(uid, username, token);
+    if (res.needsClassSelect) {
+      this.openClassSelectOverlay();
+      return;
+    }
     document.getElementById('hud')!.classList.remove('hidden');
     this.showMobileIfCoarse();
-    await this.engine.setOnlineAccount(uid, username, token);
     this.engine.startGame();
+  }
+
+  private openClassSelectOverlay() {
+    const ov = document.getElementById('class-select-overlay')!;
+    const dpsBtn = document.getElementById('pick-class-dps')!;
+    const supBtn = document.getElementById('pick-class-support')!;
+    const confirmBtn = document.getElementById('btn-confirm-class')!;
+    let picked: CharacterClass = 'damage_dealer';
+    const syncPick = () => {
+      dpsBtn.classList.toggle('active', picked === 'damage_dealer');
+      supBtn.classList.toggle('active', picked === 'support');
+      confirmBtn.textContent = picked === 'support'
+        ? 'Lock Support Class & Enter Exile Realms'
+        : 'Lock Damage Dealer Class & Enter Exile Realms';
+    };
+    dpsBtn.onclick = () => { picked = 'damage_dealer'; syncPick(); };
+    supBtn.onclick = () => { picked = 'support'; syncPick(); };
+    confirmBtn.onclick = () => {
+      ov.classList.add('hidden');
+      this.engine.lockCharacterClass(picked);
+      document.getElementById('hud')!.classList.remove('hidden');
+      this.showMobileIfCoarse();
+      this.buildActionDock();
+      this.engine.startGame();
+    };
+    syncPick();
+    ov.classList.remove('hidden');
   }
 
   private isMobileDevice(): boolean {
@@ -316,10 +356,15 @@ export class GameUI {
     });
 
     document.getElementById('btn-guest')!.addEventListener('click', () => {
-      this.engine.enterGuestSession();
+      const res = this.engine.enterGuestSession();
       document.getElementById('title-overlay')!.classList.add('hidden');
+      if (res.needsClassSelect) {
+        this.openClassSelectOverlay();
+        return;
+      }
       document.getElementById('hud')!.classList.remove('hidden');
       this.showMobileIfCoarse();
+      this.buildActionDock();
       this.engine.startGame();
     });
   }
@@ -656,6 +701,7 @@ export class GameUI {
     document.getElementById('btn-logout')!.addEventListener('click', async () => {
       this.engine.saveGame();
       await this.engine.net.leaveTeam(true);
+      await this.engine.net.leaveGlobalChat();
       await this.engine.net.leaveChannel();
       await supabase.auth.signOut();
       window.location.reload();
@@ -668,9 +714,23 @@ export class GameUI {
     this.modalBackdrop.addEventListener('click', (e) => { if (e.target === this.modalBackdrop) this.closeModal(); });
 
     window.addEventListener('keydown', (e) => {
-      if (!this.engine.started || (e.target as HTMLElement)?.tagName === 'INPUT') return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (!this.engine.started || tag === 'INPUT' || tag === 'TEXTAREA') return;
       const k = e.key.toLowerCase();
-      if (k === 'escape') { this.closeModal(); this.toggleGuideOverlay(false); this.ctxMenu.classList.add('hidden'); }
+      if (k === 'enter') {
+        if (!this.activeModal && !this.engine.activeTrade && !this.engine.dead) {
+          e.preventDefault();
+          this.openChatInput();
+        }
+        return;
+      }
+      if (k === 'escape') {
+        this.closeChatInput();
+        this.closeQuickWheelFn?.();
+        this.closeModal();
+        this.toggleGuideOverlay(false);
+        this.ctxMenu.classList.add('hidden');
+      }
       else if (k === 'b' || k === 'i') this.toggleModal('bag');
       else if (k === 't') this.toggleModal('tree');
       else if (k === 'g') this.toggleModal('gems');
@@ -719,10 +779,24 @@ export class GameUI {
 
   private updateHud(snap: HudSnapshot) {
     document.getElementById('hp-fill')!.style.width = `${(snap.hp / Math.max(1, snap.maxHp)) * 100}%`;
-    document.getElementById('hp-text')!.textContent = `${snap.hp} / ${snap.maxHp}`;
+    const shieldFill = document.getElementById('shield-fill');
+    if (shieldFill) {
+      const pct = snap.shield > 0 ? Math.min(100, (snap.shield / Math.max(1, snap.maxHp)) * 100) : 0;
+      shieldFill.style.width = `${pct}%`;
+    }
+    document.getElementById('hp-text')!.textContent = snap.shield > 0
+      ? `${snap.hp} / ${snap.maxHp} (+${snap.shield})`
+      : `${snap.hp} / ${snap.maxHp}`;
     document.getElementById('mana-fill')!.style.width = `${(snap.mana / Math.max(1, snap.maxMana)) * 100}%`;
     document.getElementById('mana-text')!.textContent = `${snap.mana} / ${snap.maxMana}`;
     document.getElementById('level-badge')!.textContent = `LV ${snap.level}`;
+    const clsBadge = document.getElementById('class-badge');
+    if (clsBadge) {
+      const isSup = snap.characterClass === 'support';
+      clsBadge.className = `class-badge ${isSup ? 'sup' : 'dps'}`;
+      clsBadge.textContent = isSup ? '✨ SUP' : '⚔ DPS';
+      clsBadge.title = isSup ? 'Permanent Class: Support' : 'Permanent Class: Damage Dealer';
+    }
     document.getElementById('tp-dot')!.style.background = snap.territoryColor;
     document.getElementById('tp-name')!.textContent = snap.territoryName;
     document.getElementById('tp-lv')!.textContent = snap.territoryLv;
@@ -870,7 +944,8 @@ export class GameUI {
 
   private showItemTooltip(item: EquipmentItem, ev: MouseEvent, hint: string) {
     const tt = this.tooltip; tt.classList.remove('hidden');
-    tt.innerHTML = `<div class="tt-header"><div class="tt-name rarity-${item.rarity}">${item.name}</div><div class="tt-base">${item.baseName} • ${item.slot.toUpperCase()} • iLvl ${item.level}</div></div><div class="tt-stat">${item.implicit.label}</div>${item.affixes.map((a) => `<div class="tt-affix">${a.label}</div>`).join('')}${item.flavor ? `<div class="tt-flavor">"${item.flavor}"</div>` : ''}<div class="tt-hint">${hint}</div>`;
+    const clsTag = item.itemClass === 'support' ? ' • [SUPPORT GEAR]' : '';
+    tt.innerHTML = `<div class="tt-header"><div class="tt-name rarity-${item.rarity}">${item.name}</div><div class="tt-base">${item.baseName} • ${item.slot.toUpperCase()} • iLvl ${item.level}${clsTag}</div></div><div class="tt-stat">${item.implicit.label}</div>${item.affixes.map((a) => `<div class="tt-affix">${a.label}</div>`).join('')}${item.flavor ? `<div class="tt-flavor">"${item.flavor}"</div>` : ''}<div class="tt-hint">${hint}</div>`;
     tt.style.left = `${Math.min(window.innerWidth - 285, ev.clientX + 14)}px`;
     tt.style.top = `${Math.min(window.innerHeight - 200, ev.clientY + 14)}px`;
   }
@@ -911,7 +986,10 @@ export class GameUI {
     });
     const st = this.engine.stats;
     const stats = document.createElement('div'); stats.className = 'stats-list';
-    stats.innerHTML = `<span>Life: <b>${Math.round(st.maxHp)}</b></span><span>Mana: <b>${Math.round(st.maxMana)}</b></span><span>Phys: <b>${Math.round(st.physDmg)}</b></span><span>Ele: <b>${Math.round(st.fireDmg + st.coldDmg + st.lightDmg)}</b></span><span>Crit: <b>${st.critChance}%</b></span><span>Armour: <b>${Math.round(st.armor)}</b></span>`;
+    const supStats = this.engine.characterClass === 'support'
+      ? `<span>Heal Pwr: <b>+${Math.round(st.healPower)}%</b></span><span>Shield Str: <b>+${Math.round(st.shieldPower)}%</b></span><span>Aura Pwr: <b>+${Math.round(st.auraEffect)}%</b></span><span>Ward: <b>+${Math.round(st.threatWard)}%</b></span>`
+      : '';
+    stats.innerHTML = `<span>Life: <b>${Math.round(st.maxHp)}</b></span><span>Mana: <b>${Math.round(st.maxMana)}</b></span><span>Phys: <b>${Math.round(st.physDmg)}</b></span><span>Ele: <b>${Math.round(st.fireDmg + st.coldDmg + st.lightDmg)}</b></span><span>Crit: <b>${st.critChance}%</b></span><span>Armour: <b>${Math.round(st.armor)}</b></span>${supStats}`;
 
     // Smart Equip Best Analyzer (reads Passive Tree + Skills + Preference!)
     const profile = this.engine.getSmartBuildProfile();
@@ -923,7 +1001,8 @@ export class GameUI {
       { id: 'dps', label: 'DPS' },
       { id: 'tank', label: 'Tank' },
       { id: 'elemental', label: 'Ele' },
-      { id: 'speed_mf', label: 'MF/Spd' }
+      { id: 'speed_mf', label: 'MF/Spd' },
+      { id: 'support', label: 'Sup' }
     ];
     prefs.forEach((p) => {
       const pb = document.createElement('button');
@@ -1742,6 +1821,7 @@ export class GameUI {
       const q = this.skillSearch.trim().toLowerCase();
       const list = SKILL_ORDER.filter((sid) => {
         const d = SKILLS[sid];
+        if (d.classRestriction && d.classRestriction !== this.engine.characterClass) return false;
         if (this.skillCatFilter !== 'all' && d.category !== this.skillCatFilter) return false;
         if (q && !`${d.name} ${d.description} ${d.category} ${d.element ?? ''}`.toLowerCase().includes(q)) return false;
         return true;
@@ -1919,5 +1999,287 @@ export class GameUI {
     mb.innerHTML = `<div><div style="font-weight:700;color:#7dd3fc">Active Realm: Server #${this.engine.serverShard} • Persistent Shared 10× Map</div><div style="font-size:10.5px;color:#d97aff">Random Void Breach in ${nm}m ${String(ns).padStart(2, '0')}s • Void Scales to Map Lv.${voidLv} • Shards: 10% (3–5) Mobs • 25% (10–50) Bosses</div></div><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn-primary" id="btn-force-void" style="background:linear-gradient(180deg,#8b34cc,#521882);border-color:#e06bff">Open Void Breach (${shards}/100 Void Shards)</button></div>`;
     this.modalBody.appendChild(mb);
     mb.querySelector('#btn-force-void')!.addEventListener('click', () => { if (this.engine.triggerVoidBreach(true)) this.closeModal(); });
+  }
+
+  private openChatInput() {
+    const wrap = document.getElementById('chat-input-wrap');
+    const inp = document.getElementById('chat-input') as HTMLInputElement | null;
+    const btn = document.getElementById('btn-chat');
+    if (!wrap || !inp || !btn) return;
+    this.closeQuickWheelFn?.();
+    this.chatOpen = true;
+    this.engine.keys.clear();
+    this.engine.mouse.downL = false;
+    this.engine.mouse.downR = false;
+    wrap.classList.remove('hidden');
+    btn.classList.add('active');
+    // Must stay synchronous inside user gesture for Android/iOS keyboard popup!
+    inp.focus();
+  }
+
+  private closeChatInput() {
+    const wrap = document.getElementById('chat-input-wrap');
+    const inp = document.getElementById('chat-input') as HTMLInputElement | null;
+    const btn = document.getElementById('btn-chat');
+    if (!wrap || !inp || !btn) return;
+    this.chatOpen = false;
+    wrap.classList.add('hidden');
+    btn.classList.remove('active');
+    inp.blur();
+  }
+
+  private bindChat() {
+    const btn = document.getElementById('btn-chat');
+    const form = document.getElementById('chat-input-wrap') as HTMLFormElement | null;
+    const inp = document.getElementById('chat-input') as HTMLInputElement | null;
+    if (!btn || !form || !inp) return;
+
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.engine.audio.unlock();
+      if (this.chatOpen) this.closeChatInput();
+      else this.openChatInput();
+    });
+
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const text = inp.value.trim();
+      inp.value = '';
+      this.closeChatInput();
+      if (text) void this.engine.sendChatMessage(text, 'global');
+    });
+
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        inp.value = '';
+        this.closeChatInput();
+      }
+    });
+  }
+
+  private pushChatFeedMessage(msg: ChatMessagePayload) {
+    const feed = document.getElementById('chat-feed');
+    if (!feed) return;
+    const row = document.createElement('div');
+    row.className = `chat-msg ${msg.kind === 'quick' ? 'quick-msg' : ''}`;
+
+    const sender = document.createElement('span');
+    sender.className = 'chat-sender';
+    sender.textContent = `${msg.senderName}:`;
+    if (msg.teamColor) sender.style.color = msg.teamColor;
+
+    const body = document.createElement('span');
+    body.textContent = msg.text;
+
+    row.append(sender, body);
+    feed.appendChild(row);
+    while (feed.children.length > 6) {
+      feed.removeChild(feed.firstChild!);
+    }
+    window.setTimeout(() => row.remove(), 4050);
+  }
+
+  private bindQuickChatWheel() {
+    const wheel = document.getElementById('quick-chat-wheel');
+    const optsWrap = document.getElementById('qc-options');
+    const center = document.getElementById('qc-center');
+    const pointer = document.getElementById('qc-pointer');
+    const canvas = this.engine.canvas;
+    if (!wheel || !optsWrap || !center || !pointer) return;
+
+    optsWrap.innerHTML = '';
+    const optEls: HTMLDivElement[] = QUICK_CHAT_OPTIONS.map((opt) => {
+      const el = document.createElement('div');
+      el.className = 'qc-opt';
+      el.textContent = `${opt.icon} ${opt.label}`;
+      optsWrap.appendChild(el);
+      return el;
+    });
+
+    let pressTimer: number | null = null;
+    let startX = 0;
+    let startY = 0;
+    let cx = 0;
+    let cy = 0;
+    let selectedIdx = -1;
+    let activeTouchId: number | null = null;
+
+    const layoutOptions = (radius: number) => {
+      optEls.forEach((el, idx) => {
+        const ang = ((-90 + idx * 60) * Math.PI) / 180;
+        el.style.left = `${Math.round(Math.cos(ang) * radius)}px`;
+        el.style.top = `${Math.round(Math.sin(ang) * radius)}px`;
+      });
+    };
+
+    const clearTimer = () => {
+      if (pressTimer !== null) {
+        clearTimeout(pressTimer);
+        pressTimer = null;
+      }
+    };
+
+    const updateSelection = (clientX: number, clientY: number) => {
+      const dx = clientX - cx;
+      const dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 22) {
+        selectedIdx = -1;
+        pointer.classList.remove('visible');
+        center.textContent = '×';
+        optEls.forEach((el) => el.classList.remove('active'));
+        return;
+      }
+      const deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+      selectedIdx = ((Math.round((deg + 90) / 60) % 6) + 6) % 6;
+      optEls.forEach((el, idx) => el.classList.toggle('active', idx === selectedIdx));
+      const pDist = Math.min(28, dist);
+      const ang = Math.atan2(dy, dx);
+      pointer.style.transform = `translate(${Math.cos(ang) * pDist}px, ${Math.sin(ang) * pDist}px)`;
+      pointer.classList.add('visible');
+      center.textContent = QUICK_CHAT_OPTIONS[selectedIdx].icon;
+    };
+
+    const openWheel = (clientX: number, clientY: number) => {
+      const compact = window.innerHeight <= 540 || window.matchMedia('(pointer: coarse)').matches;
+      layoutOptions(compact ? 64 : 74);
+      const padX = compact ? 115 : 132;
+      const padY = compact ? 88 : 102;
+      cx = Math.max(padX, Math.min(window.innerWidth - padX, clientX));
+      cy = Math.max(padY, Math.min(window.innerHeight - padY, clientY));
+      wheel.style.left = `${cx}px`;
+      wheel.style.top = `${cy}px`;
+      wheel.classList.remove('hidden');
+      this.quickWheelOpen = true;
+      this.engine.quickWheelOpen = true;
+      this.engine.mouse.downL = false;
+      this.engine.mouse.downR = false;
+      selectedIdx = -1;
+      pointer.classList.remove('visible');
+      center.textContent = '×';
+      optEls.forEach((el) => el.classList.remove('active'));
+      this.engine.audio.playClick();
+    };
+
+    const closeWheel = (commit: boolean) => {
+      clearTimer();
+      const chosen = selectedIdx;
+      const wasOpen = this.quickWheelOpen;
+      this.quickWheelOpen = false;
+      this.engine.quickWheelOpen = false;
+      activeTouchId = null;
+      selectedIdx = -1;
+      wheel.classList.add('hidden');
+      if (commit && wasOpen && chosen >= 0 && chosen < QUICK_CHAT_OPTIONS.length) {
+        void this.engine.sendChatMessage(QUICK_CHAT_OPTIONS[chosen].label, 'quick');
+      }
+    };
+
+    this.closeQuickWheelFn = () => closeWheel(false);
+
+    // PC: Long-press left click on canvas
+    canvas.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      if (
+        !this.engine.started ||
+        this.engine.dead ||
+        this.engine.isGuiUntargetable ||
+        this.chatOpen ||
+        this.engine.hoveredLoot
+      ) {
+        return;
+      }
+      startX = e.clientX;
+      startY = e.clientY;
+      clearTimer();
+      pressTimer = window.setTimeout(() => {
+        pressTimer = null;
+        if (this.engine.started && !this.engine.dead && !this.engine.isGuiUntargetable && !this.chatOpen) {
+          openWheel(startX, startY);
+        }
+      }, 450);
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (this.quickWheelOpen && activeTouchId === null) {
+        updateSelection(e.clientX, e.clientY);
+        return;
+      }
+      if (pressTimer !== null && activeTouchId === null) {
+        if (Math.hypot(e.clientX - startX, e.clientY - startY) > 18) clearTimer();
+      }
+    });
+
+    window.addEventListener('mouseup', (e) => {
+      if (e.button !== 0) return;
+      if (this.quickWheelOpen && activeTouchId === null) closeWheel(true);
+      else if (activeTouchId === null) clearTimer();
+    });
+
+    // Mobile: Long-press single finger on canvas (ignores player taps & pinch zoom)
+    canvas.addEventListener(
+      'touchstart',
+      (e) => {
+        if (e.touches.length !== 1) {
+          clearTimer();
+          if (this.quickWheelOpen) closeWheel(false);
+          return;
+        }
+        if (!this.engine.started || this.engine.dead || this.engine.isGuiUntargetable || this.chatOpen) return;
+        const t = e.touches[0];
+        const rect = canvas.getBoundingClientRect();
+        const sx = ((t.clientX - rect.left) / Math.max(1, rect.width)) * this.engine.logicalW;
+        const sy = ((t.clientY - rect.top) / Math.max(1, rect.height)) * this.engine.logicalH;
+        if (this.engine.getRemotePlayerAtWorld(sx + this.engine.camX, sy + this.engine.camY, 34)) return;
+        activeTouchId = t.identifier;
+        startX = t.clientX;
+        startY = t.clientY;
+        clearTimer();
+        pressTimer = window.setTimeout(() => {
+          pressTimer = null;
+          if (activeTouchId !== null && this.engine.started && !this.engine.dead && !this.engine.isGuiUntargetable && !this.chatOpen) {
+            openWheel(startX, startY);
+          }
+        }, 450);
+      },
+      { passive: true }
+    );
+
+    canvas.addEventListener(
+      'touchmove',
+      (e) => {
+        if (e.touches.length > 1) {
+          clearTimer();
+          if (this.quickWheelOpen) closeWheel(false);
+          return;
+        }
+        if (activeTouchId === null) return;
+        const t = Array.from(e.touches).find((tc) => tc.identifier === activeTouchId);
+        if (!t) return;
+        if (this.quickWheelOpen) {
+          e.preventDefault();
+          updateSelection(t.clientX, t.clientY);
+        } else if (pressTimer !== null && Math.hypot(t.clientX - startX, t.clientY - startY) > 18) {
+          clearTimer();
+          activeTouchId = null;
+        }
+      },
+      { passive: false }
+    );
+
+    const endTouch = (e: TouchEvent) => {
+      if (activeTouchId === null) return;
+      const ended = Array.from(e.changedTouches).some((tc) => tc.identifier === activeTouchId);
+      if (!ended) return;
+      if (this.quickWheelOpen) closeWheel(true);
+      else {
+        clearTimer();
+        activeTouchId = null;
+      }
+    };
+    canvas.addEventListener('touchend', endTouch);
+    canvas.addEventListener('touchcancel', endTouch);
   }
 }

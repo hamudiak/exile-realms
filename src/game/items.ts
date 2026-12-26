@@ -1,4 +1,5 @@
 import {
+  CharacterClass,
   CurrencyType,
   EquipSlot,
   EquipmentItem,
@@ -318,6 +319,140 @@ function randInt(min: number, max: number): number {
   return Math.floor(Math.random() * (max - min + 1)) + min;
 }
 
+const SUPPORT_BASES: Record<EquipSlot, { name: string; minLv: number; stat: StatKey; base: number; scale: number; icon: string }[]> = {
+  weapon: [
+    { name: 'Acolyte Staff', minLv: 1, stat: 'healPower', base: 18, scale: 2.4, icon: 'slot_weapon' },
+    { name: 'Sanctum Scepter', minLv: 4, stat: 'healPower', base: 26, scale: 2.9, icon: 'slot_weapon' },
+    { name: 'Seraphic Censer', minLv: 8, stat: 'healPower', base: 36, scale: 3.4, icon: 'slot_weapon' },
+    { name: 'Astral Relic Staff', minLv: 12, stat: 'healPower', base: 46, scale: 4.0, icon: 'slot_weapon' }
+  ],
+  armor: [
+    { name: 'Cleric Vestments', minLv: 1, stat: 'shieldPower', base: 20, scale: 2.5, icon: 'slot_armor' },
+    { name: 'Aegis Robes', minLv: 5, stat: 'shieldPower', base: 32, scale: 3.2, icon: 'slot_armor' },
+    { name: 'Celestial Raiment', minLv: 10, stat: 'shieldPower', base: 46, scale: 3.8, icon: 'slot_armor' }
+  ],
+  helm: [
+    { name: 'Oracle Circlet', minLv: 1, stat: 'auraEffect', base: 14, scale: 1.8, icon: 'slot_helm' },
+    { name: 'Halo Diadem', minLv: 6, stat: 'auraEffect', base: 24, scale: 2.4, icon: 'slot_helm' },
+    { name: 'Seraphim Crown', minLv: 12, stat: 'auraEffect', base: 36, scale: 3.0, icon: 'slot_helm' }
+  ],
+  boots: [
+    { name: 'Pilgrim Sandals', minLv: 1, stat: 'moveSpeed', base: 10, scale: 1.0, icon: 'slot_boots' },
+    { name: 'Zephyr Slippers', minLv: 6, stat: 'moveSpeed', base: 16, scale: 1.2, icon: 'slot_boots' },
+    { name: 'Astral Treads', minLv: 12, stat: 'moveSpeed', base: 24, scale: 1.4, icon: 'slot_boots' }
+  ],
+  ring: [
+    { name: 'Moonstone Band', minLv: 1, stat: 'manaRegen', base: 4, scale: 0.7, icon: 'slot_ring' },
+    { name: 'Beacon Ring', minLv: 5, stat: 'threatWard', base: 12, scale: 1.3, icon: 'slot_ring' },
+    { name: 'Sanctified Signet', minLv: 11, stat: 'healPower', base: 18, scale: 2.0, icon: 'slot_ring' }
+  ],
+  amulet: [
+    { name: 'Talisman of Grace', minLv: 1, stat: 'cooldownRed', base: 8, scale: 0.7, icon: 'slot_amulet' },
+    { name: 'Heart of Sanctuary', minLv: 6, stat: 'auraEffect', base: 18, scale: 1.8, icon: 'slot_amulet' },
+    { name: 'Prism of Dawn', minLv: 12, stat: 'shieldPower', base: 28, scale: 2.4, icon: 'slot_amulet' }
+  ]
+};
+
+const SUPPORT_AFFIX_POOL: AffixDef[] = [
+  { stat: 'healPower', min: 10, max: 22, scalePerLv: 1.8, prefix: 'Restorative', format: (v) => `+${v}% Healing Power` },
+  { stat: 'shieldPower', min: 10, max: 24, scalePerLv: 1.9, prefix: 'Aegis', format: (v) => `+${v}% Shield Strength` },
+  { stat: 'auraEffect', min: 8, max: 18, scalePerLv: 1.3, prefix: 'Radiant', format: (v) => `+${v}% Aura Potency` },
+  { stat: 'threatWard', min: 8, max: 18, scalePerLv: 1.2, suffix: 'of True Sight', format: (v) => `+${v}% Threat Ward` },
+  { stat: 'cooldownRed', min: 5, max: 12, scalePerLv: 0.5, suffix: 'of Clarity', format: (v) => `+${v}% Cooldown Reduction` },
+  { stat: 'maxMana', min: 16, max: 32, scalePerLv: 3.0, prefix: 'Sanctified', format: (v) => `+${v} to Maximum Mana` },
+  { stat: 'manaRegen', min: 3, max: 7, scalePerLv: 0.6, suffix: 'of Devotion', format: (v) => `+${v} Mana Regen / sec` },
+  { stat: 'maxHp', min: 16, max: 32, scalePerLv: 3.8, prefix: 'Blessed', format: (v) => `+${v} to Maximum Life` },
+  { stat: 'eleResist', min: 8, max: 16, scalePerLv: 1.3, suffix: 'of Warding', format: (v) => `+${v}% Elemental Resistance` },
+  { stat: 'aoeScale', min: 8, max: 18, scalePerLv: 1.0, suffix: 'of Expansion', format: (v) => `+${v}% Aura & Area Radius` },
+  { stat: 'moveSpeed', min: 6, max: 13, scalePerLv: 0.6, suffix: 'of the Zephyr', format: (v) => `+${v}% Movement Speed` },
+  { stat: 'armor', min: 12, max: 26, scalePerLv: 2.6, prefix: 'Wardbound', format: (v) => `+${v} to Armour` },
+  { stat: 'lifeRegen', min: 3, max: 8, scalePerLv: 0.7, suffix: 'of Mending', format: (v) => `+${v} Life Regen / sec` },
+  { stat: 'lightDmg', min: 5, max: 11, scalePerLv: 1.4, prefix: 'Solar', format: (v) => `+${v} Holy/Light Damage` }
+];
+
+const SUPPORT_UNIQUE_ITEMS: UniqueTemplate[] = [
+  {
+    name: 'Caduceus of Dawn', baseName: 'Seraphic Staff', slot: 'weapon', minLv: 1, iconKey: 'slot_weapon',
+    implicit: { stat: 'healPower', value: 38, label: '+38% Healing Power' },
+    affixes: [
+      { stat: 'lightDmg', value: 24, label: '+24 Holy/Light Damage' },
+      { stat: 'cooldownRed', value: 16, label: '+16% Cooldown Reduction' },
+      { stat: 'auraEffect', value: 22, label: '+22% Aura Potency' }
+    ],
+    flavor: 'Where the dawn touches earth, every wound closes.'
+  },
+  {
+    name: 'Aegis of the Unseen', baseName: 'Veilbound Robes', slot: 'armor', minLv: 2, iconKey: 'slot_armor',
+    implicit: { stat: 'shieldPower', value: 45, label: '+45% Shield Strength' },
+    affixes: [
+      { stat: 'maxHp', value: 80, label: '+80 to Maximum Life' },
+      { stat: 'threatWard', value: 28, label: '+28% Threat Ward' },
+      { stat: 'eleResist', value: 32, label: '+32% Elemental Resistance' }
+    ],
+    flavor: 'Woven from sanctuary mist that blinds the searching eye.'
+  },
+  {
+    name: 'Halo of True Sight', baseName: 'Oracle Diadem', slot: 'helm', minLv: 3, iconKey: 'slot_helm',
+    implicit: { stat: 'auraEffect', value: 32, label: '+32% Aura Potency' },
+    affixes: [
+      { stat: 'threatWard', value: 35, label: '+35% Threat Ward' },
+      { stat: 'manaRegen', value: 8, label: '+8 Mana Regen / sec' },
+      { stat: 'maxMana', value: 55, label: '+55 to Maximum Mana' }
+    ],
+    flavor: 'Neither darkness nor blood-eye stare can pierce its vow.'
+  },
+  {
+    name: 'Veilstep Slippers', baseName: 'Phantom Treads', slot: 'boots', minLv: 3, iconKey: 'slot_boots',
+    implicit: { stat: 'moveSpeed', value: 24, label: '+24% Movement Speed' },
+    affixes: [
+      { stat: 'cooldownRed', value: 14, label: '+14% Cooldown Reduction' },
+      { stat: 'threatWard', value: 20, label: '+20% Threat Ward' },
+      { stat: 'lifeRegen', value: 7, label: '+7 Life Regen / sec' }
+    ],
+    flavor: 'Walk past monsters like a whispered memory.'
+  },
+  {
+    name: 'Signet of Eternal Vow', baseName: 'Sanctified Band', slot: 'ring', minLv: 4, iconKey: 'slot_ring',
+    implicit: { stat: 'healPower', value: 26, label: '+26% Healing Power' },
+    affixes: [
+      { stat: 'shieldPower', value: 26, label: '+26% Shield Strength' },
+      { stat: 'manaRegen', value: 6, label: '+6 Mana Regen / sec' },
+      { stat: 'aoeScale', value: 18, label: '+18% Aura & Area Radius' }
+    ],
+    flavor: 'Two hearts linked by oath share one shield.'
+  },
+  {
+    name: 'Prism of the Watchful Eye', baseName: 'Beacon Amulet', slot: 'amulet', minLv: 5, iconKey: 'slot_amulet',
+    implicit: { stat: 'threatWard', value: 30, label: '+30% Threat Ward' },
+    affixes: [
+      { stat: 'auraEffect', value: 28, label: '+28% Aura Potency' },
+      { stat: 'cooldownRed', value: 15, label: '+15% Cooldown Reduction' },
+      { stat: 'eleResist', value: 28, label: '+28% Elemental Resistance' }
+    ],
+    flavor: 'Turns the gaze of totems back upon the stone.'
+  },
+  {
+    name: 'Censer of Haste', baseName: 'Blessed Scepter', slot: 'weapon', minLv: 6, iconKey: 'slot_weapon',
+    implicit: { stat: 'healPower', value: 48, label: '+48% Healing Power' },
+    affixes: [
+      { stat: 'attackSpeed', value: 28, label: '+28% Attack/Cast Speed' },
+      { stat: 'moveSpeed', value: 16, label: '+16% Movement Speed' },
+      { stat: 'cooldownRed', value: 18, label: '+18% Cooldown Reduction' }
+    ],
+    flavor: 'Incense drifting like wind carries allies out of peril.'
+  },
+  {
+    name: 'Bulwark of the Dawnkeeper', baseName: 'Astral Raiment', slot: 'armor', minLv: 8, iconKey: 'slot_armor',
+    implicit: { stat: 'shieldPower', value: 62, label: '+62% Shield Strength' },
+    affixes: [
+      { stat: 'armor', value: 90, label: '+90 to Armour' },
+      { stat: 'maxHp', value: 120, label: '+120 to Maximum Life' },
+      { stat: 'auraEffect', value: 25, label: '+25% Aura Potency' }
+    ],
+    flavor: 'No darkness outlasts a keeper who refuses to kneel.'
+  }
+];
+
 function formatImplicit(stat: StatKey, val: number): string {
   switch (stat) {
     case 'physDmg': return `+${val} Physical Damage`;
@@ -328,12 +463,22 @@ function formatImplicit(stat: StatKey, val: number): string {
     case 'lightDmg': return `+${val} Lightning Damage`;
     case 'attackSpeed': return `+${val}% Attack Speed`;
     case 'critChance': return `+${val}% Critical Strike Chance`;
+    case 'healPower': return `+${val}% Healing Power`;
+    case 'shieldPower': return `+${val}% Shield Strength`;
+    case 'auraEffect': return `+${val}% Aura Potency`;
+    case 'threatWard': return `+${val}% Threat Ward`;
+    case 'manaRegen': return `+${val} Mana Regen / sec`;
+    case 'cooldownRed': return `+${val}% Cooldown Reduction`;
     default: return `+${val} ${stat}`;
   }
 }
 
-export function rollAffixes(level: number, count: number): { affixes: ItemAffix[]; prefix?: string; suffix?: string } {
-  const pool = [...AFFIX_POOL];
+export function rollAffixes(
+  level: number,
+  count: number,
+  characterClass: CharacterClass = 'damage_dealer'
+): { affixes: ItemAffix[]; prefix?: string; suffix?: string } {
+  const pool = [...(characterClass === 'support' ? SUPPORT_AFFIX_POOL : AFFIX_POOL)];
   const affixes: ItemAffix[] = [];
   let prefix: string | undefined;
   let suffix: string | undefined;
@@ -349,7 +494,12 @@ export function rollAffixes(level: number, count: number): { affixes: ItemAffix[
   return { affixes, prefix, suffix };
 }
 
-export function generateItem(level: number, forcedRarity?: ItemRarity, forcedSlot?: EquipSlot): EquipmentItem {
+export function generateItem(
+  level: number,
+  forcedRarity?: ItemRarity,
+  forcedSlot?: EquipSlot,
+  characterClass: CharacterClass = 'damage_dealer'
+): EquipmentItem {
   const rRoll = Math.random();
   let rarity: ItemRarity = forcedRarity ?? 'normal';
   if (!forcedRarity) {
@@ -360,8 +510,9 @@ export function generateItem(level: number, forcedRarity?: ItemRarity, forcedSlo
   }
 
   if (rarity === 'unique') {
-    const candidates = UNIQUE_ITEMS.filter((u) => u.minLv <= Math.max(1, level + 2));
-    const u = candidates[Math.floor(Math.random() * candidates.length)] ?? UNIQUE_ITEMS[0];
+    const uPool = characterClass === 'support' ? SUPPORT_UNIQUE_ITEMS : UNIQUE_ITEMS;
+    const candidates = uPool.filter((u) => u.minLv <= Math.max(1, level + 2));
+    const u = candidates[Math.floor(Math.random() * candidates.length)] ?? uPool[0];
     return {
       id: makeItemId('uniq'),
       name: u.name,
@@ -372,14 +523,16 @@ export function generateItem(level: number, forcedRarity?: ItemRarity, forcedSlo
       iconKey: u.iconKey,
       implicit: { ...u.implicit },
       affixes: u.affixes.map((a) => ({ ...a })),
-      flavor: u.flavor
+      flavor: u.flavor,
+      itemClass: characterClass
     };
   }
 
   const slots: EquipSlot[] = ['weapon', 'armor', 'helm', 'boots', 'ring', 'amulet'];
   const slot = forcedSlot ?? slots[Math.floor(Math.random() * slots.length)];
-  const baseChoices = BASES[slot].filter((b) => b.minLv <= Math.max(1, level + 1));
-  const baseDef = baseChoices[baseChoices.length - 1] ?? BASES[slot][0];
+  const baseTable = characterClass === 'support' ? SUPPORT_BASES : BASES;
+  const baseChoices = baseTable[slot].filter((b) => b.minLv <= Math.max(1, level + 1));
+  const baseDef = baseChoices[baseChoices.length - 1] ?? baseTable[slot][0];
   const implicitVal = Math.round(baseDef.base + (level - 1) * baseDef.scale);
   const implicit: ItemAffix = {
     stat: baseDef.stat,
@@ -397,12 +550,13 @@ export function generateItem(level: number, forcedRarity?: ItemRarity, forcedSlo
       level,
       iconKey: baseDef.icon,
       implicit,
-      affixes: []
+      affixes: [],
+      itemClass: characterClass
     };
   }
 
   const count = rarity === 'magic' ? randInt(1, 2) : randInt(3, 4);
-  const rolled = rollAffixes(level, count);
+  const rolled = rollAffixes(level, count, characterClass);
   let name = baseDef.name;
   if (rarity === 'magic') {
     name = `${rolled.prefix ? rolled.prefix + ' ' : ''}${baseDef.name}${rolled.suffix ? ' ' + rolled.suffix : ''}`;
@@ -421,7 +575,8 @@ export function generateItem(level: number, forcedRarity?: ItemRarity, forcedSlo
     level,
     iconKey: baseDef.icon,
     implicit,
-    affixes: rolled.affixes
+    affixes: rolled.affixes,
+    itemClass: characterClass
   };
 }
 
@@ -429,9 +584,10 @@ export function applyCurrencyToItem(item: EquipmentItem, currency: CurrencyType)
   if (item.rarity === 'unique') {
     return { ok: false, msg: 'Unique items cannot be modified by orbs.' };
   }
+  const itemCls: CharacterClass = item.itemClass === 'support' ? 'support' : 'damage_dealer';
   if (currency === 'transmutation') {
     if (item.rarity !== 'normal') return { ok: false, msg: 'Requires a Normal (white) item.' };
-    const rolled = rollAffixes(item.level, randInt(1, 2));
+    const rolled = rollAffixes(item.level, randInt(1, 2), itemCls);
     item.rarity = 'magic';
     item.affixes = rolled.affixes;
     item.name = `${rolled.prefix ? rolled.prefix + ' ' : ''}${item.baseName}${rolled.suffix ? ' ' + rolled.suffix : ''}`;
@@ -439,7 +595,7 @@ export function applyCurrencyToItem(item: EquipmentItem, currency: CurrencyType)
   }
   if (currency === 'alchemy') {
     if (item.rarity !== 'normal') return { ok: false, msg: 'Requires a Normal (white) item.' };
-    const rolled = rollAffixes(item.level, randInt(3, 4));
+    const rolled = rollAffixes(item.level, randInt(3, 4), itemCls);
     item.rarity = 'rare';
     item.affixes = rolled.affixes;
     const n1 = RARE_NAME_1[Math.floor(Math.random() * RARE_NAME_1.length)];
@@ -449,7 +605,7 @@ export function applyCurrencyToItem(item: EquipmentItem, currency: CurrencyType)
   }
   if (currency === 'chaos') {
     if (item.rarity !== 'rare') return { ok: false, msg: 'Requires a Rare (gold) item.' };
-    const rolled = rollAffixes(item.level, randInt(3, 4));
+    const rolled = rollAffixes(item.level, randInt(3, 4), itemCls);
     item.affixes = rolled.affixes;
     const n1 = RARE_NAME_1[Math.floor(Math.random() * RARE_NAME_1.length)];
     const n2 = RARE_NAME_2[Math.floor(Math.random() * RARE_NAME_2.length)];
@@ -462,9 +618,79 @@ export function applyCurrencyToItem(item: EquipmentItem, currency: CurrencyType)
   return { ok: false, msg: 'Invalid orb.' };
 }
 
-export function rollChestBossUltraRare(level: number): EquipmentItem {
+export function rollChestBossUltraRare(level: number, characterClass: CharacterClass = 'damage_dealer'): EquipmentItem {
   const lv = Math.max(1, Math.round(level));
   const isWeapon = Math.random() < 0.5;
+  if (characterClass === 'support') {
+    if (isWeapon) {
+      if (Math.random() < 0.5) {
+        const hp = 68 + lv * 5;
+        const light = 32 + lv * 4;
+        return {
+          id: makeItemId('mimic_sup_wep'),
+          name: 'Seraphim’s Gilded Caduceus',
+          baseName: 'Mythic Astral Staff',
+          slot: 'weapon', rarity: 'unique', level: lv, iconKey: 'slot_weapon', itemClass: 'support',
+          implicit: { stat: 'healPower', value: hp, label: `+${hp}% Healing Power` },
+          affixes: [
+            { stat: 'shieldPower', value: 55 + lv * 3, label: `+${55 + lv * 3}% Shield Strength` },
+            { stat: 'auraEffect', value: 42 + lv * 2, label: `+${42 + lv * 2}% Aura Potency` },
+            { stat: 'lightDmg', value: light, label: `+${light} Holy/Light Damage` },
+            { stat: 'cooldownRed', value: 24, label: '+24% Cooldown Reduction' },
+            { stat: 'threatWard', value: 35, label: '+35% Threat Ward' }
+          ],
+          flavor: 'A royal relic whose chime turns lethal blows into golden dew.'
+        };
+      }
+      return {
+        id: makeItemId('mimic_sup_wep'),
+        name: 'Chronicle of the Immortal Choir',
+        baseName: 'Mythic Sanctuary Scepter',
+        slot: 'weapon', rarity: 'unique', level: lv, iconKey: 'slot_weapon', itemClass: 'support',
+        implicit: { stat: 'healPower', value: 62 + lv * 5, label: `+${62 + lv * 5}% Healing Power` },
+        affixes: [
+          { stat: 'auraEffect', value: 48 + lv * 2, label: `+${48 + lv * 2}% Aura Potency` },
+          { stat: 'manaRegen', value: 14 + lv, label: `+${14 + lv} Mana Regen / sec` },
+          { stat: 'aoeScale', value: 32, label: '+32% Aura & Area Radius' },
+          { stat: 'attackSpeed', value: 32, label: '+32% Cast Speed' },
+          { stat: 'moveSpeed', value: 22, label: '+22% Movement Speed' }
+        ],
+        flavor: 'Every note buys your party another breath against the abyss.'
+      };
+    }
+    if (Math.random() < 0.5) {
+      return {
+        id: makeItemId('mimic_sup_arm'),
+        name: 'Mantle of the Sovereign Aegis',
+        baseName: 'Mythic Seraphim Robes',
+        slot: 'armor', rarity: 'unique', level: lv, iconKey: 'slot_armor', itemClass: 'support',
+        implicit: { stat: 'shieldPower', value: 85 + lv * 6, label: `+${85 + lv * 6}% Shield Strength` },
+        affixes: [
+          { stat: 'maxHp', value: 190 + lv * 16, label: `+${190 + lv * 16} to Maximum Life` },
+          { stat: 'threatWard', value: 45, label: '+45% Threat Ward' },
+          { stat: 'eleResist', value: 48, label: '+48% Elemental Resistance' },
+          { stat: 'cooldownRed', value: 22, label: '+22% Cooldown Reduction' },
+          { stat: 'lifeRegen', value: 20 + Math.round(lv * 0.8), label: `+${20 + Math.round(lv * 0.8)} Life Regen / sec` }
+        ],
+        flavor: 'Unbroken light spun thick enough to turn a reaper’s scythe.'
+      };
+    }
+    return {
+      id: makeItemId('mimic_sup_arm'),
+      name: 'Shroud of the Unseen Vault',
+      baseName: 'Mythic Veilbound Raiment',
+      slot: 'armor', rarity: 'unique', level: lv, iconKey: 'slot_armor', itemClass: 'support',
+      implicit: { stat: 'shieldPower', value: 78 + lv * 5, label: `+${78 + lv * 5}% Shield Strength` },
+      affixes: [
+        { stat: 'auraEffect', value: 46 + lv * 2, label: `+${46 + lv * 2}% Aura Potency` },
+        { stat: 'healPower', value: 52 + lv * 3, label: `+${52 + lv * 3}% Healing Power` },
+        { stat: 'threatWard', value: 50, label: '+50% Threat Ward' },
+        { stat: 'moveSpeed', value: 24, label: '+24% Movement Speed' },
+        { stat: 'itemRarity', value: 55, label: '+55% Item Rarity' }
+      ],
+      flavor: 'Even blood-eye totems forget you are standing there.'
+    };
+  }
   if (isWeapon) {
     if (Math.random() < 0.5) {
       const phys = 48 + lv * 7;
@@ -561,7 +787,50 @@ export function rollChestBossUltraRare(level: number): EquipmentItem {
   };
 }
 
-export function createStarterGear(): Partial<Record<EquipSlot, EquipmentItem>> {
+export function createStarterGear(characterClass: CharacterClass = 'damage_dealer'): Partial<Record<EquipSlot, EquipmentItem>> {
+  if (characterClass === 'support') {
+    return {
+      weapon: {
+        id: makeItemId('start_sup'),
+        name: "Initiate's Sacred Staff",
+        baseName: 'Acolyte Staff',
+        slot: 'weapon',
+        rarity: 'magic',
+        level: 1,
+        iconKey: 'slot_weapon',
+        itemClass: 'support',
+        implicit: { stat: 'healPower', value: 18, label: '+18% Healing Power' },
+        affixes: [
+          { stat: 'lightDmg', value: 14, label: '+14 Holy/Light Damage' },
+          { stat: 'shieldPower', value: 10, label: '+10% Shield Strength' }
+        ]
+      },
+      armor: {
+        id: makeItemId('start_sup'),
+        name: 'Acolyte Robes',
+        baseName: 'Cleric Vestments',
+        slot: 'armor',
+        rarity: 'magic',
+        level: 1,
+        iconKey: 'slot_armor',
+        itemClass: 'support',
+        implicit: { stat: 'shieldPower', value: 20, label: '+20% Shield Strength' },
+        affixes: [{ stat: 'armor', value: 16, label: '+16 to Armour' }]
+      },
+      boots: {
+        id: makeItemId('start_sup'),
+        name: 'Pilgrim Sandals',
+        baseName: 'Pilgrim Sandals',
+        slot: 'boots',
+        rarity: 'magic',
+        level: 1,
+        iconKey: 'slot_boots',
+        itemClass: 'support',
+        implicit: { stat: 'moveSpeed', value: 10, label: '+10% Movement Speed' },
+        affixes: [{ stat: 'cooldownRed', value: 8, label: '+8% Cooldown Reduction' }]
+      }
+    };
+  }
   return {
     weapon: {
       id: makeItemId('start'),

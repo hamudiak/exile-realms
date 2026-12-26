@@ -1,4 +1,4 @@
-import { SkillDef, SkillId } from './types';
+import { CharacterClass, SkillDef, SkillId } from './types';
 
 export const SKILL_SLOT_KEYS = ['LMB', 'RMB/Q', 'SHIFT', 'E', 'R'];
 
@@ -9,6 +9,18 @@ export const DEFAULT_EQUIPPED_SKILLS: SkillId[] = [
   'rain_of_arrows',
   'vaal_tempest'
 ];
+
+export const DEFAULT_SUPPORT_SKILLS: SkillId[] = [
+  'radiant_bolt',
+  'sanctuary_heal',
+  'phantom_veil',
+  'aegis_dome',
+  'immortal_sanctum'
+];
+
+export function getDefaultSkillsForClass(cls: CharacterClass): SkillId[] {
+  return cls === 'support' ? [...DEFAULT_SUPPORT_SKILLS] : [...DEFAULT_EQUIPPED_SKILLS];
+}
 
 export const SKILLS: Record<SkillId, SkillDef> = {
   // ==================== 5 Core Starter Skills ====================
@@ -273,6 +285,93 @@ export const SKILLS: Record<SkillId, SkillDef> = {
     isVaal: true, vaalCost: 100,
     category: 'vaal', mechanism: 'vaal_legion', color: '#c084fc', accentColor: '#fef08a', glyph: 'star', element: 'holy', duration: 8.0,
     description: 'Consume 100 Vaal Souls to heal all summons, grant Fury+Aegis & fire a spirit volley!'
+  },
+
+  // ==================== 17 Dedicated Support Class Skills ====================
+  radiant_bolt: {
+    id: 'radiant_bolt', name: 'Radiant Bolt', keyLabel: 'LMB', manaCost: 3, baseCooldown: 0.32, maxSockets: 3,
+    category: 'core', mechanism: 'sup_radiant_bolt', classRestriction: 'support', color: '#fde68a', accentColor: '#fffbeb', glyph: 'orb', element: 'holy', dmgMult: 1.1,
+    description: 'Holy staff bolt dealing Light damage and pulsing a 4% HP micro-heal to self, summons & nearby teammates on hit.'
+  },
+  sanctuary_heal: {
+    id: 'sanctuary_heal', name: 'Sanctuary Heal', keyLabel: 'RMB/Q', manaCost: 18, baseCooldown: 5.5, maxSockets: 3,
+    category: 'support', mechanism: 'sup_burst_heal', classRestriction: 'support', color: '#4ade80', accentColor: '#dcfce7', glyph: 'cross', element: 'holy', duration: 6.0,
+    description: 'AOE burst heal restoring 36% HP (scaled by Healing Power) + 6s regen to self, summons & team!'
+  },
+  bloom_of_renewal: {
+    id: 'bloom_of_renewal', name: 'Bloom of Renewal', keyLabel: 'ZONE', manaCost: 22, baseCooldown: 9.0, maxSockets: 3,
+    category: 'area', mechanism: 'area_zone', zoneKind: 'renewal_lotus', classRestriction: 'support', color: '#34d399', accentColor: '#d1fae5', glyph: 'zone', element: 'holy', dmgMult: 0.35, radius: 92, duration: 9.0,
+    description: 'Drops a 9s Healing Lotus pulsing 9% HP/s AOE heal & cleansing Poison/No-Healing inside!'
+  },
+  soul_mend_chain: {
+    id: 'soul_mend_chain', name: 'Soul Mend Chain', keyLabel: 'HEAL', manaCost: 16, baseCooldown: 6.5, maxSockets: 3,
+    category: 'support', mechanism: 'sup_chain_heal', classRestriction: 'support', color: '#86efac', accentColor: '#fef9c3', glyph: 'chain', element: 'holy',
+    description: 'Golden chain beam restoring 30% HP (× Healing Power) to self, summons & team, clearing Slow & Poison.'
+  },
+  aegis_dome: {
+    id: 'aegis_dome', name: 'Aegis Sanctuary', keyLabel: 'E', manaCost: 24, baseCooldown: 11.0, maxSockets: 3,
+    category: 'area', mechanism: 'sup_aegis_dome', zoneKind: 'aegis_dome', classRestriction: 'support', color: '#facc15', accentColor: '#fef3c7', glyph: 'shield', element: 'holy', dmgMult: 0.45, radius: 105, duration: 8.0,
+    description: '8s Sanctuary dome healing 7% HP/s, refreshing Absorb Shield & granting +25% Crit, +30% Speed & +25% Dmg!'
+  },
+  banner_of_precision: {
+    id: 'banner_of_precision', name: 'Banner of Precision', keyLabel: 'BUFF', manaCost: 18, baseCooldown: 12.0, maxSockets: 2,
+    category: 'support', mechanism: 'sup_crit_banner', classRestriction: 'support', color: '#f97316', accentColor: '#ffedd5', glyph: 'crosshair', element: 'holy', duration: 9.0,
+    description: 'Team AOE aura granting +35% Crit Chance & +30% Damage for 9s (scaled by Aura Potency).'
+  },
+  zephyr_hymn: {
+    id: 'zephyr_hymn', name: 'Zephyr Hymn', keyLabel: 'BUFF', manaCost: 18, baseCooldown: 12.0, maxSockets: 2,
+    category: 'support', mechanism: 'sup_speed_hymn', classRestriction: 'support', color: '#38bdf8', accentColor: '#e0f2fe', glyph: 'dash', element: 'holy', duration: 9.0,
+    description: 'Team AOE hymn granting +45% Move Speed, +40% Attack/Cast Speed & -25% Cooldowns for 9s!'
+  },
+  celestial_chorus: {
+    id: 'celestial_chorus', name: 'Celestial Chorus', keyLabel: 'AURA', manaCost: 26, baseCooldown: 15.0, maxSockets: 3,
+    category: 'support', mechanism: 'sup_chorus_aura', classRestriction: 'support', color: '#f5d0fe', accentColor: '#fef08a', glyph: 'star', element: 'holy', duration: 10.0,
+    description: 'Grand AOE aura (10s): +25% Crit, +30% Speed, +30% Armor/Resist + instant 22% HP heal & 6s regen!'
+  },
+  kinetic_barrier: {
+    id: 'kinetic_barrier', name: 'Kinetic Barrier', keyLabel: 'SHLD', manaCost: 18, baseCooldown: 9.0, maxSockets: 2,
+    category: 'support', mechanism: 'sup_absorb_shield', classRestriction: 'support', color: '#22d3ee', accentColor: '#ecfeff', glyph: 'shield', element: 'holy', duration: 10.0,
+    description: 'Grants a heavy Absorption Shield equal to 48% Max HP (× Shield Strength) for 10s to self & team!'
+  },
+  thorn_aegis_shield: {
+    id: 'thorn_aegis_shield', name: 'Mirror Thorn Shield', keyLabel: 'SHLD', manaCost: 18, baseCooldown: 10.0, maxSockets: 2,
+    category: 'support', mechanism: 'sup_reflect_shield', classRestriction: 'support', color: '#c084fc', accentColor: '#f3e8ff', glyph: 'shield', element: 'holy', duration: 9.0,
+    description: 'Reflective Mirror Shield (32% Max HP) reflecting 150% damage back to attackers & chilling them!'
+  },
+  elemental_ward_shield: {
+    id: 'elemental_ward_shield', name: 'Prismatic Shield', keyLabel: 'SHLD', manaCost: 20, baseCooldown: 11.0, maxSockets: 2,
+    category: 'support', mechanism: 'sup_elem_shield', classRestriction: 'support', color: '#818cf8', accentColor: '#e0e7ff', glyph: 'shield', element: 'holy', duration: 10.0,
+    description: 'Elemental Shield (36% Max HP) + +45% Elemental Resist & +50% Armour for 10s!'
+  },
+  sacred_bulwark_shield: {
+    id: 'sacred_bulwark_shield', name: 'Bulwark Nova Shield', keyLabel: 'SHLD', manaCost: 20, baseCooldown: 10.5, maxSockets: 2,
+    category: 'support', mechanism: 'sup_bulwark_shield', classRestriction: 'support', color: '#fbbf24', accentColor: '#fef9c3', glyph: 'shield', element: 'holy', duration: 9.0,
+    description: 'Golden Shield (28% Max HP) that detonates in a holy shockwave nova when shattered!'
+  },
+  truesight_ward: {
+    id: 'truesight_ward', name: 'Truesight Ward', keyLabel: 'WARD', manaCost: 18, baseCooldown: 14.0, maxSockets: 2,
+    category: 'support', mechanism: 'sup_truesight_ward', classRestriction: 'support', color: '#e879f9', accentColor: '#fdf4ff', glyph: 'ring', element: 'holy', duration: 12.0,
+    description: '12s Ward: Breaks Blood-Eye Totem tracking locks & grants immunity to Blindness, Dizziness, Nausea & Silence! Usable while Silenced.'
+  },
+  sanctuary_tether: {
+    id: 'sanctuary_tether', name: 'Sanctuary Tether', keyLabel: 'WARD', manaCost: 18, baseCooldown: 14.0, maxSockets: 2,
+    category: 'support', mechanism: 'sup_hazard_ward', classRestriction: 'support', color: '#2dd4bf', accentColor: '#ccfbf1', glyph: 'ring', element: 'holy', duration: 12.0,
+    description: '12s Ward: Blocks Abyssal Maw traps, Poison, No-Healing, Slowness & AFK Black Roots for self & team!'
+  },
+  phantom_veil: {
+    id: 'phantom_veil', name: 'Phantom Veil', keyLabel: 'SHIFT', manaCost: 16, baseCooldown: 13.0, maxSockets: 2,
+    category: 'support', mechanism: 'sup_invis_veil', classRestriction: 'support', color: '#94a3b8', accentColor: '#e2e8f0', glyph: 'dash', element: 'chaos', duration: 5.5,
+    description: 'Turns self & team INVISIBLE to monsters, bosses, ghosts & hazards for 5.5s, drops locks & grants +30% Speed!'
+  },
+  shadow_sanctuary: {
+    id: 'shadow_sanctuary', name: 'Cloaked Sanctuary', keyLabel: 'ZONE', manaCost: 24, baseCooldown: 16.0, maxSockets: 3,
+    category: 'area', mechanism: 'sup_invis_dome', zoneKind: 'shadow_sanctuary', classRestriction: 'support', color: '#64748b', accentColor: '#cbd5e1', glyph: 'vortex', element: 'chaos', radius: 96, duration: 8.0,
+    description: 'Drops an 8s Cloaked Mist zone — anyone inside becomes INVISIBLE to threats while regenerating HP & Shield!'
+  },
+  immortal_sanctum: {
+    id: 'immortal_sanctum', name: 'Immortal Sanctum', keyLabel: 'R', manaCost: 30, baseCooldown: 45.0, maxSockets: 3,
+    category: 'support', mechanism: 'sup_team_invuln', classRestriction: 'support', color: '#fde047', accentColor: '#ffffff', glyph: 'star', element: 'holy', duration: 4.5,
+    description: 'HIGH CD (45s): Makes you & ALL teammates completely INVULNERABLE to all damage & afflictions for 4.5s, and cleanses all debuffs!'
   }
 };
 

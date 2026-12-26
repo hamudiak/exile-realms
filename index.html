@@ -70,19 +70,24 @@
       <!-- Main HUD -->
       <div id="hud" class="hidden">
         <div id="hud-topleft">
-          <div class="glass-card vitals-card" data-tip-title="Hero Vitals & Account" data-tip-body="Shows HP, Mana, Level, and online multiplayer status. Flasks use keys 1 & 2.">
-            <div class="weapon-badge" id="weapon-badge"></div>
-            <div class="bars-stack">
-              <div class="vital-bar hp-bar">
-                <div class="vital-fill" id="hp-fill"></div>
-                <span class="vital-text" id="hp-text">100 / 100</span>
+          <div class="topleft-row">
+            <div class="glass-card vitals-card" data-tip-title="Hero Vitals & Account" data-tip-body="Shows HP, Mana, Level, and online multiplayer status. Flasks use keys 1 & 2.">
+              <div class="weapon-badge" id="weapon-badge"></div>
+              <div class="bars-stack">
+                <div class="vital-bar hp-bar">
+                  <div class="vital-fill" id="hp-fill"></div>
+                  <div class="vital-shield-fill" id="shield-fill"></div>
+                  <span class="vital-text" id="hp-text">100 / 100</span>
+                </div>
+                <div class="vital-bar mana-bar">
+                  <div class="vital-fill" id="mana-fill"></div>
+                  <span class="vital-text" id="mana-text">60 / 60</span>
+                </div>
               </div>
-              <div class="vital-bar mana-bar">
-                <div class="vital-fill" id="mana-fill"></div>
-                <span class="vital-text" id="mana-text">60 / 60</span>
-              </div>
+              <div class="level-badge" id="level-badge">LV 1</div>
+              <div class="class-badge dps" id="class-badge" title="Permanent Class">⚔ DPS</div>
             </div>
-            <div class="level-badge" id="level-badge">LV 1</div>
+            <button class="hud-btn chat-toggle-btn" id="btn-chat" type="button" data-tip-title="Global Chat (Enter)" data-tip-body="Click or press Enter to type a global message (fades after 4s & shows above your head). Long-press screen / left-click for Quick Chat wheel."><span>💬</span><span class="hb-key">↵</span></button>
           </div>
 
           <div class="territory-pill" id="territory-pill" data-tip-title="Current Territory & Online Players" data-tip-body="Each map has 5 themed territories. Right-click another player to Friend, Team, Ally, Flag Enemy, or Trade.">
@@ -169,6 +174,23 @@
         </div>
 
         <div id="zoom-pill" class="hidden">Zoom 100%</div>
+
+        <!-- Roblox-style Left-Side Fading Global Chat Feed -->
+        <div id="chat-feed" aria-live="polite"></div>
+
+        <!-- Global Chat Input Bar (Enter / Chat Icon) -->
+        <form id="chat-input-wrap" class="hidden" autocomplete="off">
+          <input id="chat-input" type="text" maxlength="120" enterkeyhint="send" autocomplete="off" placeholder="Global chat... (Enter to send)" />
+          <button id="chat-send-btn" type="submit">Send</button>
+        </form>
+
+        <!-- Quick Message 6-Option Radial Wheel (Long-Press Screen / Left-Click) -->
+        <div id="quick-chat-wheel" class="hidden">
+          <div class="qc-ring"></div>
+          <div class="qc-center" id="qc-center">×</div>
+          <div class="qc-pointer" id="qc-pointer"></div>
+          <div class="qc-options" id="qc-options"></div>
+        </div>
       </div>
 
       <div id="interact-prompt" class="hidden"></div>
@@ -284,6 +306,39 @@
               <button class="btn-primary" id="trade-agree-btn">Agree to Trade</button>
             </div>
           </div>
+        </div>
+      </div>
+
+      <!-- New-Player-Only Permanent Class Selection Overlay -->
+      <div id="class-select-overlay" class="hidden">
+        <div class="class-select-card">
+          <div class="title-crest">NEW EXILE • CHOOSE YOUR DESTINY</div>
+          <h2 class="class-select-title">Select Your Character Type</h2>
+          <p class="class-lock-warn">⚠ PERMANENT ACCOUNT CHOICE — Cannot be changed once applied!</p>
+          <div class="class-grid">
+            <button type="button" class="class-option active" id="pick-class-dps" data-class="damage_dealer">
+              <div class="co-icon">⚔</div>
+              <div class="co-name">Damage Dealer</div>
+              <div class="co-sub">Ranger • Spellcaster • High DPS</div>
+              <ul class="co-list">
+                <li>Bows, Crit, Elemental &amp; Multi-Projectile Gear</li>
+                <li>49+ Offensive AoE, Positional &amp; Spell Skills</li>
+                <li>Vaal Ultimates &amp; High Single-Target Burst</li>
+              </ul>
+            </button>
+            <button type="button" class="class-option" id="pick-class-support" data-class="support">
+              <div class="co-icon">✨</div>
+              <div class="co-name">Support</div>
+              <div class="co-sub">Cleric • Protector • Team Enabler</div>
+              <ul class="co-list">
+                <li>Dedicated Staves, Robes, Aura &amp; Ward Gear + Drops</li>
+                <li>Healing, Crit/Speed Auras &amp; 4 Shield Types</li>
+                <li>Blindness / Blood-Eye Totem Ward &amp; Invisibility</li>
+                <li>45s CD Team Invulnerability Ultimate</li>
+              </ul>
+            </button>
+          </div>
+          <button type="button" id="btn-confirm-class" class="btn-primary class-confirm-btn">Lock Class &amp; Enter Exile Realms</button>
         </div>
       </div>
 
