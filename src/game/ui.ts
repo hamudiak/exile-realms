@@ -1058,21 +1058,31 @@ export class GameUI {
         document.getElementById('party-head-text')!.textContent = `PARTY (${snap.teamRoster.length}/4)`;
         partyList.innerHTML = '';
         for (const m of snap.teamRoster) {
+          const pingEntry = this.engine.teammateMapPings.get(m.id);
+          const isPinged = !!pingEntry && Date.now() < pingEntry.expiresAt;
+          const canLeaderPing = snap.isTeamLeader && !m.isSelf;
           const card = document.createElement('div');
-          card.className = `party-member ${m.isSelf ? 'self' : ''} ${!m.alive || m.hp <= 0 ? 'dead' : ''}`;
+          card.className = `party-member ${m.isSelf ? 'self' : ''} ${!m.alive || m.hp <= 0 ? 'dead' : ''} ${canLeaderPing ? 'leader-pingable' : ''} ${isPinged ? 'pm-pinged' : ''}`;
+          if (canLeaderPing) {
+            card.title = 'Click to flash teammate green on map (5s) • Right-click for menu';
+          }
           const hpPct = Math.max(0, Math.min(100, (m.hp / Math.max(1, m.maxHp)) * 100));
           const shPct = m.shield > 0 ? Math.max(0, Math.min(100, (m.shield / Math.max(1, m.maxHp)) * 100)) : 0;
           const mpPct = Math.max(0, Math.min(100, (m.mana / Math.max(1, m.maxMana)) * 100));
 
           const top = document.createElement('div');
           top.className = 'pm-top';
+          const avatar = document.createElement('span');
+          avatar.className = `pm-avatar ${m.characterClass === 'support' ? 'support' : 'dps'}`;
+          avatar.textContent = m.characterClass === 'support' ? '✨' : '⚔';
+          if (canLeaderPing) avatar.title = 'Locate on map (5s green ping)';
           const nm = document.createElement('span');
           nm.className = 'pm-name';
-          nm.textContent = `${m.isLeader ? '👑 ' : ''}${m.characterClass === 'support' ? '✨ ' : '⚔ '}${m.username}`;
+          nm.textContent = `${m.isLeader ? '👑 ' : ''}${m.username}`;
           const lv = document.createElement('span');
           lv.className = 'pm-lv';
-          lv.textContent = `Lv.${m.level}`;
-          top.append(nm, lv);
+          lv.textContent = isPinged ? '📍' : `Lv.${m.level}`;
+          top.append(avatar, nm, lv);
 
           const hpBar = document.createElement('div');
           hpBar.className = 'pm-bar';
@@ -1084,10 +1094,21 @@ export class GameUI {
 
           card.append(top, hpBar, mpBar);
           if (!m.isSelf) {
-            card.addEventListener('click', (ev) => {
-              const rp = this.engine.net.remotePlayers.get(m.id);
-              if (rp) this.openPlayerContextMenu(rp, ev.clientX, ev.clientY);
-            });
+            if (canLeaderPing) {
+              card.addEventListener('click', () => {
+                this.engine.pingTeammateOnMap(m.id, m.username);
+              });
+              card.addEventListener('contextmenu', (ev) => {
+                ev.preventDefault();
+                const rp = this.engine.net.remotePlayers.get(m.id);
+                if (rp) this.openPlayerContextMenu(rp, ev.clientX, ev.clientY);
+              });
+            } else {
+              card.addEventListener('click', (ev) => {
+                const rp = this.engine.net.remotePlayers.get(m.id);
+                if (rp) this.openPlayerContextMenu(rp, ev.clientX, ev.clientY);
+              });
+            }
           }
           partyList.appendChild(card);
         }

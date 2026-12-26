@@ -247,6 +247,7 @@ export class GameEngine {
   private lavaBurnTickTimer = 0;
   private bogTickTimer = 0;
   private lastHazardEpochCycle = new Map<number, number>();
+  teammateMapPings = new Map<string, { expiresAt: number; username: string }>();
   private lastDayNightPhase: DayNightPhase = 'morning';
   private nightThreatSpawnTimer = 8;
   private recentSupportSkillId: SkillId | null = null;
@@ -2801,6 +2802,7 @@ export class GameEngine {
     this.lavaBurnTickTimer = 0;
     this.bogTickTimer = 0;
     this.lastHazardEpochCycle.clear();
+    this.teammateMapPings.clear();
     this.clearPlayerDebuffs();
     this.resetAfkState();
     this.pvpProtectTimer = 5.0; // 5s PvPvE protection entering any map!
@@ -2845,6 +2847,7 @@ export class GameEngine {
     this.lavaBurnTickTimer = 0;
     this.bogTickTimer = 0;
     this.lastHazardEpochCycle.clear();
+    this.teammateMapPings.clear();
     this.clearPlayerDebuffs();
     this.resetAfkState();
     this.placePlayerAtSpawn();
@@ -5151,6 +5154,28 @@ export class GameEngine {
       if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
       return a.username.localeCompare(b.username);
     });
+  }
+
+  pingTeammateOnMap(memberId: string, username?: string): boolean {
+    if (!this.net.isTeamLeader()) {
+      this.onToast('Only the Team Leader can ping teammates on the map.');
+      return false;
+    }
+    if (!memberId || memberId === this.net.userId) return false;
+    const rp = this.net.remotePlayers.get(memberId);
+    const vit = this.net.teamVitals.get(memberId);
+    const label = rp?.username || vit?.username || username || 'Teammate';
+    if (!rp) {
+      const where = vit?.mapId ? (MAPS[vit.mapId]?.name || vit.mapId) : 'another map';
+      this.onToast(`📍 ${label} is in ${where} (not on your current map).`);
+      return false;
+    }
+    this.teammateMapPings.set(memberId, { expiresAt: Date.now() + 5000, username: label });
+    this.audio.playClick();
+    this.onToast(`📍 Locating ${label} — flashing green on the map (5s)!`, 'level');
+    this.renderMinimap();
+    this.onStateChange();
+    return true;
   }
 
   private spawnLightningArc(x0: number, y0: number, x1: number, y1: number, color: string) {
@@ -8725,8 +8750,90 @@ export class GameEngine {
       octx.fillRect(0, 0, this.cssW, this.cssH);
     }
 
+    // Team Leader 5s Green Circular Teammate Map Ping (world-space ring + off-screen edge radar)
+    if (this.teammateMapPings.size > 0) {
+      const nowMs = Date.now();
+      let pingExpired = false;
+      for (const [pid, ping] of this.teammateMapPings.entries()) {
+        if (nowMs >= ping.expiresAt) {
+          this.teammateMapPings.delete(pid);
+          pingExpired = true;
+          continue;
+        }
+        const rp = this.net.remotePlayers.get(pid);
+        if (!rp) continue;
+        const remSec = Math.max(0, (ping.expiresAt - nowMs) / 1000);
+        const sxp = toScreenX(rp.x);
+        const syp = toScreenY(rp.y);
+        const blink = Math.sin(this.time * 16) > 0;
+        const onScreen = sxp >= -40 && sxp <= this.cssW + 40 && syp >= -40 && syp <= this.cssH + 40;
+        octx.save();
+        if (onScreen) {
+          for (let ring = 0; ring < 2; ring++) {
+            const p = (this.time * 1.45 + ring * 0.5) % 1;
+            octx.strokeStyle = ring === 0 ? '#22c55e' : '#86efac';
+            octx.lineWidth = 3.0 - p * 1.4;
+            octx.globalAlpha = (1 - p) * 0.92;
+            octx.beginPath();
+            octx.arc(sxp, syp - 6, 18 + p * 54, 0, Math.PI * 2);
+            octx.stroke();
+          }
+          octx.globalAlpha = 1;
+          octx.strokeStyle = blink ? '#4ade80' : '#16a34a';
+          octx.lineWidth = 3.0;
+          octx.beginPath();
+          octx.arc(sxp, syp - 6, 28 + (blink ? 2 : 0), 0, Math.PI * 2);
+          octx.stroke();
+
+          octx.font = '700 10.5px Inter, system-ui, sans-serif';
+          const tag = `📍 ${ping.username} • ${remSec.toFixed(1)}s`;
+          const tw = octx.measureText(tag).width + 14;
+          octx.fillStyle = 'rgba(5, 46, 22, 0.9)';
+          octx.strokeStyle = '#4ade80';
+          octx.lineWidth = 1.4;
+          octx.beginPath(); octx.roundRect(sxp - tw / 2, syp - 56, tw, 18, 5); octx.fill(); octx.stroke();
+          octx.fillStyle = '#bbf7d0';
+          octx.fillText(tag, sxp, syp - 47);
+        } else {
+          // Off-screen flashing green circular radar arrow clamped to viewport edge
+          const pad = 28;
+          const cxS = this.cssW / 2;
+          const cyS = this.cssH / 2;
+          const ang = Math.atan2(syp - cyS, sxp - cxS);
+          const dx = Math.cos(ang), dy = Math.sin(ang);
+          const tx = dx !== 0 ? ((dx > 0 ? this.cssW - pad : pad) - cxS) / dx : 1e6;
+          const ty = dy !== 0 ? ((dy > 0 ? this.cssH - pad : pad) - cyS) / dy : 1e6;
+          const t = Math.min(tx, ty);
+          const ex = Math.max(pad, Math.min(this.cssW - pad, cxS + dx * t));
+          const ey = Math.max(pad, Math.min(this.cssH - pad, cyS + dy * t));
+          const p = (this.time * 1.8) % 1;
+          octx.strokeStyle = '#4ade80';
+          octx.lineWidth = 2.2;
+          octx.globalAlpha = (1 - p) * 0.9;
+          octx.beginPath(); octx.arc(ex, ey, 11 + p * 18, 0, Math.PI * 2); octx.stroke();
+          octx.globalAlpha = 1;
+          octx.fillStyle = blink ? '#22c55e' : '#15803d';
+          octx.strokeStyle = '#dcfce7';
+          octx.lineWidth = 2;
+          octx.beginPath(); octx.arc(ex, ey, 11, 0, Math.PI * 2); octx.fill(); octx.stroke();
+          // Directional pointer tip
+          octx.save();
+          octx.translate(ex, ey);
+          octx.rotate(ang);
+          octx.fillStyle = '#fefce8';
+          octx.beginPath(); octx.moveTo(7, 0); octx.lineTo(-4, -4.5); octx.lineTo(-4, 4.5); octx.closePath(); octx.fill();
+          octx.restore();
+          octx.font = '700 9.5px Inter, system-ui, sans-serif';
+          octx.fillStyle = '#bbf7d0';
+          octx.fillText(`${ping.username} ${remSec.toFixed(1)}s`, ex, ey + 19);
+        }
+        octx.restore();
+      }
+      if (pingExpired) this.onStateChange();
+    }
+
     this.minimapTimer += this.lastFrameDt;
-    if (this.minimapTimer >= 0.1) {
+    if (this.minimapTimer >= (this.teammateMapPings.size > 0 ? 0.033 : 0.1)) {
       this.minimapTimer = 0;
       this.renderMinimap();
     }
@@ -10279,6 +10386,43 @@ export class GameEngine {
       mc.arc(vx, vy, 4.5, 0, Math.PI * 2);
       mc.fill();
       mc.restore();
+    }
+
+    // Same-map Teammate markers + Team Leader 5s flashing green circular outline pings
+    if (this.net.teamId) {
+      const nowMs = Date.now();
+      for (const rp of this.net.remotePlayers.values()) {
+        if (rp.teamId !== this.net.teamId) continue;
+        const tx = (rp.x / 16) * sx;
+        const ty = (rp.y / 16) * sy;
+        const ping = this.teammateMapPings.get(rp.id);
+        if (ping && nowMs < ping.expiresAt) {
+          const blink = Math.sin(this.time * 16) > 0;
+          mc.save();
+          for (let r = 0; r < 2; r++) {
+            const p = (this.time * 1.65 + r * 0.5) % 1;
+            mc.strokeStyle = r === 0 ? '#22c55e' : '#86efac';
+            mc.lineWidth = 2.2;
+            mc.globalAlpha = (1 - p) * 0.95;
+            mc.beginPath();
+            mc.arc(tx, ty, 5 + p * 14, 0, Math.PI * 2);
+            mc.stroke();
+          }
+          mc.globalAlpha = 1;
+          mc.fillStyle = '#052e16';
+          mc.beginPath(); mc.arc(tx, ty, 5.8, 0, Math.PI * 2); mc.fill();
+          mc.fillStyle = blink ? '#4ade80' : '#ffffff';
+          mc.beginPath(); mc.arc(tx, ty, 4.2, 0, Math.PI * 2); mc.fill();
+          mc.strokeStyle = blink ? '#22c55e' : '#16a34a';
+          mc.lineWidth = 1.6;
+          mc.beginPath(); mc.arc(tx, ty, 6.2, 0, Math.PI * 2); mc.stroke();
+          mc.restore();
+        } else {
+          if (ping && nowMs >= ping.expiresAt) this.teammateMapPings.delete(rp.id);
+          mc.fillStyle = '#0c0f16'; mc.beginPath(); mc.arc(tx, ty, 3.2, 0, Math.PI * 2); mc.fill();
+          mc.fillStyle = rp.teamColor || '#38bdf8'; mc.beginPath(); mc.arc(tx, ty, 2.0, 0, Math.PI * 2); mc.fill();
+        }
+      }
     }
 
     // Player marker
