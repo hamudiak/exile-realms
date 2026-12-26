@@ -259,4 +259,29 @@ export class SoundEngine {
     this.tone(261.63, 392.0, 0.35, 'triangle', 0.065, 0);
     this.tone(392.0, 587.33, 0.4, 'sine', 0.06, 0.08);
   }
+  playSpookyCreak() {
+    // Hollow wood/stone groan + eerie minor-second whisper when AFK ambush awakens
+    this.noiseBurst(0.65, 'bandpass', 320, 140, 0.085, 4.5);
+    this.tone(92, 64, 0.85, 'sawtooth', 0.065, 0, 290);
+    this.tone(98, 69, 0.8, 'triangle', 0.05, 0.06, 260);
+    this.noiseBurst(0.55, 'highpass', 1800, 820, 0.032, 2.4);
+  }
+  playHorrorShriek() {
+    // Dissonant tritone shriek + deep sub-rumble + metallic scrape for Stage 2 Lethal AFK monster
+    this.noiseBurst(0.85, 'lowpass', 340, 72, 0.12, 1.8);
+    this.tone(74, 38, 1.0, 'sawtooth', 0.11, 0, 240);
+    this.tone(523.25, 233.08, 0.72, 'sawtooth', 0.075, 0.03, 1800);
+    this.tone(740.0, 311.13, 0.65, 'square', 0.045, 0.08, 2200);
+    this.noiseBurst(0.65, 'bandpass', 2400, 620, 0.07, 5.2);
+  }
+  playRootsErupt(retract = false) {
+    if (retract) {
+      this.noiseBurst(0.45, 'lowpass', 480, 120, 0.055, 1.6);
+      this.tone(130, 58, 0.42, 'triangle', 0.045, 0, 260);
+      return;
+    }
+    this.noiseBurst(0.6, 'lowpass', 220, 640, 0.1, 1.4);
+    this.noiseBurst(0.5, 'bandpass', 1200, 340, 0.06, 3.0);
+    this.tone(68, 118, 0.48, 'sawtooth', 0.08, 0, 320);
+  }
 }

@@ -69,6 +69,22 @@ import { SERVER_SHARD_COUNT, drawWorldTerrain, generateVoidSanctum, generateWorl
 const SAVE_KEY = 'exile_realms_save_v2';
 const SHARD_KEY = 'exile_last_shards_v1';
 
+interface AfkAmbushEvent {
+  kind: 'tree' | 'rock' | 'roots';
+  propId: number | null;
+  x: number;
+  y: number;
+  lethal: boolean;
+  phase: 'awaken' | 'attack' | 'revert' | 'retract';
+  timer: number;
+  progress: number;
+  strikesDone: number;
+  maxStrikes: number;
+  strikeCooldown: number;
+  lungeAnim: number;
+  elapsedTotal: number;
+}
+
 export interface HudSnapshot {
   hp: number;
   maxHp: number;
@@ -216,6 +232,12 @@ export class GameEngine {
   private playerPoisonDps = 0;
   private playerPoisonTick = 0;
   private silenceWarnCooldown = 0;
+
+  // Spooky AFK Environmental Ambush System (30s Stage 1 -> +30s Stage 2 Lethal / Black Roots)
+  private afkTimer = 0;
+  private afkStage = 0;
+  private afkEvent: AfkAmbushEvent | null = null;
+  private lastMouseClient = { x: -1, y: -1 };
 
   flasks = [
     { kind: 'life', charges: 3, max: 3 },
@@ -720,6 +742,7 @@ export class GameEngine {
   setTouchMove(x: number, y: number) {
     this.touchMoveVec.x = x;
     this.touchMoveVec.y = y;
+    if (x !== 0 || y !== 0) this.registerPlayerActivity();
   }
 
   adjustZoomBy(delta: number) {
@@ -1036,6 +1059,7 @@ export class GameEngine {
     const sourceBossLv = MAPS[sourceMapId]?.bossLevel ?? 6;
     const mod = rollMapModifier('rare');
     this.clearPlayerDebuffs();
+    this.resetAfkState();
     this.world = generateVoidSanctum(getFixedMapSeed('void_sanctum'), mod, this.level, sourceMapId);
     this.projectiles = [];
     this.telegraphs = [];
@@ -1066,6 +1090,7 @@ export class GameEngine {
     this.player.y = snap.y;
     this.pvpProtectTimer = 5.0;
     this.clearPlayerDebuffs();
+    this.resetAfkState();
     this.projectiles = [];
     this.telegraphs = [];
     this.lightningArcs = [];
@@ -1126,6 +1151,7 @@ export class GameEngine {
     this.player.mana = this.player.maxMana;
     this.dead = false;
     this.clearPlayerDebuffs();
+    this.resetAfkState();
     this.pvpProtectTimer = 5.0; // 5s PvPvE protection entering any map!
     this.seedAmbientParticles();
     this.audio.setScale(MAPS[mapId].musicScale);
@@ -1158,6 +1184,7 @@ export class GameEngine {
   respawnAtWaystone() {
     this.dead = false;
     this.clearPlayerDebuffs();
+    this.resetAfkState();
     this.placePlayerAtSpawn();
     this.repositionSummonsNearPlayer();
     this.player.hp = this.player.maxHp;
@@ -1244,6 +1271,7 @@ export class GameEngine {
       if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
       this.keys.add(k);
       if (!this.started || this.dead || this.paused) return;
+      this.registerPlayerActivity();
 
       if (k === '1') this.useFlask(0);
       else if (k === '2') this.useFlask(1);
@@ -1262,6 +1290,14 @@ export class GameEngine {
     this.canvas.addEventListener('mousemove', (e) => {
       this.updateMouseWorldFromClient(e.clientX, e.clientY);
       if (this.started && !this.dead && !this.paused) {
+        if (
+          this.lastMouseClient.x < 0 ||
+          Math.hypot(e.clientX - this.lastMouseClient.x, e.clientY - this.lastMouseClient.y) > 4
+        ) {
+          this.lastMouseClient.x = e.clientX;
+          this.lastMouseClient.y = e.clientY;
+          this.registerPlayerActivity();
+        }
         this.canvas.style.cursor = this.getRemotePlayerAtWorld(this.mouse.wx, this.mouse.wy) ? 'pointer' : 'crosshair';
       }
     });
@@ -1270,6 +1306,7 @@ export class GameEngine {
       (e) => {
         if (this.paused) return;
         e.preventDefault();
+        this.registerPlayerActivity();
         const delta = e.deltaY < 0 ? 0.14 : -0.14;
         this.targetZoom = Math.max(0.65, Math.min(2.0, +(this.targetZoom + delta).toFixed(2)));
         this.zoomDisplayTimer = 1.6;
@@ -1279,6 +1316,7 @@ export class GameEngine {
     this.canvas.addEventListener('mousedown', (e) => {
       this.audio.unlock();
       if (!this.started || this.dead || this.paused) return;
+      this.registerPlayerActivity();
       this.updateMouseWorldFromClient(e.clientX, e.clientY);
       if (e.button === 0) {
         if (this.hoveredLoot && Math.hypot(this.hoveredLoot.x - this.player.x, this.hoveredLoot.y - this.player.y) < 120) {
@@ -2426,6 +2464,7 @@ export class GameEngine {
       else this.onTradeChange({ ...this.activeTrade });
     }
     // Interpolate remote players & broadcast own position
+    this.updateAfkSystem(dt);
     this.net.updateRemoteInterpolation(dt);
     this.net.broadcastPos({
       x: this.player.x, y: this.player.y, facing: this.player.facing,
@@ -3167,6 +3206,7 @@ export class GameEngine {
     const drawList: { y: number; draw: () => void }[] = [];
 
     for (const p of this.world.props) {
+      if (this.afkEvent && this.afkEvent.propId === p.id) continue;
       if (p.x < cx - 40 || p.x > cx + this.logicalW + 40 || p.y < cy - 50 || p.y > cy + this.logicalH + 50) continue;
       drawList.push({
         y: p.y,
@@ -3189,6 +3229,15 @@ export class GameEngine {
             else ctx.drawImage(spr, dx, dy);
           }
         }
+      });
+    }
+
+    // Spooky AFK Ambush animated entity (zombified tree / stone horror / black ground roots)
+    if (this.afkEvent) {
+      const ev = this.afkEvent;
+      drawList.push({
+        y: ev.kind === 'roots' ? this.player.y + 4 : ev.y + 2,
+        draw: () => this.renderAfkEntity(ctx, ev, cx, cy)
       });
     }
 
@@ -3582,8 +3631,11 @@ export class GameEngine {
       octx.fillRect(0, 0, this.cssW, this.cssH);
     }
 
-    // Dynamic Dread & Fear Vignette (pulses near Bosses, Dread Ambushes, or low HP!)
+    // Dynamic Dread & Fear Vignette (pulses near Bosses, Dread Ambushes, AFK Horror, or low HP!)
     let dread = this.dreadPulseTimer > 0 ? Math.min(0.6, this.dreadPulseTimer * 0.16) : 0;
+    if (this.afkEvent) {
+      dread = Math.max(dread, this.afkEvent.lethal ? 0.62 : 0.36);
+    }
     if (this.activeBoss) {
       const bd = Math.hypot(this.activeBoss.x - this.player.x, this.activeBoss.y - this.player.y);
       if (this.activeBoss.rarity === 'elite_boss' && bd < 260) dread = Math.max(dread, 0.36);
@@ -3637,6 +3689,395 @@ export class GameEngine {
         shockTimer: 0, facing: 1, aiStateTimer: 0
       });
     }
+  }
+
+  private resetAfkState() {
+    this.afkTimer = 0;
+    this.afkStage = 0;
+    this.afkEvent = null;
+  }
+
+  private registerPlayerActivity() {
+    this.afkTimer = 0;
+    this.afkStage = 0;
+    if (this.afkEvent && this.afkEvent.kind === 'roots' && this.afkEvent.phase !== 'retract') {
+      this.afkEvent.phase = 'retract';
+      this.afkEvent.timer = 0;
+      this.audio.playRootsErupt(true);
+      this.spawnFloat(this.player.x, this.player.y - 24, 'Roots Recede...', '#a7f3d0', 0.9);
+      this.burstParticles(this.player.x, this.player.y - 2, '#1f2937', 8);
+    }
+  }
+
+  private getMapScaledAfkDamage(lethal: boolean): number {
+    const mapLv = MAPS[this.world.id]?.bossLevel ?? 6;
+    if (lethal) {
+      return Math.max(38, Math.round(this.player.maxHp * 0.34 + mapLv * 4.5));
+    }
+    return Math.max(12, Math.round((14 + mapLv * 2.8) * (1 + Math.max(0, mapLv - 15) * 0.05)));
+  }
+
+  private triggerAfkAmbush(lethal: boolean) {
+    const isTreeProp = (t: string) =>
+      t === 'conifer' || t === 'oak' || t === 'charred_pine' || t === 'frost_pine' || t === 'dead_tree';
+    const isRockProp = (t: string) => t === 'rock' || t === 'gravestone' || t === 'stump';
+
+    let bestTree: (typeof this.world.props)[number] | null = null;
+    let bestTreeD = 88;
+    let bestRock: (typeof this.world.props)[number] | null = null;
+    let bestRockD = 88;
+
+    for (const p of this.world.props) {
+      const dx = p.x - this.player.x;
+      const dy = p.y - this.player.y;
+      if (Math.abs(dx) > 90 || Math.abs(dy) > 90) continue;
+      const d = Math.hypot(dx, dy);
+      if (isTreeProp(p.type) && d < bestTreeD) { bestTreeD = d; bestTree = p; }
+      else if (isRockProp(p.type) && d < bestRockD) { bestRockD = d; bestRock = p; }
+    }
+
+    if (bestTree) {
+      this.afkEvent = {
+        kind: 'tree', propId: bestTree.id, x: bestTree.x, y: bestTree.y,
+        lethal, phase: 'awaken', timer: 0, progress: 0,
+        strikesDone: 0, maxStrikes: lethal ? 5 : 2, strikeCooldown: 0.3, lungeAnim: 0, elapsedTotal: 0
+      };
+      if (lethal) {
+        this.audio.playHorrorShriek();
+        this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 6.0);
+        this.addShake(0.45, 4.2);
+        this.onToast('☠ THE TREE AWAKENS IN WRATH! Move now!', 'unique');
+      } else {
+        this.audio.playSpookyCreak();
+        this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 3.2);
+        this.addShake(0.22, 2.2);
+        this.onToast('Something stirs in the branches beside you...', 'void');
+      }
+      this.burstParticles(bestTree.x, bestTree.y - 16, '#4ade80', lethal ? 26 : 14);
+    } else if (bestRock) {
+      this.afkEvent = {
+        kind: 'rock', propId: bestRock.id, x: bestRock.x, y: bestRock.y,
+        lethal, phase: 'awaken', timer: 0, progress: 0,
+        strikesDone: 0, maxStrikes: lethal ? 5 : 2, strikeCooldown: 0.3, lungeAnim: 0, elapsedTotal: 0
+      };
+      if (lethal) {
+        this.audio.playHorrorShriek();
+        this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 6.0);
+        this.addShake(0.45, 4.5);
+        this.onToast('☠ AN ANCIENT ROCK HORROR RISES TO CRUSH YOU!', 'unique');
+      } else {
+        this.audio.playSpookyCreak();
+        this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 3.2);
+        this.addShake(0.24, 2.6);
+        this.onToast('The stone beside you cracks open...', 'void');
+      }
+      this.burstParticles(bestRock.x, bestRock.y - 8, '#cbd5e1', lethal ? 26 : 14);
+    } else {
+      this.afkEvent = {
+        kind: 'roots', propId: null, x: this.player.x, y: this.player.y,
+        lethal, phase: 'awaken', timer: 0, progress: 0,
+        strikesDone: 0, maxStrikes: 999, strikeCooldown: 0.35, lungeAnim: 0, elapsedTotal: 0
+      };
+      if (lethal) this.audio.playHorrorShriek();
+      else this.audio.playRootsErupt(false);
+      this.dreadPulseTimer = Math.max(this.dreadPulseTimer, lethal ? 6.0 : 4.0);
+      this.addShake(0.3, 3.0);
+      this.burstParticles(this.player.x, this.player.y, '#18181b', 22);
+      this.onToast('Black venomous roots erupt beneath your feet! Move to escape!', 'void');
+    }
+  }
+
+  private updateAfkSystem(dt: number) {
+    if (!this.started || this.dead || this.paused) return;
+
+    if (!this.afkEvent) {
+      this.afkTimer += dt;
+      if (this.afkTimer >= 30) {
+        this.afkTimer = 0;
+        if (this.afkStage === 0) {
+          this.afkStage = 1;
+          this.triggerAfkAmbush(false);
+        } else {
+          this.afkStage = 2;
+          this.triggerAfkAmbush(true);
+        }
+      }
+      return;
+    }
+
+    const ev = this.afkEvent;
+    ev.timer += dt;
+    ev.elapsedTotal += dt;
+    ev.lungeAnim = Math.max(0, ev.lungeAnim - dt * 2.8);
+
+    if (ev.phase === 'awaken') {
+      ev.progress = Math.min(1, ev.timer / 0.9);
+      if (Math.random() < 0.25) {
+        const col = ev.kind === 'tree' ? '#4ade80' : ev.kind === 'rock' ? '#94a3b8' : '#0f172a';
+        this.burstParticles(ev.x + (Math.random() - 0.5) * 16, ev.y - 6, col, 2);
+      }
+      if (ev.timer >= 0.9) {
+        ev.phase = 'attack';
+        ev.timer = 0;
+        ev.strikeCooldown = 0.25;
+      }
+      return;
+    }
+
+    if (ev.phase === 'attack') {
+      ev.progress = 1;
+      if (ev.kind === 'roots') {
+        ev.x = this.player.x;
+        ev.y = this.player.y;
+        if (ev.elapsedTotal >= 30 && !ev.lethal) {
+          ev.lethal = true;
+          this.audio.playHorrorShriek();
+          this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 6.0);
+          this.onToast('☠ THE BLACK ROOTS GROW VENOMOUS AND LETHAL! MOVE!', 'unique');
+        }
+      }
+
+      ev.strikeCooldown -= dt;
+      if (ev.strikeCooldown <= 0) {
+        const mapLv = MAPS[this.world.id]?.bossLevel ?? 6;
+        ev.lungeAnim = 1;
+        ev.strikesDone += 1;
+
+        if (ev.kind === 'roots') {
+          ev.strikeCooldown = ev.lethal ? 0.95 : 1.25;
+          const dmg = Math.round(this.getMapScaledAfkDamage(ev.lethal) * 0.65);
+          this.player.iFrames = 0;
+          this.damagePlayer(dmg);
+          this.applyPlayerAffliction({
+            kind: 'poison',
+            duration: 5.5,
+            poisonDps: Math.max(5, Math.round(dmg * 0.25 + mapLv * 0.4))
+          });
+          if (ev.lethal) {
+            this.applyPlayerAffliction(
+              ev.strikesDone % 2 === 0 ? { kind: 'slowness', duration: 3.5 } : { kind: 'no_healing', duration: 4.5 }
+            );
+          }
+          this.burstParticles(this.player.x, this.player.y - 4, '#22c55e', 8);
+          this.addShake(0.18, 2.6);
+        } else {
+          ev.strikeCooldown = ev.lethal ? 0.95 : 1.15;
+          const dmg = this.getMapScaledAfkDamage(ev.lethal);
+          this.player.iFrames = 0;
+          this.damagePlayer(dmg);
+          this.addShake(ev.lethal ? 0.3 : 0.16, ev.lethal ? 3.8 : 2.2);
+          this.burstParticles(
+            this.player.x, this.player.y - 8,
+            ev.kind === 'tree' ? '#4ade80' : '#fb923c',
+            ev.lethal ? 16 : 9
+          );
+
+          // Stage 2 Lethal extra horror techniques!
+          if (ev.lethal) {
+            if (ev.strikesDone % 2 === 1) this.audio.playHorrorShriek();
+            else this.audio.playSpookyCreak();
+
+            if (ev.kind === 'tree') {
+              if (ev.strikesDone === 1) {
+                this.applyPlayerAffliction({ kind: 'poison', duration: 5.5, poisonDps: Math.max(8, mapLv * 1.4) });
+                for (let k = 0; k < 10; k++) {
+                  const a = (k / 10) * Math.PI * 2 + this.time;
+                  this.projectiles.push({
+                    id: this.nextEntityId++, fromPlayer: false, kind: 'spore',
+                    x: ev.x, y: ev.y - 14, vx: Math.cos(a) * 105, vy: Math.sin(a) * 105,
+                    damage: Math.round(dmg * 0.4), crit: false, life: 1.8, maxLife: 1.8, radius: 4, color: '#4ade80',
+                    hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0,
+                    affliction: { kind: 'poison', duration: 5.0, poisonDps: Math.max(6, mapLv) }
+                  });
+                }
+              } else if (ev.strikesDone === 2) {
+                this.applyPlayerAffliction({ kind: 'blindness', duration: 3.5 });
+              } else if (ev.strikesDone === 3) {
+                this.applyPlayerAffliction({ kind: 'silenced', duration: 2.0 });
+                this.telegraphs.push({
+                  id: this.nextEntityId++, kind: 'void_beam', x: this.player.x, y: this.player.y,
+                  radius: 44, timer: 0, duration: 0.72, color: '#4ade80', damage: Math.round(dmg * 0.75), fromPlayer: false,
+                  affliction: { kind: 'silenced', duration: 2.0 }
+                });
+              }
+            } else if (ev.kind === 'rock') {
+              if (ev.strikesDone === 1) {
+                this.applyPlayerAffliction({ kind: 'dizziness', duration: 3.0 });
+              } else if (ev.strikesDone === 2) {
+                this.applyPlayerAffliction({ kind: 'no_healing', duration: 5.0 });
+                this.applyPlayerAffliction({ kind: 'slowness', duration: 3.5 });
+              } else if (ev.strikesDone === 3) {
+                for (let m = 0; m < 3; m++) {
+                  this.telegraphs.push({
+                    id: this.nextEntityId++, kind: 'meteor',
+                    x: this.player.x + (Math.random() - 0.5) * 60, y: this.player.y + (Math.random() - 0.5) * 60,
+                    radius: 30, timer: 0, duration: 0.65 + m * 0.14, color: '#fb923c',
+                    damage: Math.round(dmg * 0.7), fromPlayer: false,
+                    affliction: { kind: 'dizziness', duration: 3.0 }
+                  });
+                }
+              }
+            }
+          }
+
+          if (ev.strikesDone >= ev.maxStrikes || this.dead) {
+            ev.phase = 'revert';
+            ev.timer = 0;
+            this.audio.playSpookyCreak();
+          }
+        }
+      }
+      return;
+    }
+
+    // Revert / Retract back to original tree/rock or underground
+    ev.progress = Math.max(0, 1 - ev.timer / 0.75);
+    if (ev.timer >= 0.75) {
+      const wasRoots = ev.kind === 'roots';
+      this.afkEvent = null;
+      this.afkTimer = 0;
+      if (!wasRoots && this.afkStage === 1) {
+        this.onToast('It slumbers again... Stay still 30s more and it will return to kill you!', 'void');
+      }
+    }
+  }
+
+  private renderAfkEntity(ctx: CanvasRenderingContext2D, ev: AfkAmbushEvent, cx: number, cy: number) {
+    const sx = Math.round(ev.x - cx);
+    const sy = Math.round(ev.y - cy);
+    const p = ev.progress;
+    const t = this.time;
+    const dx = this.player.x - ev.x;
+    const dy = this.player.y - ev.y;
+    const lunge = ev.lungeAnim;
+
+    ctx.save();
+    if (ev.kind === 'tree') {
+      // Shadow pool
+      ctx.fillStyle = ev.lethal ? 'rgba(120, 18, 32, 0.55)' : 'rgba(12, 48, 22, 0.52)';
+      ctx.beginPath(); ctx.ellipse(sx, sy + 2, 16 + p * 6, 8 + p * 3, 0, 0, Math.PI * 2); ctx.fill();
+
+      // Twisted green zombified bark trunk leaning toward player
+      const lean = Math.sign(dx || 1) * (p * 3 + lunge * 6);
+      ctx.fillStyle = ev.lethal ? '#18331e' : '#1f3f26';
+      ctx.strokeStyle = ev.lethal ? '#0f1f14' : '#0b2412';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(sx - 6, sy + 2);
+      ctx.lineTo(sx - 8 + lean * 0.6, sy - 22 * (0.7 + 0.3 * p));
+      ctx.lineTo(sx + 8 + lean * 0.6, sy - 22 * (0.7 + 0.3 * p));
+      ctx.lineTo(sx + 6, sy + 2);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+
+      // Haunted mossy canopy
+      ctx.fillStyle = ev.lethal ? '#164e2e' : '#266b3a';
+      ctx.beginPath();
+      ctx.ellipse(sx + lean * 0.7, sy - 26 - p * 4, 15 + p * 3, 11 + p * 2, Math.sin(t * 4) * 0.08, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = ev.lethal ? '#4ade80' : '#6ee7b7';
+      ctx.globalAlpha = 0.25 + Math.sin(t * 6) * 0.12;
+      ctx.beginPath();
+      ctx.ellipse(sx + lean * 0.7, sy - 27 - p * 4, 10, 6, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+
+      // Glowing eerie eyes & jagged maw
+      const ex = sx + lean * 0.55;
+      const ey = sy - 16;
+      const eyeCol = ev.lethal ? '#ff3b5c' : '#86efac';
+      ctx.fillStyle = eyeCol;
+      ctx.fillRect(ex - 4, ey, 2.5, 2.5);
+      ctx.fillRect(ex + 2, ey, 2.5, 2.5);
+      ctx.fillStyle = '#07140b';
+      ctx.fillRect(ex - 4, ey + 5, 8, 2 + Math.round(p * 2 + lunge * 2));
+
+      // Whipping zombified green vine-branches reaching toward the player!
+      const bCount = ev.lethal ? 6 : 4;
+      for (let i = 0; i < bCount; i++) {
+        const spread = (i - (bCount - 1) / 2) * 0.42;
+        const reach = (0.35 + p * 0.65) * (0.65 + lunge * 0.62);
+        const wave = Math.sin(t * (ev.lethal ? 11 : 7) + i * 1.4) * 8;
+        const tx = sx + dx * reach + Math.cos(spread) * wave;
+        const ty = sy - 16 + dy * reach + Math.sin(spread) * wave;
+        const cpx = (sx + tx) / 2 + wave * 0.7;
+        const cpy = (sy - 18 + ty) / 2 - 12 * p;
+        ctx.strokeStyle = i % 2 === 0 ? '#166534' : '#22c55e';
+        ctx.lineWidth = (ev.lethal ? 3.5 : 2.6) * p;
+        ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(sx + lean * 0.4, sy - 14); ctx.quadraticCurveTo(cpx, cpy, tx, ty); ctx.stroke();
+        // Claw tip
+        ctx.fillStyle = ev.lethal ? '#fb7185' : '#bbf7d0';
+        ctx.beginPath(); ctx.arc(tx, ty, 1.8 + lunge * 1.4, 0, Math.PI * 2); ctx.fill();
+      }
+    } else if (ev.kind === 'rock') {
+      // Cracked fissure beneath rock
+      ctx.fillStyle = 'rgba(10, 10, 16, 0.78)';
+      ctx.beginPath(); ctx.ellipse(sx, sy + 2, 16 + p * 8, 7 + p * 4, 0, 0, Math.PI * 2); ctx.fill();
+
+      // Rising jagged Stone Horror emerging from under the boulder
+      const rise = p * 20;
+      const slam = lunge * 7;
+      ctx.fillStyle = ev.lethal ? '#292524' : '#475569';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(sx - 12, sy + 2 - rise * 0.15);
+      ctx.lineTo(sx - 14, sy - 10 - rise);
+      ctx.lineTo(sx - 5, sy - 18 - rise);
+      ctx.lineTo(sx + 6, sy - 17 - rise);
+      ctx.lineTo(sx + 14, sy - 9 - rise);
+      ctx.lineTo(sx + 12, sy + 2 - rise * 0.15);
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+
+      // Glowing molten rune cracks & eyes
+      const runeCol = ev.lethal ? '#ff4d6d' : '#fbbf24';
+      ctx.strokeStyle = runeCol;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(sx - 3, sy - 14 - rise); ctx.lineTo(sx + 1, sy - 6 - rise); ctx.lineTo(sx - 2, sy - 1 - rise);
+      ctx.stroke();
+      ctx.fillStyle = runeCol;
+      ctx.fillRect(sx - 5, sy - 11 - rise, 3, 2.5);
+      ctx.fillRect(sx + 3, sy - 11 - rise, 3, 2.5);
+
+      // Heavy swinging stone fists slamming toward player
+      for (const dir of [-1, 1]) {
+        const fistX = sx + dir * (15 - lunge * 4) + (dx * 0.45 * lunge);
+        const fistY = sy - 8 - rise + Math.sin(t * 7 + dir) * 4 + slam + (dy * 0.45 * lunge);
+        ctx.fillStyle = ev.lethal ? '#3f3f46' : '#64748b';
+        ctx.strokeStyle = runeCol;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath(); ctx.arc(fistX, fistY, 5 + (ev.lethal ? 1.5 : 0), 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+    } else {
+      // Pitch-black venomous roots erupting right beneath the player!
+      ctx.fillStyle = 'rgba(5, 5, 10, 0.85)';
+      ctx.beginPath(); ctx.ellipse(sx, sy + 2, 18 * Math.max(0.2, p), 8 * Math.max(0.2, p), 0, 0, Math.PI * 2); ctx.fill();
+
+      const rCount = 7;
+      for (let i = 0; i < rCount; i++) {
+        const a = (i / rCount) * Math.PI * 2 + Math.sin(t * 1.5 + i) * 0.15;
+        const bx = sx + Math.cos(a) * 14 * p;
+        const by = sy + Math.sin(a) * 7 * p;
+        const h = (18 + (i % 3) * 7 + lunge * 10) * p;
+        const whip = Math.sin(t * (ev.lethal ? 12 : 8) + i * 1.9) * (6 + lunge * 5);
+        const tx = sx + whip * 0.4 + Math.cos(a) * (4 - lunge * 3);
+        const ty = sy - h;
+        const cpx = bx + whip * 0.8;
+        const cpy = (by + ty) / 2;
+
+        // Thick obsidian root body
+        ctx.strokeStyle = '#09090b';
+        ctx.lineWidth = (ev.lethal ? 4.2 : 3.2) * Math.max(0.35, p);
+        ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(bx, by); ctx.quadraticCurveTo(cpx, cpy, tx, ty); ctx.stroke();
+        // Glowing venomous green/violet inner vein
+        ctx.strokeStyle = ev.lethal ? '#d946ef' : '#22c55e';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath(); ctx.moveTo(bx, by); ctx.quadraticCurveTo(cpx, cpy, tx, ty); ctx.stroke();
+      }
+    }
+    ctx.restore();
   }
 
   private renderMinimap() {
@@ -3782,6 +4223,26 @@ export class GameEngine {
           tooltipBody: `${dm.desc} (${rem.toFixed(1)}s remaining)`
         });
       }
+    }
+    if (this.afkEvent) {
+      const ev = this.afkEvent;
+      const lbl =
+        ev.kind === 'tree'
+          ? ev.lethal ? 'Wrath Tree!' : 'Awakened Tree'
+          : ev.kind === 'rock'
+          ? ev.lethal ? 'Stone Terror!' : 'Rock Horror'
+          : 'Black Roots!';
+      statusIcons.push({
+        id: 'afk_ambush',
+        icon: ev.kind === 'tree' ? '🌲' : ev.kind === 'rock' ? '🪨' : '🖤',
+        label: lbl,
+        remainingSec: 1,
+        color: ev.lethal ? '#ef4444' : '#a855f7',
+        tooltipTitle: ev.lethal ? 'AFK Horror (LETHAL)' : 'AFK Ambush',
+        tooltipBody: ev.kind === 'roots'
+          ? 'Black venomous roots lash from underground! Move to escape!'
+          : 'You stood AFK for too long! Move or press a key to break the ambush.'
+      });
     }
 
     this.onHudUpdate({
