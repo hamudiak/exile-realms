@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getBiomeHazardEpochPhase, isGroundLayerHazard } from './worldThreats';
+import { ThreeGltfBank, GltfInstance, GltfInstanceOpts } from './threeGltfBank';
 import {
   PbrTexSet,
   PbrTextureLibrary,
@@ -60,6 +61,12 @@ interface PooledObj {
   key: string;
   root: THREE.Group;
   tilt: THREE.Group;
+  fallbackGroup?: THREE.Group;
+  gltf?: GltfInstance | null;
+  gltfAlt?: GltfInstance | null; // e.g., open chest model
+  gltfSpec?: { path: string; opts: GltfInstanceOpts };
+  gltfAltSpec?: { path: string; opts: GltfInstanceOpts };
+  gltfParent?: THREE.Group;
   animA?: THREE.Object3D;
   animB?: THREE.Object3D;
   animC?: THREE.Object3D;
@@ -71,12 +78,17 @@ interface PooledObj {
   extraRing?: THREE.Mesh;
   extraRingMat?: THREE.MeshBasicMaterial;
   beamGroup?: THREE.Group;
+  beamEntries?: { outer: THREE.Mesh; core: THREE.Mesh; orb: THREE.Mesh }[];
   cloakMat?: THREE.MeshStandardMaterial;
   mats?: THREE.MeshStandardMaterial[];
   baseOp?: number[];
   baseEm?: number[];
   inUse: boolean;
 }
+
+const TILT_X = 0.5;
+const COS_TILT = Math.cos(TILT_X);
+const UNIT_Z = new THREE.Vector3(0, 0, 1);
 
 function makeShadowDisc(tex: THREE.CanvasTexture, rx: number, ry: number): THREE.Mesh {
   const m = new THREE.Mesh(
@@ -89,7 +101,21 @@ function makeShadowDisc(tex: THREE.CanvasTexture, rx: number, ry: number): THREE
   return m;
 }
 
-function makePbrMat(set: PbrTexSet, opts?: { color?: number; roughness?: number; metalness?: number; bumpScale?: number; emissive?: number; emissiveIntensity?: number; clearcoat?: number; side?: THREE.Side; transparent?: boolean; opacity?: number }): THREE.MeshStandardMaterial {
+function makePbrMat(
+  set: PbrTexSet,
+  opts?: {
+    color?: number;
+    roughness?: number;
+    metalness?: number;
+    bumpScale?: number;
+    emissive?: number;
+    emissiveIntensity?: number;
+    clearcoat?: number;
+    side?: THREE.Side;
+    transparent?: boolean;
+    opacity?: number;
+  }
+): THREE.MeshStandardMaterial {
   if (opts?.clearcoat && opts.clearcoat > 0) {
     return new THREE.MeshPhysicalMaterial({
       color: opts.color ?? 0xffffff,
@@ -141,9 +167,160 @@ function makeDisplacedRockGeo(seed: number, rx: number, ry: number, rz: number):
   return g;
 }
 
+function getPropGltfSpec(type: PropType, variant: number): { path: string; opts: GltfInstanceOpts; variantCount: number } | null {
+  switch (type) {
+    case 'conifer': {
+      const files = ['nature/pine_1.glb', 'nature/pine_2.glb', 'nature/pine_3.glb'];
+      const v = Math.abs(variant) % files.length;
+      return { path: files[v], opts: { targetHeight: 42 + v * 3, yawOffset: v * 1.1 }, variantCount: files.length };
+    }
+    case 'oak': {
+      const files = ['nature/oak_1.glb', 'nature/oak_2.glb', 'nature/oak_3.glb'];
+      const v = Math.abs(variant) % files.length;
+      return { path: files[v], opts: { targetHeight: 38 + v * 2.5, yawOffset: v * 1.6 }, variantCount: files.length };
+    }
+    case 'frost_pine': {
+      const files = ['nature/pine_snow_1.glb', 'nature/pine_snow_2.glb'];
+      const v = Math.abs(variant) % files.length;
+      return { path: files[v], opts: { targetHeight: 42, yawOffset: v * 1.3 }, variantCount: files.length };
+    }
+    case 'charred_pine': {
+      const files = ['nature/pine_autumn.glb', 'nature/dead_tree_1.glb'];
+      const v = Math.abs(variant) % files.length;
+      return {
+        path: files[v],
+        opts: { targetHeight: 39, tint: 0x2a1814, tintStrength: 0.72, emissive: 0x9a3412, emissiveIntensity: 0.25 },
+        variantCount: files.length
+      };
+    }
+    case 'dead_tree': {
+      const files = ['nature/dead_tree_1.glb', 'nature/dead_willow.glb'];
+      const v = Math.abs(variant) % files.length;
+      return { path: files[v], opts: { targetHeight: 36, yawOffset: v * 1.9 }, variantCount: files.length };
+    }
+    case 'rock': {
+      const files = ['nature/rock_1.glb', 'nature/rock_2.glb', 'nature/rock_moss.glb', 'nature/rock_snow.glb'];
+      const v = Math.abs(variant) % files.length;
+      return { path: files[v], opts: { targetHeight: v === 1 ? 15 : 12.5, yawOffset: v * 1.4 }, variantCount: files.length };
+    }
+    case 'stump':
+      return { path: 'nature/stump.glb', opts: { targetHeight: 8.5, yawOffset: (variant % 4) * 1.2 }, variantCount: 2 };
+    case 'fallen_log':
+      return { path: 'nature/log_moss.glb', opts: { targetHeight: 8.0, yawOffset: 0.4 + (variant % 2) * 1.1 }, variantCount: 2 };
+    case 'bush': {
+      const files = ['nature/bush_1.glb', 'nature/bush_berries.glb'];
+      const v = Math.abs(variant) % files.length;
+      return { path: files[v], opts: { targetHeight: 9.5, yawOffset: v * 1.7 }, variantCount: files.length };
+    }
+    case 'flowers':
+      return { path: 'nature/flowers.glb', opts: { targetHeight: 5.5, yawOffset: (variant % 3) * 1.5 }, variantCount: 2 };
+    case 'cattail':
+      return { path: 'nature/plant_reed.glb', opts: { targetHeight: 13.5, yawOffset: (variant % 2) * 1.4 }, variantCount: 2 };
+    case 'gravestone': {
+      const files = ['props/coffin.glb', 'props/grave_altar.glb'];
+      const v = Math.abs(variant) % files.length;
+      return { path: files[v], opts: { targetHeight: v === 0 ? 12.0 : 15.0, yawOffset: v === 0 ? 0.3 : 0 }, variantCount: files.length };
+    }
+    case 'bone_pile': {
+      const files = ['props/bones.glb', 'props/skull.glb'];
+      const v = Math.abs(variant) % files.length;
+      return { path: files[v], opts: { targetHeight: v === 0 ? 6.5 : 8.0, yawOffset: (variant % 3) * 0.9 }, variantCount: files.length };
+    }
+    case 'crystal_spire': {
+      const files = ['props/crystal_1.glb', 'props/crystal_2.glb'];
+      const v = Math.abs(variant) % files.length;
+      return {
+        path: files[v],
+        opts: { targetHeight: 24, emissive: 0x0ea5e9, emissiveIntensity: 0.55, roughness: 0.18, metalness: 0.25 },
+        variantCount: files.length
+      };
+    }
+    case 'void_monolith':
+      return {
+        path: 'props/stone_altar.glb',
+        opts: { targetHeight: 20, tint: 0x3b0764, tintStrength: 0.45, emissive: 0x7e22ce, emissiveIntensity: 0.35 },
+        variantCount: 1
+      };
+    case 'brazier':
+      return { path: 'props/bonfire.glb', opts: { targetHeight: 13.5 }, variantCount: 1 };
+    case 'lantern_post':
+      return {
+        path: 'props/candelabrum.glb',
+        opts: { targetHeight: 22, emissive: 0x451a03, emissiveIntensity: 0.15 },
+        variantCount: 1
+      };
+    case 'shrine_regen':
+    case 'shrine_haste':
+    case 'shrine_invis':
+    case 'shrine_fortune':
+      return { path: 'props/pedestal.glb', opts: { targetHeight: 11.5, tint: 0x475569, tintStrength: 0.35 }, variantCount: 1 };
+    case 'chest':
+      return { path: 'props/chest_closed.glb', opts: { targetHeight: 13.5 }, variantCount: 1 };
+    default:
+      return null;
+  }
+}
+
+function getCritterGltfSpec(kind: CritterKind, variant: number): { path: string; opts: GltfInstanceOpts } {
+  switch (kind) {
+    case 'cat':
+      return {
+        path: 'critters/cat_tabby.glb',
+        opts: {
+          targetHeight: 12.5,
+          tint: variant % 2 === 1 ? 0x1e293b : undefined,
+          tintStrength: 0.65
+        }
+      };
+    case 'cow':
+      return { path: 'critters/cow.glb', opts: { targetHeight: 18.0 } };
+    case 'rabbit':
+      return { path: 'critters/sheep_critter.glb', opts: { targetHeight: 10.5 } };
+    case 'raven':
+      return {
+        path: 'critters/bird.glb',
+        opts: { targetHeight: 9.0, tint: 0x0f172a, tintStrength: 0.85, roughness: 0.35 }
+      };
+    case 'chicken':
+    default:
+      return {
+        path: 'critters/bird.glb',
+        opts: { targetHeight: 8.2, tint: 0xf8fafc, tintStrength: 0.82 }
+      };
+  }
+}
+
+function getSummonGltfSpec(skillId: SummonSkillId): { path: string; opts: GltfInstanceOpts } {
+  const def = SUMMON_SKILLS[skillId];
+  const col = new THREE.Color(def.color).getHex();
+  const base: GltfInstanceOpts = { targetHeight: 17.5, cloneMaterials: true };
+  switch (skillId) {
+    case 'necrosouls': return { path: 'enemies/vampire.glb', opts: { ...base, targetHeight: 18.5, tint: 0x991b1b, tintStrength: 0.35 } };
+    case 'solar_seraphim': return { path: 'heroes/golden_armor.glb', opts: { ...base, targetHeight: 19.5, emissive: 0xf59e0b, emissiveIntensity: 0.3 } };
+    case 'ironforge_automata': return { path: 'enemies/sentinel_robot.glb', opts: { ...base, targetHeight: 20.5, tint: 0x38bdf8, tintStrength: 0.28 } };
+    case 'sylvan_dryads': return { path: 'enemies/tiki_treant.glb', opts: { ...base, targetHeight: 17.5, tint: 0x22c55e, tintStrength: 0.4 } };
+    case 'frostbound_valkyries': return { path: 'heroes/knight_hero.glb', opts: { ...base, targetHeight: 18.5, tint: 0x38bdf8, tintStrength: 0.42 } };
+    case 'pyre_drakelings': return { path: 'bosses/orange_dragon_boss.glb', opts: { ...base, targetHeight: 15.5, emissive: 0xea580c, emissiveIntensity: 0.35 } };
+    case 'void_stalkers': return { path: 'enemies/shadow_imp.glb', opts: { ...base, targetHeight: 16.5, emissive: 0x7e22ce, emissiveIntensity: 0.32 } };
+    case 'storm_djinn': return { path: 'enemies/blue_imp.glb', opts: { ...base, targetHeight: 16.5, emissive: 0x06b6d4, emissiveIntensity: 0.35 } };
+    case 'blood_knights': return { path: 'heroes/knight_hero.glb', opts: { ...base, targetHeight: 19.5, tint: 0xdc2626, tintStrength: 0.48 } };
+    case 'shadow_reapers': return { path: 'enemies/gravedigger_reaper.glb', opts: { ...base, targetHeight: 19.5, tint: 0x4c1d95, tintStrength: 0.5, emissive: 0x6b21a8, emissiveIntensity: 0.28 } };
+    case 'crystal_golems': return { path: 'enemies/yeti_golem.glb', opts: { ...base, targetHeight: 21.5, tint: 0x22d3ee, tintStrength: 0.52, emissive: 0x0891b2, emissiveIntensity: 0.25 } };
+    case 'plague_alchemists': return { path: 'enemies/graveyard_keeper.glb', opts: { ...base, targetHeight: 18.0, tint: 0x84cc16, tintStrength: 0.38 } };
+    case 'bone_archers': return { path: 'enemies/skeleton_mage.glb', opts: { ...base, targetHeight: 17.5, tint: 0x5eead4, tintStrength: 0.25 } };
+    case 'astral_phoenix': return { path: 'enemies/cave_bat.glb', opts: { ...base, targetHeight: 15.0, tint: 0xf43f5e, tintStrength: 0.55, emissive: 0xf59e0b, emissiveIntensity: 0.42 } };
+    case 'runic_sentinels': return { path: 'props/crystal_1.glb', opts: { ...base, targetHeight: 18.0, tint: 0x3b82f6, tintStrength: 0.5, emissive: 0x60a5fa, emissiveIntensity: 0.55 } };
+    case 'abyss_hounds': return { path: 'enemies/wolf_animated.glb', opts: { ...base, targetHeight: 14.5, tint: 0x4f46e5, tintStrength: 0.55, emissive: 0x4338ca, emissiveIntensity: 0.25 } };
+    case 'verdant_treants': return { path: 'enemies/tiki_treant.glb', opts: { ...base, targetHeight: 21.5, tint: 0x16a34a, tintStrength: 0.48 } };
+    case 'thunder_titans': return { path: 'bosses/orc_warlord.glb', opts: { ...base, targetHeight: 23.0, tint: 0x0ea5e9, tintStrength: 0.4, emissive: 0x38bdf8, emissiveIntensity: 0.3 } };
+    default: return { path: 'enemies/shadow_imp.glb', opts: { ...base, tint: col, tintStrength: 0.4 } };
+  }
+}
+
 export class ThreeWorldManager {
   private scene: THREE.Scene;
   private lib: PbrTextureLibrary;
+  private gltfBank: ThreeGltfBank;
   private propPools = new Map<string, PooledObj[]>();
   private critterPools = new Map<string, PooledObj[]>();
   private hazardPools = new Map<string, PooledObj[]>();
@@ -157,7 +334,7 @@ export class ThreeWorldManager {
   private activeSummons = new Map<string, PooledObj>();
   private heroYawCache = new Map<string, { x: number; y: number; yaw: number }>();
 
-  // Shared materials (created once, disposed in destroy)
+  // Shared materials & geometries
   private flameShader: THREE.ShaderMaterial;
   private portalMapShader: THREE.ShaderMaterial;
   private portalVoidShader: THREE.ShaderMaterial;
@@ -181,16 +358,23 @@ export class ThreeWorldManager {
   private matIron: THREE.MeshStandardMaterial;
   private matBone: THREE.MeshStandardMaterial;
   private matVoidRune: THREE.MeshStandardMaterial;
+  private matBeamTrackOuter: THREE.MeshBasicMaterial;
+  private matBeamTrackCore: THREE.MeshBasicMaterial;
+  private matBeamFireOuter: THREE.MeshBasicMaterial;
+  private matBeamFireCore: THREE.MeshBasicMaterial;
+  private matBeamImpact: THREE.MeshBasicMaterial;
   private geoTrunk: THREE.BufferGeometry;
   private geoOakTrunk: THREE.BufferGeometry;
   private geoDeadTrunk: THREE.BufferGeometry;
   private geoRockA: THREE.BufferGeometry;
   private geoRockB: THREE.BufferGeometry;
   private geoBeamUnit: THREE.CylinderGeometry;
+  private geoImpactOrb: THREE.SphereGeometry;
 
-  constructor(scene: THREE.Scene, lib: PbrTextureLibrary) {
+  constructor(scene: THREE.Scene, lib: PbrTextureLibrary, gltfBank: ThreeGltfBank) {
     this.scene = scene;
     this.lib = lib;
+    this.gltfBank = gltfBank;
 
     this.flameShader = makeLivingFlameShader();
     this.portalMapShader = makePortalSwirlShader(0x0284c7, 0x7dd3fc);
@@ -216,15 +400,32 @@ export class ThreeWorldManager {
     this.matBone = makePbrMat(lib.skinBone, { bumpScale: 0.55, roughness: 0.62 });
     this.matVoidRune = makePbrMat(lib.skinVoid, { bumpScale: 0.8, roughness: 0.36, metalness: 0.32, emissive: 0xc084fc, emissiveIntensity: 1.1 });
 
+    // Shared dual-layer Blood-Eye laser beam materials (no per-frame allocation!)
+    this.matBeamTrackOuter = new THREE.MeshBasicMaterial({
+      color: 0xef4444, transparent: true, opacity: 0.52, blending: THREE.AdditiveBlending, depthWrite: false
+    });
+    this.matBeamTrackCore = new THREE.MeshBasicMaterial({
+      color: 0xffd1d6, transparent: true, opacity: 0.92, blending: THREE.AdditiveBlending, depthWrite: false
+    });
+    this.matBeamFireOuter = new THREE.MeshBasicMaterial({
+      color: 0xff1f44, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false
+    });
+    this.matBeamFireCore = new THREE.MeshBasicMaterial({
+      color: 0xffffff, transparent: true, opacity: 0.98, blending: THREE.AdditiveBlending, depthWrite: false
+    });
+    this.matBeamImpact = new THREE.MeshBasicMaterial({
+      color: 0xff4d6d, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false
+    });
+
     this.sharedMats.push(
       this.flameShader, this.portalMapShader, this.portalVoidShader, this.portalExitShader, this.portalWayShader,
       this.matBarkOak, this.matBarkConifer, this.matBarkCharred, this.matBarkFrost, this.matBarkDead,
       this.matFolConifer, this.matFolOak, this.matFolFrost, this.matFolCharred,
       this.matRock, this.matObsidian, this.matCrystal, this.matGrave,
-      this.matGold, this.matIron, this.matBone, this.matVoidRune
+      this.matGold, this.matIron, this.matBone, this.matVoidRune,
+      this.matBeamTrackOuter, this.matBeamTrackCore, this.matBeamFireOuter, this.matBeamFireCore, this.matBeamImpact
     );
 
-    // Sculpted lofted tree trunks with flared roots
     this.geoTrunk = makeLoftedBody(
       [new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 6, 0), new THREE.Vector3(0.4, 15, 0), new THREE.Vector3(0, 26, 0)],
       [3.8, 2.2, 1.5, 0.75], undefined, 10, 10, 0.0
@@ -239,14 +440,18 @@ export class ThreeWorldManager {
     );
     this.geoRockA = makeDisplacedRockGeo(701, 7.5, 6.2, 6.8);
     this.geoRockB = makeDisplacedRockGeo(802, 5.8, 4.8, 5.2);
-    this.geoBeamUnit = new THREE.CylinderGeometry(1.15, 1.15, 1, 8, 1, true);
+    this.geoBeamUnit = new THREE.CylinderGeometry(1.0, 1.0, 1, 10, 1, true);
     this.geoBeamUnit.rotateX(Math.PI / 2);
     this.geoBeamUnit.translate(0, 0, 0.5);
+    this.geoImpactOrb = new THREE.SphereGeometry(3.4, 10, 8);
   }
 
   private acquire(poolMap: Map<string, PooledObj[]>, key: string, builder: () => PooledObj): PooledObj {
     let list = poolMap.get(key);
-    if (!list) { list = []; poolMap.set(key, list); }
+    if (!list) {
+      list = [];
+      poolMap.set(key, list);
+    }
     for (const item of list) {
       if (!item.inUse) {
         item.inUse = true;
@@ -268,39 +473,75 @@ export class ThreeWorldManager {
     active.clear();
   }
 
-  // ---------- 1. ULTRA-HD 3D PROPS (ALL 26 PropTypes) ----------
+  private ensureGltfAttached(o: PooledObj) {
+    if (!o.gltf && o.gltfSpec && o.gltfParent) {
+      const inst = this.gltfBank.tryInstantiate(o.gltfSpec.path, o.gltfSpec.opts);
+      if (inst) {
+        o.gltf = inst;
+        o.gltfParent.add(inst.root);
+        if (o.fallbackGroup) o.fallbackGroup.visible = false;
+        if (inst.materials.length > 0 && o.gltfSpec.opts.cloneMaterials) {
+          o.mats = inst.materials;
+          o.baseOp = inst.baseOpacity;
+          o.baseEm = inst.baseEmissive;
+        }
+      }
+    }
+    if (!o.gltfAlt && o.gltfAltSpec && o.gltfParent) {
+      const instAlt = this.gltfBank.tryInstantiate(o.gltfAltSpec.path, o.gltfAltSpec.opts);
+      if (instAlt) {
+        instAlt.root.visible = false;
+        o.gltfAlt = instAlt;
+        o.gltfParent.add(instAlt.root);
+      }
+    }
+  }
 
-  private buildProp(type: PropType, variant: number): PooledObj {
+  // ---------- 1. ULTRA-HD 3D PROPS (GLB + clean procedural fallback) ----------
+
+  private buildProp(type: PropType, variant: number, poolKey: string): PooledObj {
     const root = new THREE.Group();
     const tilt = new THREE.Group();
-    tilt.rotation.x = 0.5;
+    tilt.rotation.x = TILT_X;
     root.add(tilt);
-    const obj: PooledObj = { key: `${type}_${variant % 2}`, root, tilt, inUse: true };
+    const modelWrap = new THREE.Group();
+    const fb = new THREE.Group();
+    modelWrap.add(fb);
+    tilt.add(modelWrap);
+
+    const spec = getPropGltfSpec(type, variant);
+    const obj: PooledObj = {
+      key: poolKey,
+      root,
+      tilt,
+      fallbackGroup: fb,
+      gltfParent: modelWrap,
+      gltfSpec: spec ? { path: spec.path, opts: spec.opts } : undefined,
+      inUse: true
+    };
 
     if (type === 'conifer' || type === 'frost_pine' || type === 'charred_pine') {
       const isFrost = type === 'frost_pine';
       const isChar = type === 'charred_pine';
       const bark = isFrost ? this.matBarkFrost : isChar ? this.matBarkCharred : this.matBarkConifer;
       const fol = isFrost ? this.matFolFrost : isChar ? this.matFolCharred : this.matFolConifer;
-      const g = new THREE.Group();
-      g.add(new THREE.Mesh(this.geoTrunk, bark));
+      fb.add(new THREE.Mesh(this.geoTrunk, bark));
       const tiers = isChar ? 3 : 4;
       for (let i = 0; i < tiers; i++) {
         const cone = new THREE.Mesh(new THREE.ConeGeometry(12.2 - i * 2.2, 13.5 - i * 1.4, 9), fol);
         cone.position.y = 11.5 + i * 6.8;
         cone.rotation.y = i * 0.7 + variant;
-        g.add(cone);
+        fb.add(cone);
       }
       if (isChar) {
         const fl = new THREE.Mesh(new THREE.PlaneGeometry(5, 8, 2, 4), this.flameShader);
         fl.position.set(1.5, 22, 0);
-        g.add(fl);
+        modelWrap.add(fl);
       }
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 11.5, 7.5), g);
-      obj.animA = g;
+      tilt.add(makeShadowDisc(this.lib.shadowTex, 11.5, 7.5));
+      obj.animA = modelWrap;
     } else if (type === 'oak') {
-      const g = new THREE.Group();
-      g.add(new THREE.Mesh(this.geoOakTrunk, this.matBarkOak));
+      fb.add(new THREE.Mesh(this.geoOakTrunk, this.matBarkOak));
       const lobes: [number, number, number, number][] = [
         [0, 21, 0, 9.8], [-6.8, 18.5, 1.5, 6.8], [7.0, 19.2, -1.2, 7.0],
         [-2.2, 24.5, -4.5, 6.4], [3.4, 24.0, 4.2, 6.2]
@@ -309,51 +550,46 @@ export class ThreeWorldManager {
         const crown = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), this.matFolOak);
         crown.scale.set(1.08, 0.84, 1.05);
         crown.position.set(lx, ly, lz);
-        g.add(crown);
+        fb.add(crown);
       }
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 13.5, 8.8), g);
-      obj.animA = g;
+      tilt.add(makeShadowDisc(this.lib.shadowTex, 13.5, 8.8));
+      obj.animA = modelWrap;
     } else if (type === 'dead_tree') {
-      const g = new THREE.Group();
-      g.add(new THREE.Mesh(this.geoDeadTrunk, this.matBarkDead));
+      fb.add(new THREE.Mesh(this.geoDeadTrunk, this.matBarkDead));
       const branchDirs: THREE.Vector3[][] = [
         [new THREE.Vector3(0.4, 13, 0), new THREE.Vector3(-5.5, 18, 2.0), new THREE.Vector3(-9.5, 23, 3.2)],
         [new THREE.Vector3(0.6, 15, 0), new THREE.Vector3(6.2, 20, -1.5), new THREE.Vector3(9.8, 26, -2.8)],
-        [new THREE.Vector3(0.2, 18, 0), new THREE.Vector3(-2.8, 24, -4.0), new THREE.Vector3(-4.5, 29, -6.2)],
         [new THREE.Vector3(-0.3, 10, 0), new THREE.Vector3(-6.0, 13, -3.2)]
       ];
       for (const pts of branchDirs) {
-        g.add(new THREE.Mesh(makeCurvedSpike(pts, 1.3, 0.25, 6), this.matBarkDead));
+        fb.add(new THREE.Mesh(makeCurvedSpike(pts, 1.3, 0.25, 6), this.matBarkDead));
       }
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 9.5, 6.0), g);
-      obj.animA = g;
+      tilt.add(makeShadowDisc(this.lib.shadowTex, 9.5, 6.0));
+      obj.animA = modelWrap;
     } else if (type === 'rock') {
       const geo = variant % 2 === 0 ? this.geoRockA : this.geoRockB;
       const m = new THREE.Mesh(geo, this.matRock);
       m.position.y = 2.0;
       m.rotation.y = variant * 1.4;
-      const sub = new THREE.Mesh(this.geoRockB, this.matRock);
-      sub.scale.setScalar(0.55);
-      sub.position.set(4.5, 1.1, 2.2);
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 8.8, 5.5), m, sub);
+      fb.add(m);
+      tilt.add(makeShadowDisc(this.lib.shadowTex, 8.8, 5.5));
     } else if (type === 'stump') {
       const st = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 4.6, 5.2, 9), this.matBarkOak);
       st.position.y = 2.6;
-      const ring = new THREE.Mesh(new THREE.CircleGeometry(3.2, 9), this.matBone);
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 5.25;
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 5.6, 3.6), st, ring);
+      fb.add(st);
+      tilt.add(makeShadowDisc(this.lib.shadowTex, 5.6, 3.6));
     } else if (type === 'fallen_log') {
       const log = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 3.0, 15.0, 9), this.matBarkOak);
       log.rotation.z = Math.PI / 2;
       log.position.y = 2.4;
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 8.5, 3.4), log);
+      fb.add(log);
+      tilt.add(makeShadowDisc(this.lib.shadowTex, 8.5, 3.4));
     } else if (type === 'bush') {
       for (const [bx, by, bz, r] of [[0, 3.5, 0, 4.4], [-3.4, 2.6, 1.2, 3.2], [3.5, 2.5, -1.0, 3.0]]) {
         const b = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), this.matFolOak);
         b.scale.set(1.1, 0.78, 1.0);
         b.position.set(bx, by, bz);
-        tilt.add(b);
+        fb.add(b);
       }
       tilt.add(makeShadowDisc(this.lib.shadowTex, 6.2, 3.8));
     } else if (type === 'flowers') {
@@ -367,103 +603,101 @@ export class ThreeWorldManager {
         st.position.set(Math.cos(a) * r, 1.7, Math.sin(a) * r);
         const hd = new THREE.Mesh(new THREE.DodecahedronGeometry(1.15, 0), fMat);
         hd.position.set(Math.cos(a) * r, 3.6, Math.sin(a) * r);
-        tilt.add(st, hd);
+        fb.add(st, hd);
       }
     } else if (type === 'cattail') {
       const stalkMat = new THREE.MeshStandardMaterial({ color: 0x4d7c0f, roughness: 0.85 });
       const headMat = new THREE.MeshStandardMaterial({ color: 0x5c3416, roughness: 0.92 });
-      const g = new THREE.Group();
       for (let i = -1; i <= 1; i++) {
         const s = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 11 + (i === 0 ? 3 : 0), 5), stalkMat);
         s.position.set(i * 2.1, 5.5, i * 0.8);
         const hd = new THREE.Mesh(new THREE.CapsuleGeometry(0.75, 2.4, 3, 6), headMat);
         hd.position.set(i * 2.1, 9.5 + (i === 0 ? 2 : 0), i * 0.8);
-        g.add(s, hd);
+        fb.add(s, hd);
       }
-      tilt.add(g);
-      obj.animA = g;
+      obj.animA = modelWrap;
     } else if (type === 'gravestone') {
       const slab = new THREE.Mesh(new THREE.BoxGeometry(7.2, 9.5, 2.4), this.matGrave);
       slab.position.y = 4.6;
-      const arch = new THREE.Mesh(new THREE.CylinderGeometry(3.6, 3.6, 2.4, 10), this.matGrave);
-      arch.rotation.x = Math.PI / 2;
-      arch.position.y = 9.2;
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 5.6, 3.2), slab, arch);
+      fb.add(slab);
+      tilt.add(makeShadowDisc(this.lib.shadowTex, 5.6, 3.2));
     } else if (type === 'bone_pile') {
       const skull = new THREE.Mesh(new THREE.SphereGeometry(2.6, 10, 8), this.matBone);
-      skull.scale.set(0.95, 1.05, 1.1);
       skull.position.set(0, 2.2, 0.8);
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 5.8, 3.6), skull);
-      for (let i = 0; i < 4; i++) {
-        const b = new THREE.Mesh(new THREE.CapsuleGeometry(0.55, 4.2, 3, 6), this.matBone);
-        b.rotation.set(Math.PI / 2, 0, i * 0.85);
-        b.position.set((i - 1.5) * 1.4, 0.9, -0.8 + (i % 2) * 1.6);
-        tilt.add(b);
-      }
+      fb.add(skull);
+      tilt.add(makeShadowDisc(this.lib.shadowTex, 5.8, 3.6));
     } else if (type === 'crystal_spire') {
       const c1 = new THREE.Mesh(new THREE.ConeGeometry(4.2, 22, 6), this.matCrystal);
       c1.position.y = 10.5;
-      const c2 = new THREE.Mesh(new THREE.ConeGeometry(2.8, 13, 5), this.matCrystal);
-      c2.position.set(-3.6, 6.2, 1.8); c2.rotation.z = 0.35;
-      const c3 = new THREE.Mesh(new THREE.ConeGeometry(2.4, 11, 5), this.matCrystal);
-      c3.position.set(3.4, 5.2, -1.4); c3.rotation.z = -0.32;
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 7.2, 4.5), c1, c2, c3);
+      fb.add(c1);
+      tilt.add(makeShadowDisc(this.lib.shadowTex, 7.2, 4.5));
     } else if (type === 'void_monolith') {
-      const spire = new THREE.Mesh(new THREE.OctahedronGeometry(5.6, 0), this.matVoidRune);
-      spire.scale.set(0.78, 2.6, 0.78);
-      spire.position.y = 15.5;
       const base = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 6.4, 3.0, 6), this.matObsidian);
       base.position.y = 1.5;
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 7.6, 4.8), base, spire);
+      fb.add(base);
+      const spire = new THREE.Mesh(new THREE.OctahedronGeometry(4.6, 0), this.matVoidRune);
+      spire.scale.set(0.72, 2.2, 0.72);
+      spire.position.y = 22.0;
+      tilt.add(makeShadowDisc(this.lib.shadowTex, 7.6, 4.8), spire);
       obj.animB = spire;
     } else if (type === 'lantern_post') {
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.9, 19, 6), this.matIron);
       pole.position.y = 9.5;
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.8, 0.8), this.matIron);
-      arm.position.set(2.4, 18.5, 0);
-      const bulb = new THREE.Mesh(
-        new THREE.OctahedronGeometry(2.2, 0),
-        new THREE.MeshBasicMaterial({ color: 0xffdc73 })
-      );
-      bulb.position.set(4.6, 16.0, 0);
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 4.5, 2.8), pole, arm, bulb);
+      fb.add(pole);
+      const bulb = new THREE.Mesh(new THREE.OctahedronGeometry(2.0, 0), new THREE.MeshBasicMaterial({ color: 0xffdc73 }));
+      bulb.position.set(0, 22.2, 0);
+      tilt.add(makeShadowDisc(this.lib.shadowTex, 4.5, 2.8), bulb);
       obj.animB = bulb;
     } else if (type === 'brazier') {
       const bowl = new THREE.Mesh(new THREE.CylinderGeometry(4.8, 2.6, 5.8, 8), this.matIron);
       bowl.position.y = 4.2;
+      fb.add(bowl);
       const fl1 = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 11.5, 2, 5), this.flameShader);
-      fl1.position.y = 11.2;
+      fl1.position.y = 11.8;
       const fl2 = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 11.5, 2, 5), this.flameShader);
-      fl2.position.y = 11.2; fl2.rotation.y = Math.PI / 2;
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 5.8, 3.6), bowl, fl1, fl2);
+      fl2.position.y = 11.8;
+      fl2.rotation.y = Math.PI / 2;
+      tilt.add(makeShadowDisc(this.lib.shadowTex, 5.8, 3.6), fl1, fl2);
     } else if (type.startsWith('shrine_')) {
       const col = type === 'shrine_regen' ? 0x4ade80 : type === 'shrine_haste' ? 0x38bdf8 : type === 'shrine_invis' ? 0xc084fc : 0xfacc15;
       const base = new THREE.Mesh(new THREE.CylinderGeometry(5.5, 6.8, 4.5, 6), this.matRock);
       base.position.y = 2.2;
+      fb.add(base);
       const matCore = new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 1.5, roughness: 0.15, metalness: 0.2, transparent: true, opacity: 0.95 });
-      const core = new THREE.Mesh(new THREE.OctahedronGeometry(4.2, 0), matCore);
-      core.scale.set(0.85, 1.5, 0.85);
-      core.position.y = 12.2;
+      const core = new THREE.Mesh(new THREE.OctahedronGeometry(4.0, 0), matCore);
+      core.scale.set(0.85, 1.45, 0.85);
+      core.position.y = 15.2;
       const halo = new THREE.Mesh(new THREE.TorusGeometry(6.8, 0.65, 6, 18), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.72 }));
       halo.rotation.x = Math.PI / 2;
-      halo.position.y = 11.2;
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 7.6, 4.8), base, core, halo);
+      halo.position.y = 13.8;
+      tilt.add(makeShadowDisc(this.lib.shadowTex, 7.6, 4.8), core, halo);
       obj.animB = core;
       obj.animC = halo;
       obj.mats = [matCore];
     } else if (type === 'chest') {
-      const body = new THREE.Mesh(new THREE.BoxGeometry(11.5, 6.6, 7.8), this.matBarkOak);
-      body.position.y = 3.4;
-      const band = new THREE.Mesh(new THREE.BoxGeometry(12.0, 1.1, 8.2), this.matGold);
-      band.position.y = 5.6;
+      // FIXED procedural fallback chest: solid domed lid + iron/gold bands + front lock clasp (no gap!)
+      const body = new THREE.Mesh(new THREE.BoxGeometry(11.4, 6.2, 7.8), this.matBarkOak);
+      body.position.y = 3.1;
+      const trimBot = new THREE.Mesh(new THREE.BoxGeometry(11.9, 1.0, 8.3), this.matGold);
+      trimBot.position.y = 0.6;
+      const trimMid = new THREE.Mesh(new THREE.BoxGeometry(12.0, 1.0, 8.4), this.matGold);
+      trimMid.position.y = 6.0;
       const lid = new THREE.Group();
-      lid.position.set(0, 6.7, -3.9);
-      const lidM = new THREE.Mesh(new THREE.CylinderGeometry(3.9, 3.9, 11.6, 10, 1, false, 0, Math.PI), this.matGold);
-      lidM.rotation.z = Math.PI / 2;
-      lidM.position.set(0, 0, 3.9);
-      lid.add(lidM);
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 7.6, 4.8), body, band, lid);
+      lid.position.set(0, 6.2, -3.9);
+      const lidBox = new THREE.Mesh(new THREE.BoxGeometry(11.5, 3.0, 7.8), this.matBarkOak);
+      lidBox.position.set(0, 1.5, 3.9);
+      const lidCap = new THREE.Mesh(new THREE.CylinderGeometry(3.9, 3.9, 11.4, 12, 1, false, 0, Math.PI), this.matBarkOak);
+      lidCap.rotation.z = Math.PI / 2;
+      lidCap.rotation.x = -Math.PI / 2;
+      lidCap.scale.set(1, 1, 0.52);
+      lidCap.position.set(0, 2.8, 3.9);
+      const clasp = new THREE.Mesh(new THREE.BoxGeometry(2.0, 2.4, 0.9), this.matGold);
+      clasp.position.set(0, 0.2, 8.0);
+      lid.add(lidBox, lidCap, clasp);
+      fb.add(body, trimBot, trimMid, lid);
       obj.animA = lid;
+      obj.gltfAltSpec = { path: 'props/chest_open.glb', opts: { targetHeight: 13.5 } };
+      tilt.add(makeShadowDisc(this.lib.shadowTex, 7.6, 4.8));
     } else if (type === 'waypoint' || type === 'map_portal' || type === 'void_breach_portal' || type === 'void_exit_portal') {
       const isVoid = type === 'void_breach_portal';
       const isExit = type === 'void_exit_portal';
@@ -488,31 +722,55 @@ export class ThreeWorldManager {
         obj.animB = frame;
       }
     }
+
+    this.ensureGltfAttached(obj);
     return obj;
   }
 
-  // ---------- 2. ULTRA-HD 3D STANDING HAZARDS ----------
+  // ---------- 2. ULTRA-HD 3D STANDING HAZARDS (FIXED BLOOD-EYE BEAM!) ----------
 
   private buildHazard(kind: WorldHazard['kind']): PooledObj {
     const root = new THREE.Group();
     const tilt = new THREE.Group();
-    tilt.rotation.x = 0.5;
+    tilt.rotation.x = TILT_X;
     root.add(tilt);
     const obj: PooledObj = { key: kind, root, tilt, inUse: true };
 
     if (kind === 'blood_totem') {
-      const obelisk = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 6.2, 26, 6), this.matObsidian);
-      obelisk.position.y = 13;
+      // Sculpted obsidian obelisk pedestal + horned cradle + glowing tracking eyeball
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 7.2, 4.2, 6), this.matObsidian);
+      base.position.y = 2.1;
+      const obelisk = new THREE.Mesh(new THREE.CylinderGeometry(3.0, 5.6, 24, 6), this.matObsidian);
+      obelisk.position.y = 14;
+      const collar = new THREE.Mesh(new THREE.TorusGeometry(5.8, 1.15, 6, 12), this.matIron);
+      collar.rotation.x = Math.PI / 2;
+      collar.position.y = 22.8;
+      for (const s of [-1, 1]) {
+        const horn = new THREE.Mesh(
+          makeCurvedSpike([new THREE.Vector3(0, 0, 0), new THREE.Vector3(s * 2.5, 4.5, 0), new THREE.Vector3(s * 1.4, 9.5, 0.5)], 1.25, 0.25, 6),
+          this.matObsidian
+        );
+        horn.position.set(s * 4.5, 22.5, 0);
+        tilt.add(horn);
+      }
+
       const eyeGroup = new THREE.Group();
       eyeGroup.position.set(0, 27, 0);
-      const sclera = new THREE.Mesh(new THREE.SphereGeometry(5.6, 12, 10), new THREE.MeshBasicMaterial({ color: 0xfef2f2 }));
-      const pupil = new THREE.Mesh(new THREE.SphereGeometry(2.8, 10, 8), new THREE.MeshBasicMaterial({ color: 0xdc2626 }));
-      pupil.position.z = 4.4;
-      eyeGroup.add(sclera, pupil);
+      const sclera = new THREE.Mesh(new THREE.SphereGeometry(5.6, 14, 12), new THREE.MeshBasicMaterial({ color: 0xfef2f2 }));
+      const iris = new THREE.Mesh(new THREE.SphereGeometry(3.4, 12, 10), new THREE.MeshBasicMaterial({ color: 0xef4444 }));
+      iris.position.z = 3.6;
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(1.75, 10, 8), new THREE.MeshBasicMaterial({ color: 0x1a0307 }));
+      pupil.position.z = 5.0;
+      eyeGroup.add(sclera, iris, pupil);
+
+      // CRITICAL BUG FIX: Parent beamGroup directly on `root` (NOT `tilt`!) so orthographic XY maps 1:1 to world!
       const beams = new THREE.Group();
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 8.5, 5.2), obelisk, eyeGroup, beams);
+      root.add(beams);
+
+      tilt.add(makeShadowDisc(this.lib.shadowTex, 9.5, 5.8), base, obelisk, collar, eyeGroup);
       obj.animB = eyeGroup;
       obj.beamGroup = beams;
+      obj.beamEntries = [];
     } else if (kind === 'cursed_mirror') {
       const frame = new THREE.Mesh(new THREE.TorusGeometry(11, 2.0, 8, 20), this.matIron);
       frame.scale.set(0.75, 1.25, 0.7);
@@ -559,9 +817,11 @@ export class ThreeWorldManager {
       const rod = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 3.2, 26, 8), this.matGold);
       rod.position.y = 18;
       const coilA = new THREE.Mesh(new THREE.TorusGeometry(5.6, 1.1, 6, 16), this.matGold);
-      coilA.rotation.x = Math.PI / 2; coilA.position.y = 19;
+      coilA.rotation.x = Math.PI / 2;
+      coilA.position.y = 19;
       const coilB = new THREE.Mesh(new THREE.TorusGeometry(4.4, 0.95, 6, 16), this.matGold);
-      coilB.rotation.x = Math.PI / 2; coilB.position.y = 25;
+      coilB.rotation.x = Math.PI / 2;
+      coilB.position.y = 25;
       const orbMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
       const orb = new THREE.Mesh(new THREE.OctahedronGeometry(4.8, 1), orbMat);
       orb.position.y = 35;
@@ -579,250 +839,130 @@ export class ThreeWorldManager {
     return obj;
   }
 
-  // ---------- 3. ULTRA-HD 3D NEUTRAL CRITTERS (cat, chicken, cow, rabbit, raven) ----------
+  // ---------- 3. ULTRA-HD 3D NEUTRAL CRITTERS (GLB cat, cow, sheep/rabbit, raven, chicken) ----------
 
   private buildCritter(kind: CritterKind, variant: number): PooledObj {
     const root = new THREE.Group();
     const tilt = new THREE.Group();
-    tilt.rotation.x = 0.5;
+    tilt.rotation.x = TILT_X;
     root.add(tilt);
     const body = new THREE.Group();
-    const legs: THREE.Object3D[] = [];
-    const obj: PooledObj = { key: `${kind}_${variant % 2}`, root, tilt, animA: body, legs, inUse: true };
+    const fb = new THREE.Group();
+    body.add(fb);
+    const spec = getCritterGltfSpec(kind, variant);
 
-    if (kind === 'cat') {
-      const matFur = makePbrMat(variant % 2 === 0 ? this.lib.furCatTabby : this.lib.furCatBlack, { bumpScale: 0.45, roughness: 0.72 });
-      const matEye = new THREE.MeshBasicMaterial({ color: variant % 2 === 0 ? 0x4ade80 : 0xfacc15 });
-      const torsoGeo = makeLoftedBody(
-        [new THREE.Vector3(0, 4.4, -4.4), new THREE.Vector3(0, 4.8, 0), new THREE.Vector3(0, 5.0, 4.2)],
-        [2.2, 2.5, 2.3], [2.1, 2.3, 2.2], 10, 10, 0.15
-      );
-      body.add(new THREE.Mesh(torsoGeo, matFur));
-      // Rounded feline head + pointed ears + emerald/amber eyes + pink nose
-      const head = new THREE.Group();
-      head.position.set(0, 6.8, 5.6);
-      const skull = new THREE.Mesh(new THREE.SphereGeometry(2.4, 12, 10), matFur);
-      skull.scale.set(1.05, 0.94, 1.0);
-      head.add(skull);
-      for (const s of [-1, 1]) {
-        const ear = new THREE.Mesh(new THREE.ConeGeometry(0.82, 2.2, 4), matFur);
-        ear.position.set(s * 1.45, 2.0, 0.2);
-        ear.rotation.z = s * -0.25;
-        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.42, 6, 6), matEye);
-        eye.position.set(s * 0.95, 0.35, 2.05);
-        head.add(ear, eye);
-      }
-      const nose = new THREE.Mesh(new THREE.SphereGeometry(0.32, 6, 6), new THREE.MeshBasicMaterial({ color: 0xf4a5b5 }));
-      nose.position.set(0, -0.3, 2.32);
-      head.add(nose);
-      body.add(head);
-      obj.animB = head;
+    const obj: PooledObj = {
+      key: `${kind}_${variant % 2}`,
+      root,
+      tilt,
+      fallbackGroup: fb,
+      gltfParent: body,
+      gltfSpec: spec,
+      animA: body,
+      inUse: true
+    };
 
-      // Curving animated feline tail!
-      const tail = new THREE.Group();
-      tail.position.set(0, 5.0, -4.2);
-      const tGeo = makeCurvedSpike(
-        [new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 2.8, -2.5), new THREE.Vector3(0.4, 6.0, -3.0), new THREE.Vector3(0.8, 7.6, -1.6)],
-        0.72, 0.36, 7
-      );
-      tail.add(new THREE.Mesh(tGeo, matFur));
-      body.add(tail);
-      obj.tail = tail;
+    // Simple compact fallback while GLB loads
+    const shR = kind === 'cow' ? 9.8 : kind === 'cat' ? 6.2 : 4.5;
+    const matCol = kind === 'cat' ? 0xd4883e : kind === 'cow' ? 0xece8df : kind === 'raven' ? 0x1e293b : 0xf5f1e8;
+    const mFb = new THREE.MeshStandardMaterial({ color: matCol, roughness: 0.72 });
+    const fbMesh = new THREE.Mesh(new THREE.SphereGeometry(kind === 'cow' ? 4.8 : 2.8, 8, 8), mFb);
+    fbMesh.position.y = kind === 'cow' ? 5.2 : 3.2;
+    fb.add(fbMesh);
+    tilt.add(makeShadowDisc(this.lib.shadowTex, shR, shR * 0.62), body);
 
-      for (const [lx, lz] of [[-1.3, 3.0], [1.3, 3.0], [-1.3, -3.0], [1.3, -3.0]]) {
-        const lg = new THREE.Group();
-        lg.position.set(lx, 3.8, lz);
-        const p = new THREE.Mesh(new THREE.CapsuleGeometry(0.62, 2.6, 3, 6), matFur);
-        p.position.y = -1.9;
-        lg.add(p);
-        body.add(lg);
-        legs.push(lg);
-      }
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 6.2, 3.8), body);
-    } else if (kind === 'cow') {
-      const matCow = makePbrMat(this.lib.furCow, { bumpScale: 0.4, roughness: 0.78 });
-      const matSnout = new THREE.MeshStandardMaterial({ color: 0xe3a0ad, roughness: 0.6 });
-      const torsoGeo = makeLoftedBody(
-        [new THREE.Vector3(0, 7.5, -6.5), new THREE.Vector3(0, 7.8, 0), new THREE.Vector3(0, 8.2, 6.0)],
-        [4.2, 4.9, 4.4], [4.0, 4.6, 4.2], 10, 10, 0.15
-      );
-      body.add(new THREE.Mesh(torsoGeo, matCow));
-      const head = new THREE.Group();
-      head.position.set(0, 9.6, 8.2);
-      head.add(new THREE.Mesh(new THREE.BoxGeometry(4.4, 4.2, 5.2), matCow));
-      const sn = new THREE.Mesh(new THREE.BoxGeometry(3.8, 2.2, 1.8), matSnout);
-      sn.position.set(0, -1.0, 2.8);
-      head.add(sn);
-      for (const s of [-1, 1]) {
-        const h = new THREE.Mesh(new THREE.ConeGeometry(0.5, 2.4, 5), this.matBone);
-        h.position.set(s * 1.9, 2.6, 0); h.rotation.z = s * -0.45;
-        head.add(h);
-      }
-      body.add(head);
-      obj.animB = head;
-      for (const [lx, lz] of [[-2.6, 4.6], [2.6, 4.6], [-2.6, -4.8], [2.6, -4.8]]) {
-        const lg = new THREE.Group();
-        lg.position.set(lx, 6.0, lz);
-        const lm = new THREE.Mesh(new THREE.CapsuleGeometry(0.95, 4.4, 3, 6), matCow);
-        lm.position.y = -3.0;
-        lg.add(lm);
-        body.add(lg);
-        legs.push(lg);
-      }
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 9.8, 5.8), body);
-    } else if (kind === 'rabbit') {
-      const matRab = makePbrMat(this.lib.furRabbit, { bumpScale: 0.35, roughness: 0.85 });
-      const b = new THREE.Mesh(new THREE.SphereGeometry(3.2, 10, 8), matRab);
-      b.scale.set(0.9, 0.85, 1.2);
-      b.position.y = 3.2;
-      const hd = new THREE.Group();
-      hd.position.set(0, 5.2, 2.8);
-      hd.add(new THREE.Mesh(new THREE.SphereGeometry(2.0, 8, 8), matRab));
-      for (const s of [-1, 1]) {
-        const ear = new THREE.Mesh(new THREE.CapsuleGeometry(0.45, 2.8, 3, 5), matRab);
-        ear.position.set(s * 0.85, 2.6, -0.3);
-        ear.rotation.x = -0.25;
-        hd.add(ear);
-      }
-      const tail = new THREE.Mesh(new THREE.SphereGeometry(1.1, 6, 6), matRab);
-      tail.position.set(0, 3.2, -3.8);
-      body.add(b, hd, tail);
-      obj.animB = hd;
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 4.8, 3.0), body);
-    } else if (kind === 'raven') {
-      const matFea = makePbrMat(this.lib.featherRaven, { bumpScale: 0.3, roughness: 0.42, metalness: 0.25 });
-      const b = new THREE.Mesh(new THREE.CapsuleGeometry(1.8, 3.2, 4, 8), matFea);
-      b.rotation.x = Math.PI / 2 - 0.35;
-      b.position.y = 3.8;
-      const beak = new THREE.Mesh(new THREE.ConeGeometry(0.55, 2.2, 4), this.matBone);
-      beak.rotation.x = Math.PI / 2;
-      beak.position.set(0, 5.4, 3.5);
-      const wL = new THREE.Mesh(new THREE.BoxGeometry(5.5, 0.4, 3.0), matFea);
-      wL.position.set(-2.8, 4.4, 0);
-      const wR = new THREE.Mesh(new THREE.BoxGeometry(5.5, 0.4, 3.0), matFea);
-      wR.position.set(2.8, 4.4, 0);
-      body.add(b, beak, wL, wR);
-      obj.wings = [wL, wR];
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 4.2, 2.6), body);
-    } else {
-      // Chicken
-      const matCh = makePbrMat(this.lib.featherWhite, { bumpScale: 0.3, roughness: 0.8 });
-      const b = new THREE.Mesh(new THREE.SphereGeometry(2.6, 8, 8), matCh);
-      b.scale.set(0.9, 0.9, 1.15);
-      b.position.y = 3.4;
-      const hd = new THREE.Group();
-      hd.position.set(0, 5.6, 2.0);
-      hd.add(new THREE.Mesh(new THREE.SphereGeometry(1.5, 8, 6), matCh));
-      const comb = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.6, 4), new THREE.MeshBasicMaterial({ color: 0xe03636 }));
-      comb.position.set(0, 1.6, 0.2);
-      const beak = new THREE.Mesh(new THREE.ConeGeometry(0.45, 1.4, 4), new THREE.MeshBasicMaterial({ color: 0xf59e0b }));
-      beak.rotation.x = Math.PI / 2;
-      beak.position.set(0, 0, 1.8);
-      hd.add(comb, beak);
-      body.add(b, hd);
-      obj.animB = hd;
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 4.2, 2.6), body);
-    }
+    this.ensureGltfAttached(obj);
     return obj;
   }
 
-  // ---------- 4. ULTRA-HD 3D GROUND HEROES (damage_dealer & support) ----------
+  // ---------- 4. ULTRA-HD 3D GROUND HEROES (FIXED! Rigged Knight & Royal Cleric GLB) ----------
 
   private buildHero(cls: CharacterClass): PooledObj {
     const root = new THREE.Group();
     const tilt = new THREE.Group();
-    tilt.rotation.x = 0.5;
+    tilt.rotation.x = TILT_X;
     root.add(tilt);
     const body = new THREE.Group();
+    const fb = new THREE.Group();
+    body.add(fb);
 
     const isSup = cls === 'support';
-    const armorMat = makePbrMat(this.lib.skinArmor, { color: isSup ? 0x1e3a5f : 0x1e293b, roughness: 0.32, metalness: 0.72 });
+    const armorMat = makePbrMat(this.lib.skinArmor, { color: isSup ? 0x1e3a5f : 0x334155, roughness: 0.32, metalness: 0.72 });
     const trimMat = makePbrMat(this.lib.goldChest, { color: isSup ? 0xfef08a : 0xcbd5e1, roughness: 0.25, metalness: 0.85 });
     const cloakMat = new THREE.MeshStandardMaterial({ color: isSup ? 0x38bdf8 : 0xd93848, roughness: 0.68, side: THREE.DoubleSide });
     const skinMat = new THREE.MeshStandardMaterial({ color: 0xefc6a6, roughness: 0.62 });
     const glowMat = new THREE.MeshStandardMaterial({ color: isSup ? 0x67e8f9 : 0xfbbf24, emissive: isSup ? 0x38bdf8 : 0xf59e0b, emissiveIntensity: 1.4 });
-    const mats = [armorMat, trimMat, cloakMat, skinMat, glowMat];
 
-    const torsoGeo = makeLoftedBody(
-      [new THREE.Vector3(0, 7.6, 0), new THREE.Vector3(0, 12.0, 0), new THREE.Vector3(0, 15.8, 0)],
-      [3.0, 4.4, 3.8], [2.4, 3.2, 2.8], 8, 10, 0.0
-    );
-    body.add(new THREE.Mesh(torsoGeo, armorMat));
-
-    const head = new THREE.Mesh(new THREE.CapsuleGeometry(2.5, 1.4, 6, 10), skinMat);
-    head.position.set(0, 18.8, 0.2);
-    const helm = new THREE.Mesh(new THREE.SphereGeometry(2.85, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.6), isSup ? trimMat : armorMat);
-    helm.position.set(0, 19.2, 0);
-    body.add(head, helm);
-
-    // Sculpted cape
-    const capeGeo = new THREE.PlaneGeometry(6.8, 12.8, 2, 4);
-    capeGeo.translate(0, -6.4, 0);
-    const cape = new THREE.Mesh(capeGeo, cloakMat);
-    cape.position.set(0, 15.2, -2.6);
-    cape.rotation.x = 0.24;
-    body.add(cape);
+    // Clean, compact procedural fallback (no oversized torus hoop or floating paper triangle!)
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 3.0, 8.2, 10), armorMat);
+    torso.position.y = 11.4;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(2.8, 12, 10), skinMat);
+    head.position.set(0, 18.2, 0.2);
+    const helm = new THREE.Mesh(new THREE.SphereGeometry(3.05, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.58), isSup ? trimMat : armorMat);
+    helm.position.set(0, 18.6, 0);
+    fb.add(torso, head, helm);
 
     const legs: THREE.Object3D[] = [];
     for (const s of [-1, 1]) {
       const lg = new THREE.Group();
-      lg.position.set(s * 2.0, 7.8, 0);
-      const lm = new THREE.Mesh(new THREE.CapsuleGeometry(1.15, 4.8, 4, 6), armorMat);
+      lg.position.set(s * 1.9, 7.6, 0);
+      const lm = new THREE.Mesh(new THREE.CapsuleGeometry(1.1, 4.4, 4, 6), armorMat);
       lm.position.y = -3.4;
-      const boot = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.55, 2.4, 6), trimMat);
-      boot.position.y = -6.4;
-      lg.add(lm, boot);
-      body.add(lg);
+      lg.add(lm);
+      fb.add(lg);
       legs.push(lg);
     }
 
-    const rArm = new THREE.Group();
-    rArm.position.set(4.8, 14.8, 0);
-    const pR = new THREE.Mesh(new THREE.SphereGeometry(1.75, 8, 6), trimMat);
-    pR.position.y = 0.6;
-    const armM = new THREE.Mesh(new THREE.CapsuleGeometry(1.0, 4.2, 4, 6), armorMat);
-    armM.position.y = -2.8;
-    rArm.add(pR, armM);
+    // Floating class crest halo for Support heroes (visible on top of GLB too!)
+    let supportHalo: THREE.Object3D | undefined;
     if (isSup) {
-      const staff = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.45, 21, 6), trimMat);
-      staff.position.set(0, 0, 2.0);
-      const orb = new THREE.Mesh(new THREE.OctahedronGeometry(2.2, 0), glowMat);
-      orb.position.set(0, 11.2, 2.0);
-      rArm.add(staff, orb);
-    } else {
-      const bow = new THREE.Mesh(new THREE.TorusGeometry(6.2, 0.52, 6, 16, Math.PI), trimMat);
-      bow.rotation.set(0, Math.PI / 2, -Math.PI / 2);
-      bow.position.set(0.5, -2.5, 4.2);
-      const str = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 12.4, 4), glowMat);
-      str.position.set(0.5, -2.5, 4.2);
-      rArm.add(bow, str);
+      const orb = new THREE.Mesh(new THREE.OctahedronGeometry(1.8, 0), glowMat);
+      orb.position.set(6.2, 20.5, 0);
+      body.add(orb);
+      supportHalo = orb;
     }
-    const lArm = new THREE.Group();
-    lArm.position.set(-4.8, 14.8, 0);
-    lArm.add(new THREE.Mesh(new THREE.SphereGeometry(1.75, 8, 6), trimMat));
-    const la = new THREE.Mesh(new THREE.CapsuleGeometry(1.0, 4.2, 4, 6), armorMat);
-    la.position.y = -2.8;
-    lArm.add(la);
-    body.add(rArm, lArm);
 
     const ringMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.0, side: THREE.DoubleSide });
-    const ring = new THREE.Mesh(new THREE.RingGeometry(8.5, 11.2, 24), ringMat);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(8.5, 11.4, 28), ringMat);
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.6;
 
     const exMat = new THREE.MeshBasicMaterial({ color: 0xfde047, transparent: true, opacity: 0.0, side: THREE.DoubleSide });
-    const exRing = new THREE.Mesh(new THREE.TorusGeometry(12.2, 0.85, 6, 24), exMat);
+    const exRing = new THREE.Mesh(new THREE.TorusGeometry(12.2, 0.85, 6, 28), exMat);
     exRing.position.y = 11.5;
 
     tilt.add(makeShadowDisc(this.lib.shadowTex, 8.2, 5.2), ring, exRing, body);
-    return {
-      key: cls, root, tilt, animA: body, animB: cape, animC: rArm, legs,
-      ring, ringMat, extraRing: exRing, extraRingMat: exMat,
-      cloakMat, mats, baseOp: mats.map((m) => m.opacity), baseEm: mats.map((m) => m.emissiveIntensity), inUse: true
+
+    const heroGltf = isSup
+      ? { path: 'heroes/royal_cleric.glb', opts: { targetHeight: 24.5, cloneMaterials: true } }
+      : { path: 'heroes/knight_hero.glb', opts: { targetHeight: 24.0, cloneMaterials: true } };
+
+    const fbMats = [armorMat, trimMat, cloakMat, skinMat, glowMat];
+    const obj: PooledObj = {
+      key: cls,
+      root,
+      tilt,
+      fallbackGroup: fb,
+      gltfParent: body,
+      gltfSpec: heroGltf,
+      animA: body,
+      animB: supportHalo,
+      legs,
+      ring,
+      ringMat,
+      extraRing: exRing,
+      extraRingMat: exMat,
+      cloakMat,
+      mats: fbMats,
+      baseOp: fbMats.map((m) => m.opacity),
+      baseEm: fbMats.map((m) => m.emissiveIntensity),
+      inUse: true
     };
+    this.ensureGltfAttached(obj);
+    return obj;
   }
 
-  // ---------- 5. ULTRA-HD 3D AUTONOMOUS SUMMONS (ALL 18 RACES) ----------
+  // ---------- 5. ULTRA-HD 3D AUTONOMOUS SUMMONS (ALL 18 RACES WITH GLB MODELS!) ----------
 
   private buildSummon(skillId: SummonSkillId): PooledObj {
     const def = SUMMON_SKILLS[skillId];
@@ -830,9 +970,11 @@ export class ThreeWorldManager {
     const acc = new THREE.Color(def.accentColor).getHex();
     const root = new THREE.Group();
     const tilt = new THREE.Group();
-    tilt.rotation.x = 0.5;
+    tilt.rotation.x = TILT_X;
     root.add(tilt);
     const body = new THREE.Group();
+    const fb = new THREE.Group();
+    body.add(fb);
 
     const mMain = makePbrMat(
       skillId.includes('golem') || skillId.includes('titan') || skillId.includes('automata') || skillId.includes('sentinel')
@@ -847,24 +989,40 @@ export class ThreeWorldManager {
     torso.position.y = 8.4;
     const head = new THREE.Mesh(new THREE.SphereGeometry(2.3, 8, 8), mAcc);
     head.position.y = 14.0;
-    body.add(torso, head);
+    fb.add(torso, head);
 
     const wings: THREE.Object3D[] = [];
-    const winged = skillId === 'solar_seraphim' || skillId === 'pyre_drakelings' || skillId === 'astral_phoenix' || skillId === 'frostbound_valkyries' || skillId === 'storm_djinn';
-    if (winged) {
+    if (skillId === 'solar_seraphim') {
       const cA = new THREE.CatmullRomCurve3([new THREE.Vector3(0, 0, 0), new THREE.Vector3(8, 3, -1), new THREE.Vector3(12, 0, -4)]);
       const cB = new THREE.CatmullRomCurve3([new THREE.Vector3(0, -1, -2), new THREE.Vector3(6, -3, -6)]);
       const wGeo = makeWebbedWing(cA, cB, -2.0, 1.0, 5, 4);
       const wL = new THREE.Mesh(wGeo, mAcc);
-      wL.scale.x = -1; wL.position.set(-2.5, 10.5, -1.5);
+      wL.scale.x = -1;
+      wL.position.set(-2.5, 11.5, -2.5);
       const wR = new THREE.Mesh(wGeo, mAcc);
-      wR.position.set(2.5, 10.5, -1.5);
+      wR.position.set(2.5, 11.5, -2.5);
       body.add(wL, wR);
       wings.push(wL, wR);
     }
 
     tilt.add(makeShadowDisc(this.lib.shadowTex, 5.8, 3.6), body);
-    return { key: skillId, root, tilt, animA: body, wings, mats: [mMain, mAcc], baseEm: [0.32, 1.05], inUse: true };
+    const spec = getSummonGltfSpec(skillId);
+    const obj: PooledObj = {
+      key: skillId,
+      root,
+      tilt,
+      fallbackGroup: fb,
+      gltfParent: body,
+      gltfSpec: spec,
+      animA: body,
+      wings,
+      mats: [mMain, mAcc],
+      baseOp: [1, 1],
+      baseEm: [0.32, 1.05],
+      inUse: true
+    };
+    this.ensureGltfAttached(obj);
+    return obj;
   }
 
   // ---------- MAIN PER-FRAME UPDATE ----------
@@ -903,27 +1061,37 @@ export class ThreeWorldManager {
     const depthZ = (wy: number) => Math.max(-220, Math.min(220, ((wy - camY) / Math.max(1, logicalH)) * 240 - 120));
     let count = 0;
 
-    // 1. Props (viewport-capped & sorted closest-first to priority landmarks)
+    // 1. Props (rich multi-variant GLB trees, rocks, chests, graves, crystals, torches!)
     const maxProps = mobileMode ? 48 : 115;
     let propCount = 0;
     for (const p of props) {
       if (propCount >= maxProps) break;
       if (hiddenPropId !== undefined && p.id === hiddenPropId) continue;
       if (p.x < camX - 48 || p.x > camX + logicalW + 48 || p.y < camY - 56 || p.y > camY + logicalH + 56) continue;
-      const key = `${p.type}_${p.variant % 2}`;
-      const o = this.acquire(this.propPools, key, () => this.buildProp(p.type, p.variant));
+      const spec = getPropGltfSpec(p.type, p.variant);
+      const vc = spec ? spec.variantCount : 2;
+      const key = `${p.type}_${Math.abs(p.variant) % vc}`;
+      const o = this.acquire(this.propPools, key, () => this.buildProp(p.type, p.variant, key));
+      this.ensureGltfAttached(o);
       this.activeProps.set(p.id, o);
       propCount++;
       count++;
       o.root.position.set(p.x - camX, -(p.y - camY), depthZ(p.y));
+
       if (o.animA && (p.type === 'conifer' || p.type === 'oak' || p.type === 'frost_pine' || p.type === 'charred_pine' || p.type === 'dead_tree' || p.type === 'cattail')) {
-        o.animA.rotation.z = Math.sin(time * 1.9 + p.x * 0.03 + p.y * 0.02) * 0.048;
-      } else if (o.animA && p.type === 'chest') {
-        o.animA.rotation.x = p.used ? -1.15 : 0;
+        o.animA.rotation.z = Math.sin(time * 1.9 + p.x * 0.03 + p.y * 0.02) * 0.045;
+      } else if (p.type === 'chest') {
+        if (o.gltf && o.gltfAlt) {
+          o.gltf.root.visible = !p.used;
+          o.gltfAlt.root.visible = Boolean(p.used);
+          if (o.fallbackGroup) o.fallbackGroup.visible = false;
+        } else if (o.animA) {
+          o.animA.rotation.x = p.used ? -1.15 : 0;
+        }
       }
       if (o.animB && (p.type === 'void_monolith' || p.type.startsWith('shrine_'))) {
         o.animB.rotation.y = time * 1.4 + p.id;
-        o.animB.position.y = (p.type === 'void_monolith' ? 15.5 : 12.2) + Math.sin(time * 3 + p.id) * 1.2;
+        o.animB.position.y = (p.type === 'void_monolith' ? 22.0 : 15.2) + Math.sin(time * 3 + p.id) * 1.2;
       }
       if (o.animC && p.type.startsWith('shrine_')) {
         o.animC.visible = !p.used;
@@ -931,7 +1099,7 @@ export class ThreeWorldManager {
       }
     }
 
-    // 2. Standing 3D Hazards
+    // 2. Standing 3D Hazards (FIXED Blood-Eye Totem beam!)
     if (hazards) {
       for (const h of hazards) {
         if (isGroundLayerHazard(h.kind)) continue;
@@ -941,26 +1109,77 @@ export class ThreeWorldManager {
         count++;
         o.root.position.set(h.x - camX, -(h.y - camY), depthZ(h.y));
 
-        if (h.kind === 'blood_totem' && o.animB && o.beamGroup) {
-          o.animB.rotation.y = Math.atan2(localX - h.x, localY - h.y);
-          while (o.beamGroup.children.length > 0) o.beamGroup.remove(o.beamGroup.children[0]);
-          if (h.active || (h.fireFlash && h.fireFlash > 0)) {
-            const ids = h.targetIds ?? [];
-            const col = h.fireFlash && h.fireFlash > 0 ? 0xffffff : 0xef4444;
-            const bmMat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: h.fireFlash && h.fireFlash > 0 ? 0.95 : 0.72, blending: THREE.AdditiveBlending });
-            for (const tid of ids) {
-              const rp = remotePlayers.get(tid);
-              const tx = rp ? rp.x : localX;
-              const ty = rp ? rp.y : localY;
-              const v0 = new THREE.Vector3(0, 27, 0);
-              const v1 = new THREE.Vector3(tx - h.x, 10, ty - h.y);
-              const dist = v0.distanceTo(v1);
-              const bm = new THREE.Mesh(this.geoBeamUnit, bmMat);
-              bm.position.copy(v0);
-              bm.lookAt(v1);
-              bm.scale.set(h.fireFlash && h.fireFlash > 0 ? 2.4 : 0.9, h.fireFlash && h.fireFlash > 0 ? 2.4 : 0.9, dist);
-              o.beamGroup.add(bm);
+        if (h.kind === 'blood_totem' && o.animB && o.beamGroup && o.beamEntries) {
+          const EYE_Y = 27 * COS_TILT;
+          const CHEST_Y = 11 * COS_TILT;
+          const ids = h.targetIds ?? [];
+          const hasLock = Boolean(h.active || (h.fireFlash && h.fireFlash > 0));
+          const primaryRp = ids.length > 0 ? remotePlayers.get(ids[0]) : undefined;
+          const eyeTx = hasLock && ids.length > 0 ? (primaryRp ? primaryRp.x : localX) : localX;
+          const eyeTy = hasLock && ids.length > 0 ? (primaryRp ? primaryRp.y : localY) : localY;
+
+          // Orient eyeball iris/pupil to actually gaze at the player in orthographic screen space!
+          const edx = eyeTx - h.x;
+          const edy = -(eyeTy - h.y) + CHEST_Y - EYE_Y;
+          o.animB.rotation.set(
+            Math.max(-0.65, Math.min(0.65, -edy * 0.008)),
+            Math.max(-0.9, Math.min(0.9, edx * 0.008)),
+            0
+          );
+
+          const isFiring = Boolean(h.fireFlash && h.fireFlash > 0);
+          const need = hasLock ? ids.length : 0;
+
+          while (o.beamEntries.length < need) {
+            const outer = new THREE.Mesh(this.geoBeamUnit, this.matBeamTrackOuter);
+            const core = new THREE.Mesh(this.geoBeamUnit, this.matBeamTrackCore);
+            const orb = new THREE.Mesh(this.geoImpactOrb, this.matBeamImpact);
+            outer.renderOrder = 20;
+            core.renderOrder = 21;
+            orb.renderOrder = 22;
+            o.beamGroup.add(outer, core, orb);
+            o.beamEntries.push({ outer, core, orb });
+          }
+
+          for (let i = 0; i < o.beamEntries.length; i++) {
+            const entry = o.beamEntries[i];
+            if (i >= need) {
+              entry.outer.visible = false;
+              entry.core.visible = false;
+              entry.orb.visible = false;
+              continue;
             }
+            const tid = ids[i];
+            const rp = remotePlayers.get(tid);
+            const tx = rp ? rp.x : localX;
+            const ty = rp ? rp.y : localY;
+
+            // Exact local endpoints inside `root` (ortho XY maps 1:1 to screen pixels!)
+            const v0 = new THREE.Vector3(0, EYE_Y, 28);
+            const v1 = new THREE.Vector3(tx - h.x, -(ty - h.y) + CHEST_Y, 28);
+            const dir = v1.clone().sub(v0);
+            const dist = Math.max(0.1, dir.length());
+            const quat = new THREE.Quaternion().setFromUnitVectors(UNIT_Z, dir.normalize());
+            const pulse = 1 + Math.sin(time * 24 + i) * 0.12;
+            const rOuter = (isFiring ? 3.2 : 1.75) * pulse;
+            const rCore = (isFiring ? 1.45 : 0.65) * pulse;
+
+            entry.outer.visible = true;
+            entry.core.visible = true;
+            entry.orb.visible = true;
+            entry.outer.material = isFiring ? this.matBeamFireOuter : this.matBeamTrackOuter;
+            entry.core.material = isFiring ? this.matBeamFireCore : this.matBeamTrackCore;
+
+            entry.outer.position.copy(v0);
+            entry.outer.quaternion.copy(quat);
+            entry.outer.scale.set(rOuter, rOuter, dist);
+
+            entry.core.position.copy(v0);
+            entry.core.quaternion.copy(quat);
+            entry.core.scale.set(rCore, rCore, dist);
+
+            entry.orb.position.copy(v1);
+            entry.orb.scale.setScalar((isFiring ? 1.9 : 0.95) * pulse);
           }
         } else if (h.kind === 'soul_gallows' && o.animA) {
           o.animA.rotation.z = Math.sin(time * 2.8 + h.id) * 0.14;
@@ -981,7 +1200,7 @@ export class ThreeWorldManager {
       }
     }
 
-    // 3. Neutral Critters (incl. Cats!)
+    // 3. Neutral Critters (GLB cat, cow, sheep/rabbit, raven, chicken!)
     const maxCrit = mobileMode ? 8 : 16;
     let critCount = 0;
     for (const c of critters) {
@@ -989,37 +1208,30 @@ export class ThreeWorldManager {
       if (c.x < camX - 30 || c.x > camX + logicalW + 30 || c.y < camY - 30 || c.y > camY + logicalH + 30) continue;
       const key = `${c.kind}_${c.id % 2}`;
       const o = this.acquire(this.critterPools, key, () => this.buildCritter(c.kind, c.id));
+      this.ensureGltfAttached(o);
       this.activeCritters.set(c.id, o);
       critCount++;
       count++;
       o.root.position.set(c.x - camX, -(c.y - camY), depthZ(c.y));
       if (o.animA) {
-        o.animA.position.y = c.hopZ;
+        const isMoving = Math.hypot(c.vx, c.vy) > 1 || c.state === 'walk' || c.state === 'hop';
+        o.animA.position.y = c.hopZ + (isMoving ? Math.abs(Math.sin(c.anim * 3.2)) * 1.1 : 0);
         o.animA.rotation.y = Math.hypot(c.vx, c.vy) > 1 ? Math.atan2(c.vx, c.vy) : (c.facing < 0 ? -Math.PI / 2 : Math.PI / 2);
-        const br = 1 + Math.sin(c.breathPhase) * 0.045;
+        const br = 1 + Math.sin(c.breathPhase) * 0.04;
+        const grazePitch = c.state === 'graze' || c.state === 'peck' ? 0.18 + Math.sin(time * 6 + c.id) * 0.08 : 0;
         o.animA.scale.set(1, br, 1);
-      }
-      if (o.animB && (c.state === 'graze' || c.state === 'peck')) {
-        o.animB.rotation.x = 0.55 + Math.sin(time * 7 + c.id) * 0.18;
-      } else if (o.animB) {
-        o.animB.rotation.x = Math.sin(time * 2.2 + c.id) * 0.06;
-      }
-      if (o.legs) {
-        const str = c.state === 'walk' || c.state === 'hop' ? Math.sin(c.anim * 3.5) * 0.55 : 0;
-        o.legs.forEach((lg, idx) => { lg.rotation.x = idx % 2 === 0 ? str : -str; });
-      }
-      if (o.tail) o.tail.rotation.z = Math.sin(time * 3.6 + c.id) * 0.35;
-      if (o.wings) {
-        const fl = Math.sin(time * 8 + c.id) * (c.hopZ > 0.5 ? 0.6 : 0.12);
-        o.wings[0].rotation.z = fl;
-        o.wings[1].rotation.z = -fl;
+        o.animA.rotation.x = grazePitch;
+        if (o.gltf?.mixer) {
+          this.gltfBank.setAnimState(o.gltf, isMoving ? 'move' : 'idle', dt);
+        }
       }
     }
 
-    // 4. Ground Heroes (local + remote unmounted)
+    // 4. Ground Heroes (FIXED! Rigged Knight & Royal Cleric GLB)
     for (const h of heroes) {
       if (h.x < camX - 48 || h.x > camX + logicalW + 48 || h.y < camY - 56 || h.y > camY + logicalH + 56) continue;
       const o = this.acquire(this.heroPools, h.characterClass, () => this.buildHero(h.characterClass));
+      this.ensureGltfAttached(o);
       this.activeHeroes.set(h.id, o);
       count++;
       o.root.position.set(h.x - camX, -(h.y - camY), depthZ(h.y));
@@ -1032,24 +1244,29 @@ export class ThreeWorldManager {
       const ty = Math.atan2(Math.cos(h.angle), Math.sin(h.angle));
       const diff = Math.atan2(Math.sin(ty - hy.yaw), Math.cos(ty - hy.yaw));
       hy.yaw += diff * Math.min(1, dt * 16);
-      hy.x = h.x; hy.y = h.y;
+      hy.x = h.x;
+      hy.y = h.y;
 
       if (o.animA) {
         o.animA.rotation.y = hy.yaw;
+        const bob = h.moving && !o.gltf?.mixer ? Math.abs(Math.sin(h.anim * 2.2)) * 1.6 : 0;
+        o.animA.position.y = bob;
         o.animA.scale.set(h.scaleX ?? 1, h.scaleY ?? 1, 1);
       }
+      if (o.gltf?.mixer) {
+        const animState = h.recoil && h.recoil > 0.05 ? 'attack' : h.moving ? 'move' : 'idle';
+        this.gltfBank.setAnimState(o.gltf, animState, dt);
+      }
       if (o.animB) {
-        o.animB.rotation.x = (h.moving ? 0.65 : 0.24) + Math.sin(time * (h.moving ? 11 : 4)) * 0.1;
+        // Floating Support crystal crest
+        o.animB.rotation.y = time * 2.5;
+        o.animB.position.y = 20.5 + Math.sin(time * 4) * 1.3;
       }
-      if (o.animC) {
-        o.animC.rotation.x = h.recoil && h.recoil > 0 ? -0.55 : h.moving ? Math.sin(h.anim * 2) * 0.25 : 0;
-      }
-      if (o.legs) {
+      if (o.legs && !o.gltf) {
         const str = h.moving ? Math.sin(h.anim * 2.2) * 0.65 : 0;
         o.legs[0].rotation.x = str;
         o.legs[1].rotation.x = -str;
       }
-      if (o.cloakMat) o.cloakMat.color.set(h.cloakColor || '#d93848');
       if (o.ring && o.ringMat) {
         if (h.outlineColor) {
           o.ringMat.color.set(h.outlineColor);
@@ -1078,20 +1295,22 @@ export class ThreeWorldManager {
       if (o.mats && o.baseOp && o.baseEm) {
         const op = h.opacity ?? 1;
         for (let i = 0; i < o.mats.length; i++) {
-          o.mats[i].transparent = op < 0.99;
+          const nextTr = op < 0.99 || o.baseOp[i] < 0.99;
+          if (o.mats[i].transparent !== nextTr) o.mats[i].transparent = nextTr;
           o.mats[i].opacity = o.baseOp[i] * op;
           o.mats[i].emissiveIntensity = h.hitFlash ? Math.max(o.baseEm[i], 1.8) : o.baseEm[i];
         }
       }
     }
 
-    // 5. Autonomous Summons (all 18 races)
+    // 5. Autonomous Summons (all 18 races with GLB models!)
     const maxSum = mobileMode ? 12 : 24;
     let sumCount = 0;
     for (const s of summons) {
       if (sumCount >= maxSum) break;
       if (s.x < camX - 40 || s.x > camX + logicalW + 40 || s.y < camY - 40 || s.y > camY + logicalH + 40) continue;
       const o = this.acquire(this.summonPools, s.skillId, () => this.buildSummon(s.skillId));
+      this.ensureGltfAttached(o);
       this.activeSummons.set(s.id, o);
       sumCount++;
       count++;
@@ -1100,14 +1319,23 @@ export class ThreeWorldManager {
         o.animA.rotation.y = s.facing < 0 ? -Math.PI / 2 : Math.PI / 2;
         o.animA.position.y = Math.sin(time * 5 + s.anim) * 1.4;
       }
+      if (o.gltf?.mixer) {
+        this.gltfBank.setAnimState(o.gltf, 'move', dt);
+      }
       if (o.wings && o.wings.length === 2) {
         const fl = Math.sin(time * 8 + s.anim) * 0.45;
         o.wings[0].rotation.z = fl;
         o.wings[1].rotation.z = -fl;
       }
       if (o.mats && o.baseEm) {
-        o.mats[0].emissiveIntensity = s.hitFlash ? 1.9 : o.baseEm[0];
-        o.mats[1].emissiveIntensity = s.hitFlash ? 2.2 : o.baseEm[1];
+        const op = s.opacity ?? 1;
+        for (let i = 0; i < o.mats.length; i++) {
+          o.mats[i].emissiveIntensity = s.hitFlash ? 1.9 : o.baseEm[i];
+          if (o.baseOp && op < 0.99) {
+            o.mats[i].transparent = true;
+            o.mats[i].opacity = o.baseOp[i] * op;
+          }
+        }
       }
     }
 
@@ -1119,6 +1347,8 @@ export class ThreeWorldManager {
       for (const list of map.values()) {
         for (const item of list) {
           this.scene.remove(item.root);
+          if (item.gltf) this.gltfBank.disposeInstance(item.gltf);
+          if (item.gltfAlt) this.gltfBank.disposeInstance(item.gltfAlt);
           item.mats?.forEach((m) => m.dispose());
         }
       }
@@ -1131,5 +1361,6 @@ export class ThreeWorldManager {
     this.geoRockA.dispose();
     this.geoRockB.dispose();
     this.geoBeamUnit.dispose();
+    this.geoImpactOrb.dispose();
   }
 }

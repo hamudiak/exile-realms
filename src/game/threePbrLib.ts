@@ -632,15 +632,15 @@ export function makeLoftedBody(
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
-  const upRef = new THREE.Vector3(0, 1, 0);
+  const upRefY = new THREE.Vector3(0, 1, 0);
+  const upRefZ = new THREE.Vector3(0, 0, 1);
 
   for (let i = 0; i <= tubularSegs; i++) {
     const t = i / tubularSegs;
     const p = curve.getPointAt(t);
     const tangent = frames.tangents[i];
-    let side = new THREE.Vector3().crossVectors(upRef, tangent);
-    if (side.lengthSq() < 0.0001) side = new THREE.Vector3(1, 0, 0);
-    else side.normalize();
+    const upRef = Math.abs(tangent.y) > 0.92 ? upRefZ : upRefY;
+    const side = new THREE.Vector3().crossVectors(upRef, tangent).normalize();
     const up = new THREE.Vector3().crossVectors(tangent, side).normalize();
 
     const rx = sample(radiiX, t);

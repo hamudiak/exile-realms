@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { DragonRenderEntry, DragonStrikeEntry, ThreeDragonManager } from './threeDragons';
+import { GltfInstance, GltfInstanceOpts, ThreeGltfBank } from './threeGltfBank';
 import {
   PbrTexSet,
   PbrTextureLibrary,
@@ -63,7 +64,13 @@ interface RigJoints {
   root: THREE.Group;
   tiltGroup: THREE.Group;
   body: THREE.Group;
+  fallbackBody: THREE.Group;
+  gltf?: GltfInstance | null;
+  gltfSpec?: { path: string; opts: GltfInstanceOpts };
   disguiseGroup?: THREE.Group;
+  disguiseFallback?: THREE.Group;
+  disguiseGltf?: GltfInstance | null;
+  disguiseGltfSpec?: { path: string; opts: GltfInstanceOpts };
   head: THREE.Group;
   leftArm?: THREE.Group;
   rightArm?: THREE.Group;
@@ -81,6 +88,73 @@ interface RigJoints {
   baseEmissive: number[];
   baseOpacity: number[];
   inUse: boolean;
+}
+
+function resolveEnemyGltf(key: string, spec: EnemyVisualSpec): { path: string; opts: GltfInstanceOpts } {
+  const base: GltfInstanceOpts = { targetHeight: 19.5, cloneMaterials: true };
+  if (key === 'chest_boss') {
+    return { path: 'props/chest_gold.glb', opts: { ...base, targetHeight: 11.5, emissive: 0x6b21a8, emissiveIntensity: 0.25 } };
+  }
+  if (spec.family === 'ultra') {
+    switch (spec.ultraId) {
+      case 'aboleth': return { path: 'bosses/shark_overlord.glb', opts: { ...base, targetHeight: 18.0, tint: 0x0e7490, tintStrength: 0.35, emissive: spec.accent, emissiveIntensity: 0.3 } };
+      case 'arch_hag': return { path: 'enemies/graveyard_keeper.glb', opts: { ...base, targetHeight: 17.5, tint: 0x581c87, tintStrength: 0.4, emissive: spec.accent, emissiveIntensity: 0.25 } };
+      case 'blob_annihilation': return { path: 'enemies/slime_spiky.glb', opts: { ...base, targetHeight: 15.0, tint: 0x1e1b4b, tintStrength: 0.55, emissive: 0xec4899, emissiveIntensity: 0.4 } };
+      case 'twin_fiends': return { path: 'enemies/devil_imp.glb', opts: { ...base, targetHeight: 17.5, tint: 0x991b1b, tintStrength: 0.35, emissive: 0xff5a00, emissiveIntensity: 0.38 } };
+      case 'medusa': return { path: 'bosses/snake_medusa.glb', opts: { ...base, targetHeight: 16.5, tint: 0x15803d, tintStrength: 0.38, emissive: 0x4ade80, emissiveIntensity: 0.25 } };
+      case 'mummy_lord': return { path: 'enemies/pirate_skeleton.glb', opts: { ...base, targetHeight: 18.0, tint: 0xd97706, tintStrength: 0.45, emissive: 0xf59e0b, emissiveIntensity: 0.28 } };
+      case 'performer': return { path: 'bosses/nutcracker_performer.glb', opts: { ...base, targetHeight: 18.0, emissive: spec.accent, emissiveIntensity: 0.22 } };
+      case 'planetar': return { path: 'heroes/golden_armor.glb', opts: { ...base, targetHeight: 18.5, emissive: 0xfef08a, emissiveIntensity: 0.38 } };
+      case 'slaad_overlord': return { path: 'bosses/frog_slaad.glb', opts: { ...base, targetHeight: 15.5, tint: 0x7e22ce, tintStrength: 0.42, emissive: 0xc084fc, emissiveIntensity: 0.3 } };
+      case 'sphinx': return { path: 'bosses/tricera_sphinx.glb', opts: { ...base, targetHeight: 16.5, tint: 0xd97706, tintStrength: 0.45, emissive: 0xfbbf24, emissiveIntensity: 0.22 } };
+      case 'obsidian_colossus': return { path: 'enemies/yeti_golem.glb', opts: { ...base, targetHeight: 19.0, tint: 0x1e1b24, tintStrength: 0.65, emissive: 0xea580c, emissiveIntensity: 0.38 } };
+      case 'frost_wyrm_king': return { path: 'bosses/fantasy_dragon_boss.glb', opts: { ...base, targetHeight: 18.0, tint: 0x38bdf8, tintStrength: 0.48, emissive: 0x7dd3fc, emissiveIntensity: 0.32 } };
+      case 'clockwork_seraph': return { path: 'enemies/sentinel_robot.glb', opts: { ...base, targetHeight: 18.5, tint: 0xfacc15, tintStrength: 0.45, emissive: 0xfde047, emissiveIntensity: 0.32 } };
+      case 'crimson_behemoth': return { path: 'bosses/trex_behemoth.glb', opts: { ...base, targetHeight: 19.0, tint: 0x991b1b, tintStrength: 0.48, emissive: 0xef4444, emissiveIntensity: 0.32 } };
+      case 'astral_leviathan': return { path: 'bosses/kraken_leviathan.glb', opts: { ...base, targetHeight: 19.5, tint: 0x4c1d95, tintStrength: 0.45, emissive: 0xe879f9, emissiveIntensity: 0.4 } };
+      case 'nether_warden': return { path: 'bosses/orc_raider_warden.glb', opts: { ...base, targetHeight: 18.5, tint: 0x7f1d1d, tintStrength: 0.45, emissive: 0xff6d00, emissiveIntensity: 0.35 } };
+      default: return { path: 'bosses/orc_warlord.glb', opts: { ...base, targetHeight: 18.5, emissive: spec.accent, emissiveIntensity: 0.32 } };
+    }
+  }
+  if (key.includes('boss_brambleheart')) return { path: 'bosses/mushroom_king.glb', opts: { ...base, targetHeight: 17.5, tint: 0x166534, tintStrength: 0.25, emissive: 0x22c55e, emissiveIntensity: 0.2 } };
+  if (key.includes('boss_ignis')) return { path: 'bosses/orange_dragon_boss.glb', opts: { ...base, targetHeight: 18.0, emissive: 0xea580c, emissiveIntensity: 0.38 } };
+  if (key.includes('boss_malakor')) return { path: 'bosses/orc_warlord.glb', opts: { ...base, targetHeight: 18.0, tint: 0x1e3a8a, tintStrength: 0.42, emissive: 0x38bdf8, emissiveIntensity: 0.28 } };
+  if (key.includes('boss_azathul')) return { path: 'bosses/fantasy_dragon_boss.glb', opts: { ...base, targetHeight: 19.0, tint: 0x4c1d95, tintStrength: 0.52, emissive: 0xe879f9, emissiveIntensity: 0.42 } };
+
+  if (spec.opKind === 'skinwalker') return { path: 'enemies/gargoyle.glb', opts: { ...base, targetHeight: 19.5, tint: 0x3f2e2b, tintStrength: 0.45, emissive: 0x991b1b, emissiveIntensity: 0.22 } };
+  if (spec.opKind === 'wendigo') return { path: 'enemies/graveyard_keeper.glb', opts: { ...base, targetHeight: 20.5, tint: 0xd6cfc2, tintStrength: 0.45, emissive: 0x7f1d1d, emissiveIntensity: 0.24 } };
+  if (spec.opKind === 'weeping_statue') return { path: 'heroes/golden_armor.glb', opts: { ...base, targetHeight: 20.5, tint: 0x94a3b8, tintStrength: 0.85, roughness: 0.85, metalness: 0.08 } };
+  if (spec.opKind === 'night_crawler') return { path: 'enemies/spider_horror.glb', opts: { ...base, targetHeight: 12.0, tint: 0x180e16, tintStrength: 0.65, emissive: 0x991b1b, emissiveIntensity: 0.3 } };
+  if (spec.opKind === 'mirror_clone') return { path: 'heroes/knight_hero.glb', opts: { ...base, targetHeight: 21.0, tint: 0x6b21a8, tintStrength: 0.55, emissive: 0xc084fc, emissiveIntensity: 0.38, opacity: 0.88 } };
+
+  if (key === 'ghost_phantom') return { path: 'enemies/ghost_phantom.glb', opts: { ...base, targetHeight: 18.0, emissive: 0x06b6d4, emissiveIntensity: 0.38, opacity: 0.8 } };
+  if (key === 'ghost_banshee') return { path: 'enemies/skull_phantom.glb', opts: { ...base, targetHeight: 18.5, tint: 0xc084fc, tintStrength: 0.45, emissive: 0x7e22ce, emissiveIntensity: 0.42, opacity: 0.82 } };
+  if (key === 'ghost_reaper') return { path: 'enemies/gravedigger_reaper.glb', opts: { ...base, targetHeight: 20.0, tint: 0x111827, tintStrength: 0.68, emissive: 0x991b1b, emissiveIntensity: 0.38, opacity: 0.92 } };
+
+  const raw = key.replace(/^(std|mini|boss)_/, '');
+  switch (raw) {
+    case 'slime_green': return { path: 'enemies/slime_green.glb', opts: { ...base, targetHeight: 12.0, tint: 0x4ade80, tintStrength: 0.2 } };
+    case 'slime_ice': return { path: 'enemies/slime_spiky.glb', opts: { ...base, targetHeight: 12.5, tint: 0x38bdf8, tintStrength: 0.35 } };
+    case 'slime_void': return { path: 'enemies/slime_wizard.glb', opts: { ...base, targetHeight: 13.5, tint: 0x9333ea, tintStrength: 0.35, emissive: 0x6b21a8, emissiveIntensity: 0.3 } };
+    case 'boar': return { path: 'enemies/boar_bull.glb', opts: { ...base, targetHeight: 14.5, tint: 0x6d452c, tintStrength: 0.35 } };
+    case 'wolf': return { path: 'enemies/wolf_animated.glb', opts: { ...base, targetHeight: 13.5 } };
+    case 'wolf_frost': return { path: 'enemies/husky_frost.glb', opts: { ...base, targetHeight: 13.5, tint: 0x93c5fd, tintStrength: 0.38 } };
+    case 'ash_hound': return { path: 'enemies/raptor_ash.glb', opts: { ...base, targetHeight: 14.5, tint: 0x4a251d, tintStrength: 0.45, emissive: 0xea580c, emissiveIntensity: 0.32 } };
+    case 'bandit_archer': return { path: 'enemies/raider.glb', opts: { ...base, targetHeight: 19.5 } };
+    case 'river_lurker': return { path: 'enemies/shark_lurker.glb', opts: { ...base, targetHeight: 19.0, tint: 0x0f766e, tintStrength: 0.25 } };
+    case 'treant': return { path: 'enemies/tiki_treant.glb', opts: { ...base, targetHeight: 19.0 } };
+    case 'skeleton': return { path: 'enemies/skeleton_warrior.glb', opts: { ...base, targetHeight: 19.0 } };
+    case 'bone_acolyte': return { path: 'enemies/skeleton_mage.glb', opts: { ...base, targetHeight: 19.0, tint: 0x5eead4, tintStrength: 0.2 } };
+    case 'cinder_imp': return { path: 'enemies/devil_imp.glb', opts: { ...base, targetHeight: 16.5, emissive: 0xea580c, emissiveIntensity: 0.3 } };
+    case 'magma_golem': return { path: 'enemies/yeti_golem.glb', opts: { ...base, targetHeight: 20.0, tint: 0x3b231d, tintStrength: 0.55, emissive: 0xf97316, emissiveIntensity: 0.42 } };
+    case 'pyromancer': return { path: 'enemies/vampire.glb', opts: { ...base, targetHeight: 19.5, tint: 0x991b1b, tintStrength: 0.3, emissive: 0xea580c, emissiveIntensity: 0.2 } };
+    case 'ashen_wraith': return { path: 'enemies/skull_phantom.glb', opts: { ...base, targetHeight: 18.5, opacity: 0.85 } };
+    case 'frost_revenant': return { path: 'enemies/zombie.glb', opts: { ...base, targetHeight: 19.5, tint: 0x38bdf8, tintStrength: 0.42, emissive: 0x0c4a6e, emissiveIntensity: 0.22 } };
+    case 'arcane_sentinel': return { path: 'enemies/sentinel_robot.glb', opts: { ...base, targetHeight: 20.5, tint: 0x3b82f6, tintStrength: 0.28, emissive: 0x1d4ed8, emissiveIntensity: 0.24 } };
+    case 'void_stalker': return { path: 'enemies/shadow_imp.glb', opts: { ...base, targetHeight: 18.0, emissive: 0x7e22ce, emissiveIntensity: 0.38 } };
+    case 'chaos_weaver': return { path: 'enemies/blue_imp.glb', opts: { ...base, targetHeight: 18.0, tint: 0xa855f7, tintStrength: 0.35, emissive: 0x7e22ce, emissiveIntensity: 0.32 } };
+    default: return { path: 'bosses/cactus_horror.glb', opts: { ...base, targetHeight: 18.5 } };
+  }
 }
 
 interface DyingEntry {
@@ -203,6 +277,7 @@ export class ThreeEnemyRenderer {
   private playerTorchLight: THREE.PointLight;
   private bossAccentLight: THREE.PointLight;
   private pbrLib: PbrTextureLibrary;
+  private gltfBank: ThreeGltfBank;
   private pools = new Map<string, RigJoints[]>();
   private dying: DyingEntry[] = [];
   private activeIds = new Map<number, RigJoints>();
@@ -245,8 +320,19 @@ export class ThreeEnemyRenderer {
     this.scene.add(this.hemiLight, this.sunLight, this.rimLight, this.playerTorchLight, this.bossAccentLight);
 
     this.pbrLib = makePbrTextureLibrary();
+    this.gltfBank = new ThreeGltfBank();
+    this.gltfBank.preload([
+      'heroes/knight_hero.glb',
+      'heroes/royal_cleric.glb',
+      'props/chest_closed.glb',
+      'props/chest_open.glb',
+      'nature/pine_1.glb',
+      'nature/oak_1.glb',
+      'nature/rock_1.glb',
+      'critters/cat_tabby.glb'
+    ]);
     this.dragonManager = new ThreeDragonManager(this.scene);
-    this.worldManager = new ThreeWorldManager(this.scene, this.pbrLib);
+    this.worldManager = new ThreeWorldManager(this.scene, this.pbrLib, this.gltfBank);
 
     this.geoSlimeBody = new THREE.LatheGeometry(
       [
@@ -530,6 +616,30 @@ export class ThreeEnemyRenderer {
     return g;
   }
 
+  private ensureEnemyGltf(rig: RigJoints) {
+    if (!rig.gltf && rig.gltfSpec) {
+      const inst = this.gltfBank.tryInstantiate(rig.gltfSpec.path, rig.gltfSpec.opts);
+      if (inst) {
+        rig.gltf = inst;
+        rig.body.add(inst.root);
+        rig.fallbackBody.visible = false;
+        if (inst.materials.length > 0) {
+          rig.materials = inst.materials;
+          rig.baseEmissive = inst.baseEmissive;
+          rig.baseOpacity = inst.baseOpacity;
+        }
+      }
+    }
+    if (!rig.disguiseGltf && rig.disguiseGltfSpec && rig.disguiseGroup) {
+      const dInst = this.gltfBank.tryInstantiate(rig.disguiseGltfSpec.path, rig.disguiseGltfSpec.opts);
+      if (dInst) {
+        rig.disguiseGltf = dInst;
+        rig.disguiseGroup.add(dInst.root);
+        if (rig.disguiseFallback) rig.disguiseFallback.visible = false;
+      }
+    }
+  }
+
   private buildRig(key: string, spec: EnemyVisualSpec): RigJoints {
     const root = new THREE.Group();
     const tiltGroup = new THREE.Group();
@@ -537,6 +647,8 @@ export class ThreeEnemyRenderer {
     root.add(tiltGroup);
 
     const body = new THREE.Group();
+    const fallbackBody = new THREE.Group();
+    body.add(fallbackBody);
     const head = new THREE.Group();
     tiltGroup.add(body);
 
@@ -551,7 +663,8 @@ export class ThreeEnemyRenderer {
     tiltGroup.add(sh);
 
     const rig: RigJoints = {
-      key, spec, root, tiltGroup, body, head,
+      key, spec, root, tiltGroup, body, fallbackBody, head,
+      gltfSpec: resolveEnemyGltf(key, spec),
       materials: [], baseEmissive: [], baseOpacity: [], inUse: true
     };
 
@@ -584,23 +697,19 @@ export class ThreeEnemyRenderer {
       rig.aura = aura;
     }
 
-    // Disguise meshes for shapeshifting OP threats (`skinwalker` stag & `night_crawler` soil mound)
+    // Disguise meshes for shapeshifting OP threats (`skinwalker` stag GLB & `night_crawler` soil mound)
     if (spec.opKind === 'skinwalker') {
       const d = new THREE.Group();
+      const dFb = new THREE.Group();
       const paleFur = this.createMat(rig, 0xe2e8f0, { texSet: this.pbrLib.furRabbit, roughness: 0.75 });
       const tGeo = makeLoftedBody([new THREE.Vector3(0, 6, -4), new THREE.Vector3(0, 6.4, 4)], [2.8, 3.0], undefined, 8, 8, 0.1);
-      d.add(new THREE.Mesh(tGeo, paleFur));
-      const hd = new THREE.Mesh(new THREE.SphereGeometry(2.2, 8, 8), paleFur);
-      hd.position.set(0, 9.2, 5.2);
-      d.add(hd);
-      for (const s of [-1, 1]) {
-        const lg = new THREE.Mesh(new THREE.CapsuleGeometry(0.6, 4.6, 3, 6), paleFur);
-        lg.position.set(s * 1.4, 3.0, 2.8);
-        d.add(lg);
-      }
+      dFb.add(new THREE.Mesh(tGeo, paleFur));
+      d.add(dFb);
       d.visible = false;
       tiltGroup.add(d);
       rig.disguiseGroup = d;
+      rig.disguiseFallback = dFb;
+      rig.disguiseGltfSpec = { path: 'critters/stag_animated.glb', opts: { targetHeight: 17.5, cloneMaterials: true, tint: 0xe2e8f0, tintStrength: 0.25 } };
     } else if (spec.opKind === 'night_crawler') {
       const d = new THREE.Group();
       const mound = new THREE.Mesh(new THREE.DodecahedronGeometry(6.8, 1), this.createMat(rig, 0x261414, { texSet: this.pbrLib.stoneObsidian, emissive: 0xef4444, emissiveIntensity: 0.5 }));
@@ -620,7 +729,7 @@ export class ThreeEnemyRenderer {
       eL.position.set(-2.2, 5.4, 6.0);
       const eR = new THREE.Mesh(this.geoEye, mEye);
       eR.position.set(2.2, 5.4, 6.0);
-      body.add(bell, core, eL, eR);
+      fallbackBody.add(bell, core, eL, eR);
       rig.head.add(core);
     } else if (spec.family === 'beast') {
       // Sculpted organic quadruped body with 512px fur PBR texture
@@ -628,10 +737,10 @@ export class ThreeEnemyRenderer {
         [new THREE.Vector3(0, 6.8, -6.2), new THREE.Vector3(0, 7.2, 0), new THREE.Vector3(0, 7.8, 5.4)],
         [3.6, 4.6, 4.2], [3.5, 4.4, 4.0], 12, 12, 0.22
       );
-      body.add(new THREE.Mesh(bGeo, mPrimary));
+      fallbackBody.add(new THREE.Mesh(bGeo, mPrimary));
       const mane = new THREE.Mesh(this.geoPauldron, mSecondary);
       mane.scale.set(1.5, 1.6, 1.6); mane.position.set(0, 9.6, 3.2); mane.rotation.x = 0.5;
-      body.add(mane);
+      fallbackBody.add(mane);
 
       head.position.set(0, 9.2, 6.4);
       const skull = new THREE.Mesh(this.geoHead, mPrimary);
@@ -653,7 +762,7 @@ export class ThreeEnemyRenderer {
         }
         head.add(h);
       }
-      body.add(head);
+      fallbackBody.add(head);
 
       const makeLeg = (x: number, z: number) => {
         const lg = new THREE.Group();
@@ -663,7 +772,7 @@ export class ThreeEnemyRenderer {
         const paw = new THREE.Mesh(this.geoBoot, mAccent);
         paw.scale.set(0.65, 0.55, 0.65); paw.position.y = -5.4;
         lg.add(limb, paw);
-        body.add(lg);
+        fallbackBody.add(lg);
         return lg;
       };
       rig.leftLeg = makeLeg(-2.5, 4.0);
@@ -677,7 +786,7 @@ export class ThreeEnemyRenderer {
         const tMesh = new THREE.Mesh(this.geoHorn, mAccent);
         tMesh.rotation.x = -1.1; tMesh.scale.set(0.8, 1.15, 0.8); tMesh.position.set(0, 0.8, -2.2);
         tail.add(tMesh);
-        body.add(tail);
+        fallbackBody.add(tail);
         rig.tail = tail;
       }
     } else if (spec.family === 'chest') {
@@ -685,7 +794,7 @@ export class ThreeEnemyRenderer {
       base.position.y = 6.2;
       const trim = new THREE.Mesh(new THREE.BoxGeometry(15.8, 1.25, 11.2), mPrimary);
       trim.position.y = 9.0;
-      body.add(base, trim);
+      fallbackBody.add(base, trim);
 
       const jaw = new THREE.Group();
       jaw.position.set(0, 9.6, -5.2);
@@ -693,26 +802,21 @@ export class ThreeEnemyRenderer {
       lid.rotation.z = Math.PI / 2; lid.position.set(0, 0.2, 5.2);
       const eL = new THREE.Mesh(this.geoEye, mEye); eL.scale.setScalar(1.35); eL.position.set(-3.4, 2.2, 9.8);
       const eR = new THREE.Mesh(this.geoEye, mEye); eR.scale.setScalar(1.35); eR.position.set(3.4, 2.2, 9.8);
-      for (let i = -3; i <= 3; i++) {
-        const tooth = new THREE.Mesh(this.geoHorn, mSkin);
-        tooth.scale.set(0.55, 0.5, 0.55); tooth.rotation.x = Math.PI; tooth.position.set(i * 2.0, -0.5, 10.2);
-        jaw.add(tooth);
-      }
       jaw.add(lid, eL, eR);
-      body.add(jaw);
+      fallbackBody.add(jaw);
       rig.jaw = jaw;
       for (const x of [-4.8, 4.8]) {
         const lg = new THREE.Group();
         lg.position.set(x, 4.0, 1.2);
         const l = new THREE.Mesh(this.geoLeg, mSecondary); l.position.y = -2.0;
         const c = new THREE.Mesh(this.geoBoot, mAccent); c.position.y = -3.6;
-        lg.add(l, c); body.add(lg);
+        lg.add(l, c); fallbackBody.add(lg);
         if (x < 0) rig.leftLeg = lg; else rig.rightLeg = lg;
       }
     } else if (spec.family === 'ghost') {
       const robe = new THREE.Mesh(this.geoCloak, mPrimary);
       robe.position.y = 2.0;
-      body.add(robe);
+      fallbackBody.add(robe);
       head.position.set(0, 18.6, 0);
       const skull = new THREE.Mesh(this.geoHead, mSkin);
       const hood = new THREE.Mesh(this.geoPauldron, mSecondary);
@@ -720,7 +824,7 @@ export class ThreeEnemyRenderer {
       const eL = new THREE.Mesh(this.geoEye, mEye); eL.position.set(-1.1, 0.2, 2.6);
       const eR = new THREE.Mesh(this.geoEye, mEye); eR.position.set(1.1, 0.2, 2.6);
       head.add(skull, hood, eL, eR);
-      body.add(head);
+      fallbackBody.add(head);
 
       const armL = new THREE.Group(); armL.position.set(-4.6, 13.8, 0);
       const aLm = new THREE.Mesh(this.geoLimb, mSecondary); aLm.position.y = -2.8; armL.add(aLm);
@@ -728,7 +832,7 @@ export class ThreeEnemyRenderer {
       const aRm = new THREE.Mesh(this.geoLimb, mSecondary); aRm.position.y = -2.8; armR.add(aRm);
       const wpn = this.buildWeapon(rig, spec.weaponKind, spec);
       if (wpn) { wpn.position.set(0, -5.0, 1.0); armR.add(wpn); rig.weapon = wpn; }
-      body.add(armL, armR);
+      fallbackBody.add(armL, armR);
       rig.leftArm = armL; rig.rightArm = armR;
     } else {
       const isHeavy = spec.family === 'brute' || spec.family === 'boss' || spec.family === 'ultra';
@@ -741,13 +845,13 @@ export class ThreeEnemyRenderer {
       const chestCore = new THREE.Mesh(this.geoGemCore, mAccent);
       chestCore.scale.setScalar(isHeavy ? 0.9 : 0.48);
       chestCore.position.set(0, 13.6, ts * 4.0);
-      body.add(waist, torso, chestCore);
+      fallbackBody.add(waist, torso, chestCore);
 
       if (spec.hasCloak) {
         const cloak = new THREE.Mesh(this.geoCloak, mSecondary);
         cloak.scale.set(ts * 0.95, 0.92, 0.44);
         cloak.position.set(0, 1.8, -ts * 3.0);
-        body.add(cloak);
+        fallbackBody.add(cloak);
       }
 
       const makeLeg = (side: number) => {
@@ -755,7 +859,7 @@ export class ThreeEnemyRenderer {
         lg.position.set(side * (isHeavy ? 3.0 : 2.1), 7.8, 0);
         const thigh = new THREE.Mesh(this.geoLeg, mSecondary); thigh.position.y = -3.4;
         const boot = new THREE.Mesh(this.geoBoot, mAccent); boot.position.y = -6.5;
-        lg.add(thigh, boot); body.add(lg);
+        lg.add(thigh, boot); fallbackBody.add(lg);
         return lg;
       };
       rig.leftLeg = makeLeg(-1); rig.rightLeg = makeLeg(1);
@@ -767,27 +871,7 @@ export class ThreeEnemyRenderer {
       const eL = new THREE.Mesh(this.geoEye, mEye); eL.position.set(-1.1, 0.2, isHeavy ? 3.0 : 2.5);
       const eR = new THREE.Mesh(this.geoEye, mEye); eR.position.set(1.1, 0.2, isHeavy ? 3.0 : 2.5);
       head.add(skull, helm, eL, eR);
-
-      if (spec.hasCrown) {
-        const crown = new THREE.Mesh(new THREE.TorusGeometry(2.8, 0.46, 6, 8), mAccent);
-        crown.rotation.x = Math.PI / 2; crown.position.y = 3.3; head.add(crown);
-      }
-      if (spec.hasHorns) {
-        for (const s of [-1, 1]) {
-          const h = new THREE.Mesh(this.geoHorn, mAccent);
-          h.position.set(s * 2.5, 3.0, 0); h.rotation.z = -s * 0.52; head.add(h);
-        }
-      }
-      if (spec.hasAntlers) {
-        for (const s of [-1, 1]) {
-          const main = new THREE.Mesh(this.geoHorn, mAccent);
-          main.scale.set(0.85, 1.85, 0.85); main.position.set(s * 3.0, 4.6, 0); main.rotation.z = -s * 0.65;
-          const branch = new THREE.Mesh(this.geoHorn, mAccent);
-          branch.scale.set(0.55, 1.05, 0.55); branch.position.set(s * 4.5, 6.4, 0.4); branch.rotation.z = -s * 0.2;
-          head.add(main, branch);
-        }
-      }
-      body.add(head);
+      fallbackBody.add(head);
 
       const makeArm = (side: number, withWeapon: boolean) => {
         const ag = new THREE.Group();
@@ -801,58 +885,23 @@ export class ThreeEnemyRenderer {
           const wpn = this.buildWeapon(rig, spec.weaponKind, spec);
           if (wpn) { wpn.position.set(0, -5.6, 0.8); ag.add(wpn); rig.weapon = wpn; }
         }
-        body.add(ag);
+        fallbackBody.add(ag);
         return ag;
       };
       rig.leftArm = makeArm(-1, false);
       rig.rightArm = makeArm(1, true);
-
-      // True arched double-sided webbed wings!
-      if (spec.hasWings) {
-        const wingMat = this.createMat(rig, spec.accent, {
-          emissive: spec.emissive ?? spec.accent, emissiveIntensity: 0.55,
-          roughness: 0.36, transparent: true, opacity: 0.9, side: THREE.DoubleSide
-        });
-        const wL = new THREE.Group(); wL.position.set(-ts * 2.6, 15.0, -ts * 2.8);
-        const mL = new THREE.Mesh(this.geoWingPanel, wingMat); mL.scale.set(-1.05, 1.05, 1.0); wL.add(mL);
-        const wR = new THREE.Group(); wR.position.set(ts * 2.6, 15.0, -ts * 2.8);
-        const mR = new THREE.Mesh(this.geoWingPanel, wingMat); mR.scale.set(1.05, 1.05, 1.0); wR.add(mR);
-        body.add(wL, wR);
-        rig.leftWing = wL; rig.rightWing = wR;
-      }
-
-      // Unique colossal silhouette appendages for Ultra Mythical Bosses!
-      if (spec.family === 'ultra') {
-        if (spec.ultraId === 'aboleth' || spec.ultraId === 'astral_leviathan' || spec.ultraId === 'medusa') {
-          for (let i = 0; i < 6; i++) {
-            const a = (i / 6) * Math.PI * 2;
-            const tend = makeCurvedSpike(
-              [new THREE.Vector3(Math.cos(a) * 4.5, 10, Math.sin(a) * 4.5), new THREE.Vector3(Math.cos(a) * 9, 13, Math.sin(a) * 9 - 2), new THREE.Vector3(Math.cos(a) * 12, 8, Math.sin(a) * 11 - 4)],
-              1.1, 0.25, 6
-            );
-            body.add(new THREE.Mesh(tend, mAccent));
-          }
-        } else {
-          // Floating arcane/volcanic orbiting rune spikes behind boss shoulders
-          for (let i = 0; i < 4; i++) {
-            const a = (i / 4) * Math.PI * 2;
-            const sp = new THREE.Mesh(new THREE.OctahedronGeometry(2.2, 0), mAccent);
-            sp.position.set(Math.cos(a) * 10.5, 18 + Math.sin(a * 2) * 3, -5.5);
-            body.add(sp);
-          }
-        }
-      }
 
       if (spec.hasTail) {
         const tail = new THREE.Group();
         tail.position.set(0, 7.6, -ts * 2.6);
         const t = new THREE.Mesh(this.geoHorn, mSecondary);
         t.rotation.x = -1.9; t.scale.set(1.15, 1.9, 1.15); t.position.set(0, -1.2, -3.6);
-        tail.add(t); body.add(tail);
+        tail.add(t); fallbackBody.add(tail);
         rig.tail = tail;
       }
     }
 
+    this.ensureEnemyGltf(rig);
     this.scene.add(root);
     return rig;
   }
@@ -966,6 +1015,7 @@ export class ThreeEnemyRenderer {
 
       const key = this.getVisualKey(e);
       const rig = this.acquireRig(key, e);
+      this.ensureEnemyGltf(rig);
       this.activeIds.set(e.id, rig);
       count++;
 
@@ -1027,27 +1077,37 @@ export class ThreeEnemyRenderer {
         (rig.spec.family === 'ghost' ? Math.sin(time * 3.8 + e.id) * 2.2 : 0);
       rig.body.rotation.x = atk > 0 ? Math.sin(atk * Math.PI) * 0.24 : e.hitFlash > 0 ? -0.22 : 0;
 
-      rig.head.rotation.y = Math.sin(time * 1.8 + e.id) * 0.18;
-      if (rig.leftLeg) rig.leftLeg.rotation.x = stride * 0.65;
-      if (rig.rightLeg) rig.rightLeg.rotation.x = -stride * 0.65;
-      if (rig.backLeftLeg) rig.backLeftLeg.rotation.x = -stride * 0.6;
-      if (rig.backRightLeg) rig.backRightLeg.rotation.x = stride * 0.6;
-      if (rig.leftArm) {
-        rig.leftArm.rotation.x = spc > 0 ? -2.2 * Math.sin(spc * Math.PI) : -stride * 0.55;
-        rig.leftArm.rotation.z = spc > 0 ? -0.6 : 0;
+      if (rig.gltf?.mixer && !isDisguised) {
+        const st = atk > 0.05 || spc > 0.05 ? 'attack' : moving ? 'move' : 'idle';
+        this.gltfBank.setAnimState(rig.gltf, st, dt);
       }
-      if (rig.rightArm) {
-        rig.rightArm.rotation.x = spc > 0 ? -2.3 * Math.sin(spc * Math.PI) : atk > 0 ? -2.1 * Math.sin(atk * Math.PI) : stride * 0.5;
-        rig.rightArm.rotation.z = spc > 0 ? 0.65 : 0;
+      if (rig.disguiseGltf?.mixer && isDisguised) {
+        this.gltfBank.setAnimState(rig.disguiseGltf, moving ? 'move' : 'idle', dt);
       }
-      if (rig.leftWing && rig.rightWing) {
-        const frozenStatue = e.opThreatKind === 'weeping_statue' && !!e.frozenByGaze;
-        const wAng = frozenStatue ? -0.35 : Math.sin(time * 5.2 + e.id) * 0.48;
-        rig.leftWing.rotation.y = wAng;
-        rig.rightWing.rotation.y = -wAng;
+
+      if (!rig.gltf) {
+        rig.head.rotation.y = Math.sin(time * 1.8 + e.id) * 0.18;
+        if (rig.leftLeg) rig.leftLeg.rotation.x = stride * 0.65;
+        if (rig.rightLeg) rig.rightLeg.rotation.x = -stride * 0.65;
+        if (rig.backLeftLeg) rig.backLeftLeg.rotation.x = -stride * 0.6;
+        if (rig.backRightLeg) rig.backRightLeg.rotation.x = stride * 0.6;
+        if (rig.leftArm) {
+          rig.leftArm.rotation.x = spc > 0 ? -2.2 * Math.sin(spc * Math.PI) : -stride * 0.55;
+          rig.leftArm.rotation.z = spc > 0 ? -0.6 : 0;
+        }
+        if (rig.rightArm) {
+          rig.rightArm.rotation.x = spc > 0 ? -2.3 * Math.sin(spc * Math.PI) : atk > 0 ? -2.1 * Math.sin(atk * Math.PI) : stride * 0.5;
+          rig.rightArm.rotation.z = spc > 0 ? 0.65 : 0;
+        }
+        if (rig.leftWing && rig.rightWing) {
+          const frozenStatue = e.opThreatKind === 'weeping_statue' && !!e.frozenByGaze;
+          const wAng = frozenStatue ? -0.35 : Math.sin(time * 5.2 + e.id) * 0.48;
+          rig.leftWing.rotation.y = wAng;
+          rig.rightWing.rotation.y = -wAng;
+        }
+        if (rig.tail) rig.tail.rotation.y = Math.sin(time * 4.5 + e.id) * 0.42;
+        if (rig.jaw) rig.jaw.rotation.x = -0.35 - Math.abs(Math.sin(time * 4.2)) * 0.45 - atk * 0.4;
       }
-      if (rig.tail) rig.tail.rotation.y = Math.sin(time * 4.5 + e.id) * 0.42;
-      if (rig.jaw) rig.jaw.rotation.x = -0.35 - Math.abs(Math.sin(time * 4.2)) * 0.45 - atk * 0.4;
       if (rig.aura) {
         rig.aura.rotation.z = time * 1.4;
         const pulse = spc > 0 ? 1.35 + Math.sin(spc * Math.PI) * 0.45 : 0.95 + Math.sin(time * 3.5) * 0.08;
@@ -1123,10 +1183,13 @@ export class ThreeEnemyRenderer {
     for (const list of this.pools.values()) {
       for (const r of list) {
         this.scene.remove(r.root);
+        if (r.gltf) this.gltfBank.disposeInstance(r.gltf);
+        if (r.disguiseGltf) this.gltfBank.disposeInstance(r.disguiseGltf);
         for (const m of r.materials) m.dispose();
       }
     }
     this.pools.clear();
+    this.gltfBank.destroy();
     this.dying = [];
     this.activeIds.clear();
     this.motionCache.clear();
