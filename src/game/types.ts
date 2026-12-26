@@ -113,7 +113,41 @@ export type UltraBossId =
   | 'performer'
   | 'planetar'
   | 'slaad_overlord'
-  | 'sphinx';
+  | 'sphinx'
+  | 'obsidian_colossus'
+  | 'frost_wyrm_king'
+  | 'clockwork_seraph'
+  | 'crimson_behemoth'
+  | 'astral_leviathan'
+  | 'nether_warden';
+
+export type UltraBossPassiveId =
+  | 'thorns_carapace'
+  | 'soul_siphon'
+  | 'frostbite_aura'
+  | 'inferno_aura'
+  | 'mana_burn_field'
+  | 'juggernaut_hide'
+  | 'void_mirror'
+  | 'gravity_well'
+  | 'plague_miasma'
+  | 'storm_conduit'
+  | 'dread_presence'
+  | 'undying_ward';
+
+export type UltraBossActiveId =
+  | 'chrono_prison'
+  | 'volcanic_fissure_cross'
+  | 'serpent_gaze_cone'
+  | 'twin_eclipse_blades'
+  | 'blood_tsunami'
+  | 'cauldron_storm_hex'
+  | 'abyssal_gravity_crush'
+  | 'solar_judgement_pillars'
+  | 'frost_shatter_nova'
+  | 'scarab_plague_swarm'
+  | 'kaleidoscope_spiral'
+  | 'dimensional_rift_summon';
 
 export type SupportGemId =
   | 'gmp' | 'fork' | 'chain' | 'added_fire'
@@ -352,6 +386,13 @@ export interface Enemy {
   chestBoss?: boolean;
   ultraBossId?: UltraBossId;
   isUltraMythical?: boolean;
+  ultraPassives?: UltraBossPassiveId[];
+  ultraActives?: UltraBossActiveId[];
+  ultraPassiveTimer?: number;
+  ultraShieldTimer?: number;
+  ultraUndyingUsed?: boolean;
+  ultraAccentColor?: string;
+  ultraTitle?: string;
   opThreatKind?: OpThreatKind;
   disguised?: boolean;
   frozenByGaze?: boolean;

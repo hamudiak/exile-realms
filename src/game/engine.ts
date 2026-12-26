@@ -21,7 +21,15 @@ import {
   rollChestBossUltraRare,
   rollUltraMythicalGear
 } from './items';
-import { ULTRA_BOSS_CATALOG, ULTRA_BOSS_ORDER, createUltraMythicalBoss, renderUltraMythicalBoss } from './ultraBosses';
+import {
+  ULTRA_ACTIVES,
+  ULTRA_BOSS_CATALOG,
+  ULTRA_BOSS_INTERVAL_MS,
+  ULTRA_PASSIVES,
+  createUltraMythicalBoss,
+  getMapUltraBossProfile,
+  renderUltraMythicalBoss
+} from './ultraBosses';
 import { getMapThreatScale, makeOpThreatEntity, renderExtraWorldHazard, renderOpThreatEntity } from './worldThreats';
 import { NetManager } from './net';
 import { PASSIVE_MAP, canAllocateNode } from './passives';
@@ -99,6 +107,7 @@ import {
   TerritoryId,
   TradeOffer,
   TradeSession,
+  UltraBossActiveId,
   UltraBossId,
   VoidPortalState,
   WorldDropPayloadItem,
@@ -147,7 +156,7 @@ export interface HudSnapshot {
   flasks: { charges: number; max: number }[];
   skills: { slotIndex: number; keyLabel: string; id: SkillId; cd: number; maxCd: number; gems: SupportGemId[]; vaalReady: boolean; isVaal: boolean }[];
   summonSlots: { id: SummonSkillId | null; level: number; cd: number; activeCount: number }[];
-  boss: { name: string; level: number; hp: number; maxHp: number; isElite: boolean } | null;
+  boss: { name: string; level: number; hp: number; maxHp: number; isElite: boolean; isUltra?: boolean; title?: string; passives?: string[]; actives?: string[] } | null;
   interactPrompt: string | null;
   muted: boolean;
   zoomPct: number;
@@ -616,7 +625,7 @@ export class GameEngine {
           this.activeUltraBossId = null;
           this.lastUltraBossAt = Date.now();
           if (data.nextUltraBossAt) this.ultraBossSpawnAt = data.nextUltraBossAt;
-          this.onToast(`☠ ${e.name} was slain! Next Ultra Mythical Boss in ~45–60m.`, 'unique');
+          this.onToast(`☠ ${e.name} was slain! Next Ultra Mythical Boss in 10m.`, 'unique');
         } else if (data.respawnAt) {
           this.respawnQueue.set(e.id, {
             respawnAt: data.respawnAt, archetype: e.archetype, name: e.name,
@@ -822,11 +831,11 @@ export class GameEngine {
     this.bossesDormant = true;
     this.miniBossWakeAt = now + 6000;
     this.eliteBossWakeAt = now + 10000;
-    // Empty servers have NO spawned Ultra Boss until a player joins, then schedule within 45–60m (first spawn 25s if none in last hour)!
-    if (this.activeUltraBossId === null && (this.lastUltraBossAt === 0 || now - this.lastUltraBossAt >= 2700_000)) {
+    // Empty servers have NO spawned Ultra Boss until a player joins, then spawn every 10 minutes (first spawn 25s if none in last 10m)!
+    if (this.activeUltraBossId === null && (this.lastUltraBossAt === 0 || now - this.lastUltraBossAt >= ULTRA_BOSS_INTERVAL_MS)) {
       this.ultraBossSpawnAt = now + 25_000;
     } else if (this.ultraBossSpawnAt <= now) {
-      this.ultraBossSpawnAt = Math.max(this.lastUltraBossAt + 3600_000, now + 2700_000);
+      this.ultraBossSpawnAt = this.lastUltraBossAt + ULTRA_BOSS_INTERVAL_MS;
     }
     for (const e of this.world.enemies) {
       if ((e.rarity === 'miniboss' || e.rarity === 'elite_boss') && !e.dead && !e.isUltraMythical && !e.chestBoss) {
@@ -850,7 +859,6 @@ export class GameEngine {
     if (this.activeUltraBossId !== null && this.world.enemies.some((e) => e.id === this.activeUltraBossId && !e.dead)) {
       return;
     }
-    const def = ULTRA_BOSS_CATALOG[ultraBossId];
     const boss = createUltraMythicalBoss(
       id, ultraBossId, x, y, getTerritoryAt(this.world, x, y),
       MAPS[this.world.id], Math.max(this.level, level - 5), this.world.modifier
@@ -865,8 +873,8 @@ export class GameEngine {
     this.audio.playReaperToll();
     this.audio.playBossRoar();
     this.dreadPulseTimer = 5.0;
-    this.onUltraBossAlert(def.name, def.title, MAPS[this.world.id].name);
-    this.onToast(`☠ ULTRA MYTHICAL BOSS SPAWNED: ${def.name}! Check the flashing volcanic beacon on the minimap!`, 'unique');
+    this.onUltraBossAlert(boss.name, boss.ultraTitle || ULTRA_BOSS_CATALOG[ultraBossId].title, MAPS[this.world.id].name);
+    this.onToast(`☠ ULTRA MYTHICAL BOSS SPAWNED: ${boss.name}! Check the flashing volcanic beacon on the minimap!`, 'unique');
     this.onStateChange();
   }
 
@@ -875,25 +883,28 @@ export class GameEngine {
     if (this.activeUltraBossId !== null && this.world.enemies.some((e) => e.id === this.activeUltraBossId && !e.dead)) {
       return;
     }
+    const mapDef = MAPS[this.world.id];
+    const prof = getMapUltraBossProfile(mapDef);
     const pt = findRandomWalkablePoint(this.world, 28);
-    const ubId = ULTRA_BOSS_ORDER[Math.floor(Math.random() * ULTRA_BOSS_ORDER.length)];
     const boss = createUltraMythicalBoss(
-      this.nextEntityId++, ubId, pt.x, pt.y, pt.territory,
-      MAPS[this.world.id], this.level, this.world.modifier
+      this.nextEntityId++, prof.ultraBossId, pt.x, pt.y, pt.territory,
+      mapDef, this.level, this.world.modifier
     );
-    const nextAt = Date.now() + 3600_000; // 1 an hour max
+    const nextAt = Date.now() + ULTRA_BOSS_INTERVAL_MS; // Every 10 minutes!
     this.world.enemies.push(boss);
     this.activeUltraBossId = boss.id;
     this.ultraBossSpawnAt = nextAt;
-    const def = ULTRA_BOSS_CATALOG[ubId];
     this.audio.playReaperToll();
     this.audio.playBossRoar();
     this.dreadPulseTimer = 5.0;
-    this.onUltraBossAlert(def.name, def.title, MAPS[this.world.id].name);
-    this.onToast(`☠ ULTRA MYTHICAL BOSS: ${def.name} appeared on ${MAPS[this.world.id].name}! (100% 50–200 Crypton!)`, 'unique');
+    this.onUltraBossAlert(boss.name, boss.ultraTitle || prof.title, mapDef.name);
+    this.onToast(
+      `☠ ULTRA MYTHICAL BOSS: ${boss.name} appeared! (${ULTRA_PASSIVES[prof.passives[0]].short} • ${ULTRA_PASSIVES[prof.passives[1]].short} | Every 10m • 100% 50–200 Crypton!)`,
+      'unique'
+    );
     if (this.net.online && !this.soloServerMode) {
       this.net.broadcastUltraBossSpawn({
-        id: boss.id, ultraBossId: ubId, x: pt.x, y: pt.y,
+        id: boss.id, ultraBossId: prof.ultraBossId, x: pt.x, y: pt.y,
         hp: boss.hp, maxHp: boss.maxHp, level: boss.level, damage: boss.damage,
         mapId: this.world.id, nextUltraBossAt: nextAt
       });
@@ -4373,9 +4384,37 @@ export class GameEngine {
       this.audio.playMawSnap();
       this.triggerJumpscare('shadow_wraith', 'FROM BENEATH THE EARTH!', 540);
     }
-    const mod = (e.shockTimer > 0 ? 1.2 : 1) * (e.opThreatKind === 'weeping_statue' && e.frozenByGaze ? 0.35 : 1);
+    const ultraMit =
+      e.isUltraMythical
+        ? (e.ultraPassives?.includes('juggernaut_hide') && e.hp > e.maxHp * 0.5 ? 0.75 : 1) *
+          ((e.ultraShieldTimer ?? 0) > 0 ? 0.5 : 1)
+        : 1;
+    const mod = (e.shockTimer > 0 ? 1.2 : 1) * (e.opThreatKind === 'weeping_statue' && e.frozenByGaze ? 0.35 : 1) * ultraMit;
     const finalDmg = Math.max(1, Math.round(dmg * mod));
     e.hp -= finalDmg;
+    if (e.isUltraMythical && !sourceSummon && !this.isGuiUntargetable && !this.dead) {
+      if (e.ultraPassives?.includes('thorns_carapace') && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= 240) {
+        const ref = Math.min(Math.round(this.player.maxHp * 0.14), Math.max(4, Math.round(finalDmg * 0.12)));
+        this.damagePlayer(ref);
+      }
+      if ((e.ultraShieldTimer ?? 0) > 0 && Math.random() < 0.35) {
+        const ra = Math.atan2(this.player.y - e.y, this.player.x - e.x);
+        this.projectiles.push({
+          id: this.nextEntityId++, fromPlayer: false, kind: 'void_orb',
+          x: e.x, y: e.y - 10, vx: Math.cos(ra) * 160, vy: Math.sin(ra) * 160,
+          damage: Math.round(e.damage * 0.28), crit: false, life: 1.8, maxLife: 1.8, radius: 5, color: '#e879f9',
+          hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0, homing: false
+        });
+      }
+      if (e.ultraPassives?.includes('undying_ward') && !e.ultraUndyingUsed && e.hp > 0 && e.hp <= e.maxHp * 0.25) {
+        e.ultraUndyingUsed = true;
+        e.hp = Math.min(e.maxHp, e.hp + Math.round(e.maxHp * 0.15));
+        this.audio.playLevelUp();
+        this.addShake(0.38, 4.2);
+        this.burstParticles(e.x, e.y - 12, '#facc15', 24);
+        this.spawnFloat(e.x, e.y - 42, '★ UNDYING WARD (+15% HP)!', '#facc15', 1.25);
+      }
+    }
     e.hitFlash = 0.12;
     if (ignite) { e.igniteTimer = 3; e.igniteDps = Math.max(e.igniteDps, finalDmg * 0.28); }
     if (chill) e.chillTimer = 2.6;
@@ -4428,7 +4467,7 @@ export class GameEngine {
       this.activeBoss = null;
       this.activeUltraBossId = null;
       this.lastUltraBossAt = Date.now();
-      const nextAt = Math.max(this.lastUltraBossAt + 3600_000, Date.now() + 2700_000);
+      const nextAt = this.lastUltraBossAt + ULTRA_BOSS_INTERVAL_MS; // Every 10 minutes!
       this.ultraBossSpawnAt = nextAt;
       const cryptonBase = 50 + Math.floor(Math.random() * 151); // 50–200!
       const cryptonAmt = Math.round(cryptonBase * (1 + this.stats.cryptonFind / 100));
@@ -5783,7 +5822,9 @@ export class GameEngine {
           const isVoidBoss = this.world.id === 'void_sanctum' || e.archetype === 'boss_azathul';
           const isElite = e.rarity === 'elite_boss';
           const enraged = e.hp < e.maxHp * 0.5;
-          const bossSpd = spd * (enraged ? 1.21 : 1);
+          const ironRage = e.isUltraMythical && e.ultraPassives?.includes('juggernaut_hide') && enraged ? 1.35 : 1;
+          const bossSpd = spd * (enraged ? 1.21 : 1) * ironRage;
+          if (e.isUltraMythical) this.updateUltraBossPassives(e, dt, d);
           const focus = bossCtx.primary;
           const focusDist = focus.dist;
           const activeFighters = bossCtx.targets.filter((t) => t.dist <= 300);
@@ -5794,6 +5835,9 @@ export class GameEngine {
             e.x = res.x; e.y = res.y;
           } else if (e.attackTimer <= 0) {
             e.attackTimer = e.attackCooldown * (enraged ? 0.8 : 1);
+            if (e.isUltraMythical && e.ultraPassives?.includes('soul_siphon')) {
+              e.hp = Math.min(e.maxHp, e.hp + Math.round(e.maxHp * 0.025));
+            }
             if (bossCtx.isEqualRange) {
               // 2+ players at equal range: simultaneous randomized dual strike hitting BOTH!
               for (const t of bossCtx.targets) {
@@ -5819,7 +5863,10 @@ export class GameEngine {
             const bCol = isUltra ? (ULTRA_BOSS_CATALOG[e.ultraBossId ?? 'blob_annihilation'].accentColor) : e.archetype === 'boss_ignis' ? '#ff6a26' : e.archetype === 'boss_malakor' || e.archetype === 'boss_azathul' ? '#d978ff' : '#7ae868';
             const poisonDps = Math.max(3, Math.round(e.damage * 0.215));
 
-            if (e.bossPattern >= 8 && isUltra) {
+            if (isUltra && e.ultraActives?.length && (e.bossPattern % 2 === 1)) {
+              const techIdx = Math.floor(e.bossPattern / 2) % e.ultraActives.length;
+              this.executeUltraBossActiveTechnique(e, e.ultraActives[techIdx], focus, focusList, activeFighters, poisonDps);
+            } else if (e.bossPattern >= 8 && isUltra) {
               // 4 Exclusive Ultra Mythical Boss Patterns (2× Void Boss Power!)
               const ubDef = ULTRA_BOSS_CATALOG[e.ultraBossId ?? 'blob_annihilation'];
               if (e.bossPattern === 8) {
@@ -7384,6 +7431,250 @@ export class GameEngine {
     this.spawnFloat(x, y - 34, '☠ GIANT CHEST BOSS!', '#ff922b', 1.3);
   }
 
+  private updateUltraBossPassives(e: Enemy, dt: number, d: number) {
+    if (!e.ultraPassives?.length) return;
+    if ((e.ultraShieldTimer ?? 0) > 0) e.ultraShieldTimer = Math.max(0, (e.ultraShieldTimer ?? 0) - dt);
+    e.ultraPassiveTimer = (e.ultraPassiveTimer ?? 1.5) - dt;
+    const pSet = e.ultraPassives;
+
+    if (pSet.includes('soul_siphon') && d <= 340) {
+      e.hp = Math.min(e.maxHp, e.hp + e.maxHp * 0.008 * dt);
+    }
+    if (!this.isGuiUntargetable && !this.dead && !this.hasBuff('invis') && !this.hasBuff('team_invuln')) {
+      if (pSet.includes('mana_burn_field') && d <= 185) {
+        this.player.mana = Math.max(0, this.player.mana - this.player.maxMana * 0.04 * dt);
+      }
+      if (pSet.includes('gravity_well') && d <= 210 && d > 36 && this.player.dashTimer <= 0) {
+        const ang = Math.atan2(e.y - this.player.y, e.x - this.player.x);
+        const res = this.resolveSolidMove(this.player.x, this.player.y, Math.cos(ang) * 28 * dt, Math.sin(ang) * 28 * dt, 5, this.isMounted);
+        this.player.x = res.x; this.player.y = res.y;
+      }
+      if (pSet.includes('dread_presence') && d <= 210) {
+        this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 1.4);
+      }
+    }
+
+    if (e.ultraPassiveTimer > 0) return;
+    e.ultraPassiveTimer = 1.65;
+
+    if (pSet.includes('void_mirror') && (e.ultraShieldTimer ?? 0) <= 0 && Math.random() < 0.25) {
+      e.ultraShieldTimer = 3.0;
+      this.spawnFloat(e.x, e.y - 42, '🛡 MIRROR AEGIS!', '#e879f9', 1.1);
+    }
+    if (pSet.includes('frostbite_aura') && d <= 165 && !this.isGuiUntargetable) {
+      this.damagePlayer(Math.max(12, Math.round(e.damage * 0.22)));
+      this.applyPlayerAffliction({ kind: 'slowness', duration: 2.0 });
+      this.burstParticles(this.player.x, this.player.y - 6, '#7dd3fc', 6);
+    }
+    if (pSet.includes('inferno_aura') && d <= 165 && !this.isGuiUntargetable) {
+      this.damagePlayer(Math.max(14, Math.round(e.damage * 0.24)));
+      this.burstParticles(this.player.x, this.player.y - 6, '#ff6d00', 6);
+    }
+    if (pSet.includes('plague_miasma') && Math.random() < 0.48) {
+      this.groundZones.push({
+        id: this.nextEntityId++, kind: 'miasma', x: e.x, y: e.y,
+        radius: 44, life: 5.0, maxLife: 5.0, tickTimer: 0.4,
+        color: '#22c55e', accent: '#bbf7d0', damage: Math.max(10, Math.round(e.damage * 0.2)), poison: true
+      });
+    }
+    if (pSet.includes('storm_conduit') && d <= 290 && Math.random() < 0.72) {
+      this.telegraphs.push({
+        id: this.nextEntityId++, kind: 'void_beam', x: this.player.x, y: this.player.y,
+        radius: 30, timer: 0, duration: 0.78, color: '#fde047',
+        damage: Math.max(20, Math.round(e.damage * 0.45)), fromPlayer: false
+      });
+    }
+    if (pSet.includes('dread_presence') && d <= 195 && Math.random() < 0.35 && !this.isGuiUntargetable) {
+      this.applyPlayerAffliction({ kind: 'blindness', duration: 1.8 });
+    }
+  }
+
+  private executeUltraBossActiveTechnique(
+    e: Enemy,
+    techId: UltraBossActiveId,
+    focus: { x: number; y: number },
+    focusList: { x: number; y: number }[],
+    activeFighters: { x: number; y: number }[],
+    poisonDps: number
+  ) {
+    const def = ULTRA_ACTIVES[techId];
+    this.spawnFloat(e.x, e.y - 44, `☠ ${def.callout}`, def.color, 1.3);
+    this.addShake(0.28, 3.4);
+
+    switch (techId) {
+      case 'chrono_prison': {
+        for (const ft of focusList) {
+          this.telegraphs.push({
+            id: this.nextEntityId++, kind: 'boss_nova', x: ft.x, y: ft.y,
+            radius: 56, timer: 0, duration: 0.9, color: def.color,
+            damage: Math.round(e.damage * 1.15), fromPlayer: false,
+            affliction: { kind: 'slowness', duration: 4.5 }
+          });
+        }
+        break;
+      }
+      case 'volcanic_fissure_cross': {
+        for (let arm = 0; arm < 4; arm++) {
+          const a = (arm * Math.PI) / 2 + Math.PI / 4;
+          for (let st = 1; st <= 5; st++) {
+            this.telegraphs.push({
+              id: this.nextEntityId++, kind: 'meteor',
+              x: e.x + Math.cos(a) * st * 38, y: e.y + Math.sin(a) * st * 38,
+              radius: 26, timer: 0, duration: 0.65 + st * 0.14, color: def.color,
+              damage: Math.round(e.damage * 1.25), fromPlayer: false,
+              affliction: { kind: 'no_healing', duration: 4.0 }
+            });
+          }
+        }
+        break;
+      }
+      case 'serpent_gaze_cone': {
+        const baseA = Math.atan2(focus.y - e.y, focus.x - e.x);
+        for (let k = -4; k <= 4; k++) {
+          const a = baseA + k * 0.14;
+          this.projectiles.push({
+            id: this.nextEntityId++, fromPlayer: false, kind: 'spore',
+            x: e.x, y: e.y - 8, vx: Math.cos(a) * 155, vy: Math.sin(a) * 155,
+            damage: Math.round(e.damage * 0.85), crit: false, life: 2.1, maxLife: 2.1, radius: 5, color: def.color,
+            hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0,
+            affliction: { kind: 'slowness', duration: 4.5 }
+          });
+        }
+        break;
+      }
+      case 'twin_eclipse_blades': {
+        for (const ft of focusList) {
+          const ba = Math.atan2(ft.y - e.y, ft.x - e.x);
+          for (const off of [-0.28, 0, 0.28]) {
+            this.projectiles.push({
+              id: this.nextEntityId++, fromPlayer: false, kind: 'void_orb',
+              x: e.x, y: e.y - 8, vx: Math.cos(ba + off) * 175, vy: Math.sin(ba + off) * 175,
+              damage: Math.round(e.damage * 0.92), crit: false, life: 2.2, maxLife: 2.2, radius: 5.5, color: def.color,
+              hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0,
+              affliction: { kind: 'blindness', duration: 3.0 }
+            });
+          }
+        }
+        break;
+      }
+      case 'blood_tsunami': {
+        for (let k = 0; k < 16; k++) {
+          const a = (k / 16) * Math.PI * 2;
+          this.projectiles.push({
+            id: this.nextEntityId++, fromPlayer: false, kind: 'void_orb',
+            x: e.x, y: e.y - 8, vx: Math.cos(a) * 128, vy: Math.sin(a) * 128,
+            damage: Math.round(e.damage * 0.88), crit: false, life: 2.6, maxLife: 2.6, radius: 6, color: def.color,
+            hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0,
+            affliction: { kind: 'no_healing', duration: 5.0 }
+          });
+        }
+        break;
+      }
+      case 'cauldron_storm_hex': {
+        for (let i = 0; i < 6; i++) {
+          const tgt = activeFighters.length > 0 ? activeFighters[i % activeFighters.length] : focus;
+          this.telegraphs.push({
+            id: this.nextEntityId++, kind: 'void_beam',
+            x: tgt.x + (Math.random() - 0.5) * 90, y: tgt.y + (Math.random() - 0.5) * 90,
+            radius: 32, timer: 0, duration: 0.72 + i * 0.14, color: def.color,
+            damage: Math.round(e.damage * 1.05), fromPlayer: false,
+            affliction: { kind: 'silenced', duration: 2.0 }
+          });
+        }
+        break;
+      }
+      case 'abyssal_gravity_crush': {
+        this.telegraphs.push({
+          id: this.nextEntityId++, kind: 'boss_nova', x: e.x, y: e.y,
+          radius: 132, timer: 0, duration: 1.15, color: def.color,
+          damage: Math.round(e.damage * 1.38), fromPlayer: false,
+          affliction: { kind: 'dizziness', duration: 3.5 }
+        });
+        break;
+      }
+      case 'solar_judgement_pillars': {
+        for (let i = 0; i < 5; i++) {
+          const a = (i / 5) * Math.PI * 2 + this.time;
+          this.telegraphs.push({
+            id: this.nextEntityId++, kind: 'void_beam',
+            x: focus.x + Math.cos(a) * 58, y: focus.y + Math.sin(a) * 58,
+            radius: 36, timer: 0, duration: 0.8 + i * 0.12, color: def.color,
+            damage: Math.round(e.damage * 1.28), fromPlayer: false,
+            affliction: { kind: 'blindness', duration: 3.0 }
+          });
+        }
+        break;
+      }
+      case 'frost_shatter_nova': {
+        this.telegraphs.push({
+          id: this.nextEntityId++, kind: 'boss_nova', x: e.x, y: e.y,
+          radius: 112, timer: 0, duration: 0.95, color: def.color,
+          damage: Math.round(e.damage * 1.18), fromPlayer: false,
+          affliction: { kind: 'slowness', duration: 5.0 }
+        });
+        for (let k = 0; k < 12; k++) {
+          const a = (k / 12) * Math.PI * 2;
+          this.projectiles.push({
+            id: this.nextEntityId++, fromPlayer: false, kind: 'frost_shard',
+            x: e.x, y: e.y - 8, vx: Math.cos(a) * 165, vy: Math.sin(a) * 165,
+            damage: Math.round(e.damage * 0.8), crit: false, life: 2.0, maxLife: 2.0, radius: 4.5, color: '#bae6fd',
+            hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: true, lifeLeech: 0, pierce: 0,
+            affliction: { kind: 'slowness', duration: 3.5 }
+          });
+        }
+        break;
+      }
+      case 'scarab_plague_swarm': {
+        for (let k = 0; k < 14; k++) {
+          const a = (k / 14) * Math.PI * 2;
+          this.projectiles.push({
+            id: this.nextEntityId++, fromPlayer: false, kind: 'spore',
+            x: e.x, y: e.y - 6, vx: Math.cos(a) * 120, vy: Math.sin(a) * 120,
+            damage: Math.round(e.damage * 0.78), crit: false, life: 2.4, maxLife: 2.4, radius: 4.5, color: def.color,
+            hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0,
+            affliction: { kind: 'poison', duration: 6.0, poisonDps }
+          });
+        }
+        break;
+      }
+      case 'kaleidoscope_spiral': {
+        for (let k = 0; k < 18; k++) {
+          const a = (k / 18) * Math.PI * 2 + this.time * 2;
+          const cols = ['#a3e635', '#c084fc', '#38bdf8'];
+          this.projectiles.push({
+            id: this.nextEntityId++, fromPlayer: false, kind: 'void_orb',
+            x: e.x, y: e.y - 8, vx: Math.cos(a) * 145, vy: Math.sin(a) * 145,
+            damage: Math.round(e.damage * 0.82), crit: false, life: 2.3, maxLife: 2.3, radius: 4.8, color: cols[k % 3],
+            hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0,
+            affliction: { kind: 'dizziness', duration: 3.0 }
+          });
+        }
+        break;
+      }
+      case 'dimensional_rift_summon': {
+        const nearAdds = this.world.enemies.filter((o) => !o.dead && o.id !== e.id && !o.isUltraMythical && Math.hypot(o.x - e.x, o.y - e.y) < 300).length;
+        if (nearAdds < 6) {
+          for (let i = 0; i < 2; i++) {
+            const a = Math.random() * Math.PI * 2;
+            const sx = e.x + Math.cos(a) * 52, sy = e.y + Math.sin(a) * 52;
+            this.world.enemies.push({
+              id: this.nextEntityId++, archetype: 'void_stalker',
+              name: 'Mythical Rift Guard', level: e.level - 2, rarity: 'rare',
+              mods: ['Riftborn', 'Volatile'], territory: e.territory,
+              x: sx, y: sy, vx: 0, vy: 0, homeX: sx, homeY: sy,
+              hp: Math.round(e.maxHp * 0.045), maxHp: Math.round(e.maxHp * 0.045),
+              damage: Math.round(e.damage * 0.25), speed: 78, radius: 10,
+              aggroRange: 300, attackRange: 22, attackCooldown: 0.95, attackTimer: 0.35,
+              behavior: 'charge', animTimer: 0, hitFlash: 0, chillTimer: 0, igniteTimer: 0,
+              igniteDps: 0, shockTimer: 0, facing: 1, aiStateTimer: 0
+            });
+          }
+        }
+        break;
+      }
+    }
+  }
+
   private renderBloodTotem(ctx: CanvasRenderingContext2D, h: WorldHazard, cx: number, cy: number) {
     const sx = Math.round(h.x - cx), sy = Math.round(h.y - cy);
     const pct = h.active ? Math.min(1, h.charge / Math.max(0.01, h.maxCharge)) : 0;
@@ -8299,7 +8590,11 @@ export class GameEngine {
         ? {
             name: this.activeBoss.name, level: this.activeBoss.level,
             hp: Math.max(0, Math.round(this.activeBoss.hp)), maxHp: this.activeBoss.maxHp,
-            isElite: this.activeBoss.rarity === 'elite_boss'
+            isElite: this.activeBoss.rarity === 'elite_boss',
+            isUltra: !!this.activeBoss.isUltraMythical,
+            title: this.activeBoss.ultraTitle,
+            passives: this.activeBoss.ultraPassives?.map((pid) => ULTRA_PASSIVES[pid].short),
+            actives: this.activeBoss.ultraActives?.map((aid) => ULTRA_ACTIVES[aid].name)
           }
         : null,
       interactPrompt: this.nearestPrompt,
@@ -8342,9 +8637,8 @@ export class GameEngine {
           ? this.world.enemies.find((e) => e.id === this.activeUltraBossId && !e.dead && e.isUltraMythical)
           : undefined;
         if (ub) {
-          const def = ULTRA_BOSS_CATALOG[ub.ultraBossId ?? 'blob_annihilation'];
           return {
-            name: def.name, title: def.title, active: true,
+            name: ub.name, title: ub.ultraTitle || ULTRA_BOSS_CATALOG[ub.ultraBossId ?? 'blob_annihilation'].title, active: true,
             nextSpawnSec: 0, hpPct: Math.max(0, Math.min(100, (ub.hp / Math.max(1, ub.maxHp)) * 100))
           };
         }

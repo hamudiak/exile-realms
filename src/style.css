@@ -967,3 +967,40 @@ html, body {
   50% { transform: translate(5px, -4px); }
   100% { transform: translate(-2px, -2px); }
 }
+
+/* ============ Ultra Mythical Boss HUD Skill Badges ============ */
+#boss-skills-row {
+  display: flex; flex-wrap: wrap; gap: 5px; justify-content: center; margin-top: 4px;
+}
+.bs-pill {
+  font-size: 9.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+  letter-spacing: 0.3px; border: 1px solid;
+}
+.bs-pill.passive { background: rgba(67, 20, 7, 0.85); border-color: #fb923c; color: #fed7aa; }
+.bs-pill.active { background: rgba(59, 7, 100, 0.85); border-color: #e879f9; color: #f5d0fe; }
+.boss-tag.ultra {
+  background: linear-gradient(135deg, #9a3412, #dc2626) !important;
+  color: #fef08a !important;
+  border: 1px solid #facc15;
+}
+
+/* ============ Mythical Shop Live Dragon Model Previews ============ */
+.dragon-preview-stage {
+  position: relative; width: 100%; height: 118px;
+  border-radius: 8px; overflow: hidden;
+  border: 1.5px solid rgba(249, 115, 22, 0.45);
+  background: #060810; cursor: pointer;
+}
+.dragon-preview-canvas {
+  width: 100%; height: 100%; display: block;
+}
+.dp-badge {
+  position: absolute; top: 5px; left: 6px;
+  padding: 2px 6px; border-radius: 4px;
+  background: rgba(10, 12, 20, 0.8); border: 1px solid rgba(250, 204, 21, 0.5);
+  font-size: 8px; font-weight: 700; letter-spacing: 0.6px; color: #fde68a;
+  pointer-events: none;
+}
+@media (max-height: 540px), (pointer: coarse) {
+  .dragon-preview-stage { height: 92px; }
+}

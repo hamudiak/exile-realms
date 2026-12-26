@@ -1,5 +1,5 @@
 import { MAPS, MAP_ORDER, SAGA_INFO, TERRITORIES } from './biomes';
-import { DRAGONS, DRAGON_ORDER, MYTHICAL_GEAR_CATALOG, getDragonStats } from './dragons';
+import { DRAGONS, DRAGON_ORDER, MYTHICAL_GEAR_CATALOG, drawMountedDragon, getDragonStats } from './dragons';
 import { GameEngine, HudSnapshot } from './engine';
 import { CURRENCY_INFO, SUPPORT_GEMS } from './items';
 import { drawPoEClusterBackdrop, drawPoENodeFrame } from './passiveIcons';
@@ -68,6 +68,7 @@ export class GameUI {
   treeMoved = false;
   treeDragStart = { x: 0, y: 0 };
   private treeRafId = 0;
+  private shopPreviewRafId = 0;
 
   private hoveredStatusId: string | null = null;
   private lastStatusIcons: StatusIconInfo[] = [];
@@ -930,6 +931,7 @@ export class GameUI {
 
   closeModal() {
     if (this.treeRafId) { cancelAnimationFrame(this.treeRafId); this.treeRafId = 0; }
+    if (this.shopPreviewRafId) { cancelAnimationFrame(this.shopPreviewRafId); this.shopPreviewRafId = 0; }
     this.activeModal = null; this.selectedCurrency = null; this.engine.paused = false;
     this.engine.keys.clear(); this.engine.mouse.downL = false; this.engine.mouse.downR = false;
     const win = this.modalBackdrop.querySelector('.modal-window');
@@ -1162,11 +1164,26 @@ export class GameUI {
     if (snap.boss) {
       bh.classList.remove('hidden');
       const tag = document.getElementById('boss-tag')!;
-      tag.textContent = snap.boss.isElite ? 'ELITE BOSS' : 'BOSS'; tag.classList.toggle('mini', !snap.boss.isElite);
+      tag.textContent = snap.boss.isUltra ? 'ULTRA MYTHICAL' : snap.boss.isElite ? 'ELITE BOSS' : 'BOSS';
+      tag.classList.toggle('mini', !snap.boss.isElite && !snap.boss.isUltra);
+      tag.classList.toggle('ultra', !!snap.boss.isUltra);
       document.getElementById('boss-title')!.textContent = snap.boss.name;
       document.getElementById('boss-level')!.textContent = `Lv. ${snap.boss.level}`;
       document.getElementById('boss-bar-fill')!.style.width = `${(snap.boss.hp / Math.max(1, snap.boss.maxHp)) * 100}%`;
-      document.getElementById('boss-hp-text')!.textContent = `${snap.boss.hp} / ${snap.boss.maxHp}`;
+      document.getElementById('boss-hp-text')!.textContent = `${snap.boss.hp.toLocaleString()} / ${snap.boss.maxHp.toLocaleString()}`;
+      const sr = document.getElementById('boss-skills-row');
+      if (sr) {
+        if (snap.boss.isUltra && ((snap.boss.passives?.length ?? 0) > 0 || (snap.boss.actives?.length ?? 0) > 0)) {
+          sr.classList.remove('hidden');
+          sr.innerHTML = [
+            ...(snap.boss.passives ?? []).map((p) => `<span class="bs-pill passive">Passive: ${p}</span>`),
+            ...(snap.boss.actives ?? []).map((a) => `<span class="bs-pill active">Active: ${a}</span>`)
+          ].join('');
+        } else {
+          sr.classList.add('hidden');
+          sr.innerHTML = '';
+        }
+      }
     } else bh.classList.add('hidden');
 
     const ip = document.getElementById('interact-prompt')!;
@@ -1215,6 +1232,7 @@ export class GameUI {
 
   private renderModal() {
     if (this.treeRafId) { cancelAnimationFrame(this.treeRafId); this.treeRafId = 0; }
+    if (this.shopPreviewRafId) { cancelAnimationFrame(this.shopPreviewRafId); this.shopPreviewRafId = 0; }
     this.hideTooltip(); this.modalBody.innerHTML = ''; this.modalBody.scrollTop = 0;
     if (this.activeModal === 'bag') this.renderBagModal();
     else if (this.activeModal === 'tree') this.renderTreeModal();
@@ -1435,7 +1453,7 @@ export class GameUI {
   private renderShopModal() {
     const have = this.engine.currency.crypton ?? 0;
     this.modalTitle.textContent = 'Mythical Crypton Shop';
-    this.modalSubtitle.textContent = 'Crypton drops 100% (50–200) from Ultra Mythical Bosses (1/hour • shared with team!)';
+    this.modalSubtitle.textContent = 'Crypton drops 100% (50–200) from Ultra Mythical Bosses (every 10 minutes • unique per map • shared with team!)';
 
     const topBar = document.createElement('div');
     topBar.style.cssText = 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;';
@@ -1460,6 +1478,7 @@ export class GameUI {
 
     const grid = document.createElement('div'); grid.className = 'shop-grid';
     if (this.shopTab === 'dragons') {
+      const previews: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; dragonId: (typeof DRAGON_ORDER)[number]; hovered: boolean }[] = [];
       DRAGON_ORDER.forEach((did) => {
         const def = DRAGONS[did];
         const ownedInstances = this.engine.ownedMounts.filter((m) => m.dragonId === did);
@@ -1467,6 +1486,10 @@ export class GameUI {
         const card = document.createElement('div');
         card.className = `shop-card ${ownedInstances.length ? 'owned' : ''}`;
         card.innerHTML = `
+          <div class="dragon-preview-stage" style="border-color:${def.glowColor}66">
+            <canvas class="dragon-preview-canvas" width="220" height="118"></canvas>
+            <span class="dp-badge">LIVE MODEL</span>
+          </div>
           <div class="shop-card-head">
             <div class="item-icon"></div>
             <div><div class="shop-name" style="color:${def.glowColor}">${def.name}</div><div class="shop-tag">${def.styleTag}</div></div>
@@ -1476,6 +1499,14 @@ export class GameUI {
           <div style="font-size:10px;color:#fde68a"><b>[LMB] ${def.skill1.name}:</b> ${def.skill1.cooldown}s CD • 20% MP</div>
           <div style="font-size:10px;color:#fed7aa"><b>[RMB/Q] ${def.skill2.name}:</b> ${def.skill2.cooldown}s CD • 35% MP</div>
         `;
+        const pCanvas = card.querySelector('.dragon-preview-canvas') as HTMLCanvasElement;
+        const pCtx = pCanvas.getContext('2d')!;
+        const entry = { canvas: pCanvas, ctx: pCtx, dragonId: did, hovered: false };
+        previews.push(entry);
+        const stage = card.querySelector('.dragon-preview-stage')!;
+        stage.addEventListener('mouseenter', () => { entry.hovered = true; });
+        stage.addEventListener('mouseleave', () => { entry.hovered = false; });
+        stage.addEventListener('touchstart', () => { entry.hovered = !entry.hovered; }, { passive: true });
         card.querySelector('.item-icon')!.appendChild(this.iconEl(`mount_${did}`));
         const buyBtn = document.createElement('button');
         buyBtn.className = have >= def.priceCrypton ? 'btn-primary' : 'btn-secondary';
@@ -1498,6 +1529,52 @@ export class GameUI {
         });
         grid.appendChild(card);
       });
+
+      const startMs = performance.now();
+      const animatePreviews = (now: number) => {
+        if (this.activeModal !== 'shop' || this.shopTab !== 'dragons') {
+          this.shopPreviewRafId = 0;
+          return;
+        }
+        const t = (now - startMs) / 1000;
+        for (const p of previews) {
+          const c = p.ctx;
+          const w = p.canvas.width, h = p.canvas.height;
+          c.clearRect(0, 0, w, h);
+
+          // Themed showcase glow backdrop
+          const bgCol = p.dragonId === 'nemesis_dragon'
+            ? 'rgba(14, 165, 233, 0.28)'
+            : p.dragonId === 'inferno_dragon'
+            ? 'rgba(245, 158, 11, 0.28)'
+            : 'rgba(255, 82, 27, 0.30)';
+          const grad = c.createRadialGradient(w * 0.48, h * 0.56, 8, w * 0.48, h * 0.56, 98);
+          grad.addColorStop(0, bgCol);
+          grad.addColorStop(1, 'rgba(6, 8, 16, 0.96)');
+          c.fillStyle = grad;
+          c.fillRect(0, 0, w, h);
+
+          // Engraved pedestal ring
+          c.save();
+          c.strokeStyle = DRAGONS[p.dragonId].glowColor + '55';
+          c.lineWidth = 1.5;
+          c.beginPath();
+          c.ellipse(w * 0.48, h * 0.84, 58, 12, 0, 0, Math.PI * 2);
+          c.stroke();
+          c.restore();
+
+          // Render exact animated 3D-shaded dragon model (periodically flares breath or on hover/tap!)
+          const breathOn = p.hovered || (t % 4.6) > 3.5;
+          const tailWhip = p.hovered ? 0.6 : 0;
+          c.save();
+          c.translate(w * 0.46, h * 0.72);
+          c.scale(1.62, 1.62);
+          drawMountedDragon(c, 0, 0, 0, t, p.dragonId, 1, true, tailWhip, breathOn, 0, '#d93848');
+          c.restore();
+        }
+        this.shopPreviewRafId = requestAnimationFrame(animatePreviews);
+      };
+      this.shopPreviewRafId = requestAnimationFrame(animatePreviews);
     } else if (this.shopTab === 'skills') {
       SKILL_ORDER.filter((sid) => !!SKILLS[sid].mythicShopCost).forEach((sid) => {
         const def = SKILLS[sid];
