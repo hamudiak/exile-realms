@@ -7765,12 +7765,12 @@ export class GameEngine {
       });
     }
 
-    // Remote Multiplayer Players (outlines: flashing red warning, bold red enemy, unique team color, cyan PvPvE shield)
+    // Remote Multiplayer Players (ground players on pixel canvas; mounted dragons render in native HD on #overlay-canvas!)
     for (const rp of this.net.remotePlayers.values()) {
-      const cullPad = rp.mountedDragonId ? 96 : 40;
-      if (!rp.alive || rp.x < cx - cullPad || rp.x > cx + this.logicalW + cullPad || rp.y < cy - cullPad || rp.y > cy + this.logicalH + cullPad) continue;
+      if (rp.mountedDragonId) continue;
+      if (!rp.alive || rp.x < cx - 40 || rp.x > cx + this.logicalW + 40 || rp.y < cy - 40 || rp.y > cy + this.logicalH + 40) continue;
       drawList.push({
-        y: rp.mountedDragonId ? rp.y + 10000 : rp.y,
+        y: rp.y,
         draw: () => {
           const walkFrame = rp.moving ? Math.floor(rp.anim) % 4 : 0;
           const spr = this.sprites.hero[rp.facing][walkFrame];
@@ -7797,44 +7797,29 @@ export class GameEngine {
             ctx.strokeStyle = outlineCol;
             ctx.lineWidth = lw;
             ctx.beginPath();
-            if (rp.mountedDragonId) {
-              ctx.ellipse(dx, dy + 4, 24, 12, 0, 0, Math.PI * 2);
-            } else {
-              ctx.ellipse(dx, dy - 7, 10, 12, 0, 0, Math.PI * 2);
-            }
+            ctx.ellipse(dx, dy - 7, 10, 12, 0, 0, Math.PI * 2);
             ctx.stroke();
           }
           if (rp.pvpProtected) {
             ctx.strokeStyle = 'rgba(90, 230, 255, 0.85)';
             ctx.lineWidth = 1.4;
             ctx.beginPath();
-            ctx.arc(dx, dy - 9, rp.mountedDragonId ? 24 : 14, 0, Math.PI * 2);
+            ctx.arc(dx, dy - 9, 14, 0, Math.PI * 2);
             ctx.stroke();
           }
           if (rp.hitFlash > 0) ctx.filter = 'brightness(2.3)';
-          if (rp.mountedDragonId) {
-            const fallbackAng = rp.facing === 1 ? Math.PI : rp.facing === 2 ? 0 : rp.facing === 3 ? -Math.PI / 2 : Math.PI / 2;
-            const dragonAng = rp.dragonBreathing ? (rp.dragonBreathAngle ?? rp.moveAngle ?? fallbackAng) : (rp.moveAngle ?? fallbackAng);
-            const dragonFaceLeft = rp.dragonBreathing
-              ? (Math.abs(Math.cos(dragonAng)) > 0.08 ? Math.cos(dragonAng) < 0 : rp.faceLeft)
-              : rp.faceLeft;
-            drawMountedDragon(
-              ctx, dx, dy, dragonAng, this.time, rp.mountedDragonId, rp.mountLevel ?? 1,
-              rp.moving, rp.dragonTailWhip ?? 0, !!rp.dragonBreathing, rp.dragonBreathAngle ?? dragonAng,
-              rp.teamColor || '#38bdf8', dragonFaceLeft
-            );
-          } else {
-            ctx.drawImage(spr, dx - Math.round(spr.width / 2), dy - spr.height + 3);
-          }
+          ctx.drawImage(spr, dx - Math.round(spr.width / 2), dy - spr.height + 3);
           ctx.restore();
         }
       });
     }
 
-    // Alive Hero (breathing scale + directional lean + 4-frame stride + bow recoil + team/shield outline!)
-    drawList.push({
-      y: this.isMounted && this.getEquippedMount() ? this.player.y + 10000 : this.player.y,
-      draw: () => {
+    // Alive Hero (breathing scale + directional lean + 4-frame stride + bow recoil; mounted dragon renders in native HD!)
+    const localEqMount = this.isMounted ? this.getEquippedMount() : null;
+    if (!localEqMount) {
+      drawList.push({
+        y: this.player.y,
+        draw: () => {
         for (const a of this.afterimages) {
           const spr = this.sprites.hero[a.facing][0];
           ctx.save(); ctx.globalAlpha = (a.life / a.maxLife) * 0.45;
@@ -7914,24 +7899,9 @@ export class GameEngine {
           ctx.restore();
         }
         if (this.player.hitFlash > 0) ctx.filter = 'brightness(2.4)';
-        const eqMount = this.isMounted ? this.getEquippedMount() : null;
-        if (eqMount) {
-          const breathing = !!this.dragonBreathState?.active;
-          const breathAng = this.dragonBreathState?.angle ?? this.playerMoveAngle;
-          const dragonAng = breathing ? breathAng : this.playerMoveAngle;
-          const dragonFaceLeft = breathing
-            ? (Math.abs(Math.cos(breathAng)) > 0.08 ? Math.cos(breathAng) < 0 : this.playerFaceLeft)
-            : this.playerFaceLeft;
-          drawMountedDragon(
-            ctx, dx, dy, dragonAng, this.time, eqMount.dragonId, eqMount.level, moving,
-            this.dragonTailWhipTimer, breathing, breathAng,
-            this.net.teamColor || '#d93848', dragonFaceLeft
-          );
-        } else {
-          ctx.translate(dx, dy);
-          ctx.transform(portalScaleX, 0, lean, portalScaleY, 0, 0);
-          ctx.drawImage(spr, -Math.round(spr.width / 2), -spr.height + 1);
-        }
+        ctx.translate(dx, dy);
+        ctx.transform(portalScaleX, 0, lean, portalScaleY, 0, 0);
+        ctx.drawImage(spr, -Math.round(spr.width / 2), -spr.height + 1);
         ctx.restore();
 
         if (this.tempestTimer > 0) {
@@ -7939,7 +7909,8 @@ export class GameEngine {
           ctx.beginPath(); ctx.ellipse(Math.round(this.player.x - cx), Math.round(this.player.y - cy - 3), 18, 11, 0, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
         }
       }
-    });
+      });
+    }
 
     drawList.sort((a, b) => a.y - b.y);
     for (const item of drawList) item.draw();
@@ -7947,12 +7918,6 @@ export class GameEngine {
     const dnState = this.getDayNightState();
     if (this.threeEnemies.isActive()) {
       this.threeEnemies.render(this.world.enemies, cx, cy, this.logicalW, this.logicalH, this.time, this.lastFrameDt, dnState.nightIntensity, this.mobileMode);
-    }
-
-    // Falling 3D Dragon Abomination / Cataclysm / Maelstrom Targeted Strikes!
-    for (const st of this.dragonStrikes) {
-      if (st.timer < 0) continue;
-      drawDragonSkillStrike(ctx, Math.round(st.x - cx), Math.round(st.y - cy), st.timer / st.duration, st.dragonId);
     }
 
     // Mobile-only aim indicator & closest-threat lock reticle (never shown on desktop PC!)
@@ -8051,7 +8016,137 @@ export class GameEngine {
     const curT = TERRITORIES[getTerritoryAt(this.world, this.player.x, this.player.y)];
     if (curT.tintOverlay) { ctx.fillStyle = curT.tintOverlay; ctx.fillRect(0, 0, this.logicalW, this.logicalH); }
 
-    // 8. NATIVE HD OVERLAY PASS — Razor-sharp Inter/Cinzel typography!
+    // 8. NATIVE HD OVERLAY PASS — Razor-sharp HD Dragons, Strikes & Inter/Cinzel typography!
+    const hdScaleX = this.cssW / this.logicalW;
+    const hdScaleY = this.cssH / this.logicalH;
+
+    // 8a. Native HD Mounted Dragons (local + remote, naturally soaring above terrain, props & 3D ground enemies!)
+    const hdDragons: Array<{
+      y: number;
+      draw: () => void;
+    }> = [];
+    for (const rp of this.net.remotePlayers.values()) {
+      if (!rp.alive || !rp.mountedDragonId) continue;
+      const cullPad = 96;
+      if (rp.x < cx - cullPad || rp.x > cx + this.logicalW + cullPad || rp.y < cy - cullPad || rp.y > cy + this.logicalH + cullPad) continue;
+      hdDragons.push({
+        y: rp.y,
+        draw: () => {
+          const fallbackAng = rp.facing === 1 ? Math.PI : rp.facing === 2 ? 0 : rp.facing === 3 ? -Math.PI / 2 : Math.PI / 2;
+          const dragonAng = rp.dragonBreathing ? (rp.dragonBreathAngle ?? rp.moveAngle ?? fallbackAng) : (rp.moveAngle ?? fallbackAng);
+          const dragonFaceLeft = rp.dragonBreathing
+            ? (Math.abs(Math.cos(dragonAng)) > 0.08 ? Math.cos(dragonAng) < 0 : rp.faceLeft)
+            : rp.faceLeft;
+          const flaggedByMe = this.net.flaggedByMe.has(rp.id);
+          const flaggedMe = this.net.flaggedMe.has(rp.id);
+          const isAlly = this.net.allies.has(rp.id);
+          let outlineCol: string | null = null;
+          let lw = 2;
+          if (flaggedMe && Math.sin(this.time * 16) > 0) { outlineCol = '#ff2244'; lw = 2.6; }
+          else if (flaggedByMe) { outlineCol = '#e61c34'; lw = 2.5; }
+          else if (rp.teamColor) { outlineCol = rp.teamColor; lw = 2.2; }
+          else if (isAlly) { outlineCol = '#4ade80'; lw = 2.0; }
+
+          octx.save();
+          octx.translate(toScreenX(rp.x), toScreenY(rp.y));
+          octx.scale(hdScaleX, hdScaleY);
+          if (outlineCol) {
+            octx.strokeStyle = outlineCol;
+            octx.lineWidth = lw;
+            octx.beginPath(); octx.ellipse(0, 6, 25, 12, 0, 0, Math.PI * 2); octx.stroke();
+          }
+          if (rp.pvpProtected) {
+            octx.strokeStyle = 'rgba(90, 230, 255, 0.85)';
+            octx.lineWidth = 1.5;
+            octx.beginPath(); octx.arc(0, -10, 25, 0, Math.PI * 2); octx.stroke();
+          }
+          if (rp.hitFlash > 0) octx.filter = 'brightness(2.2)';
+          drawMountedDragon(
+            octx, 0, 0, dragonAng, this.time, rp.mountedDragonId!, rp.mountLevel ?? 1,
+            rp.moving, rp.dragonTailWhip ?? 0, !!rp.dragonBreathing, rp.dragonBreathAngle ?? dragonAng,
+            rp.teamColor || '#38bdf8', dragonFaceLeft
+          );
+          octx.restore();
+        }
+      });
+    }
+    if (!this.dead && localEqMount) {
+      hdDragons.push({
+        y: this.player.y,
+        draw: () => {
+          const moving = Math.hypot(this.player.vx, this.player.vy) > 5;
+          const breathing = !!this.dragonBreathState?.active;
+          const breathAng = this.dragonBreathState?.angle ?? this.playerMoveAngle;
+          const dragonAng = breathing ? breathAng : this.playerMoveAngle;
+          const dragonFaceLeft = breathing
+            ? (Math.abs(Math.cos(breathAng)) > 0.08 ? Math.cos(breathAng) < 0 : this.playerFaceLeft)
+            : this.playerFaceLeft;
+
+          octx.save();
+          octx.translate(toScreenX(this.player.x), toScreenY(this.player.y + 2));
+          octx.scale(hdScaleX, hdScaleY);
+          if (this.net.teamColor) {
+            octx.strokeStyle = this.net.teamColor;
+            octx.lineWidth = 2;
+            octx.beginPath(); octx.ellipse(0, 6, 25, 12, 0, 0, Math.PI * 2); octx.stroke();
+          }
+          if (this.pvpProtectTimer > 0 || this.isGuiUntargetable) {
+            const pulse = 0.72 + Math.sin(this.time * 6) * 0.22;
+            octx.strokeStyle = this.isGuiUntargetable ? `rgba(56, 189, 248, ${pulse.toFixed(2)})` : 'rgba(90, 230, 255, 0.85)';
+            octx.lineWidth = this.isGuiUntargetable ? 2.2 : 1.5;
+            octx.beginPath(); octx.arc(0, -10, this.isGuiUntargetable ? 26 + Math.sin(this.time * 4) * 1.4 : 25, 0, Math.PI * 2); octx.stroke();
+          }
+          if (this.hasBuff('team_invuln')) {
+            octx.strokeStyle = '#fde047';
+            octx.lineWidth = 2.6;
+            octx.beginPath(); octx.arc(0, -10, 28 + Math.sin(this.time * 9) * 1.6, 0, Math.PI * 2); octx.stroke();
+          } else if (this.player.shield > 0) {
+            octx.strokeStyle = this.hasBuff('reflect_shield') ? '#c084fc' : this.hasBuff('bulwark_shield') ? '#fbbf24' : '#22d3ee';
+            octx.lineWidth = 2;
+            octx.beginPath(); octx.arc(0, -10, 26, 0, Math.PI * 2); octx.stroke();
+          }
+          if (this.hasBuff('threat_ward') || this.hasBuff('hazard_ward')) {
+            octx.strokeStyle = this.hasBuff('threat_ward') ? 'rgba(232, 121, 249, 0.78)' : 'rgba(45, 212, 191, 0.78)';
+            octx.lineWidth = 1.4;
+            octx.setLineDash([4, 3]);
+            octx.beginPath(); octx.ellipse(0, 6, 29, 14, 0, 0, Math.PI * 2); octx.stroke();
+            octx.setLineDash([]);
+          }
+          if (this.hasBuff('invis')) octx.globalAlpha = 0.34;
+          else if (this.isGuiUntargetable) octx.globalAlpha = 0.72;
+          if (this.serverPortalFx) {
+            const p = Math.max(0, Math.min(1, 1 - this.serverPortalFx.timer / this.serverPortalFx.maxTimer));
+            if (this.serverPortalFx.phase === 'out') {
+              octx.globalAlpha = Math.max(0.05, 1 - p * 0.95);
+              octx.scale(1 - p * 0.55, 1 + p * 0.35);
+            } else {
+              octx.globalAlpha = Math.max(0.15, p);
+              octx.scale(0.45 + p * 0.55, 1.35 - p * 0.35);
+            }
+          }
+          if (this.player.hitFlash > 0) octx.filter = 'brightness(2.2)';
+          drawMountedDragon(
+            octx, 0, 0, dragonAng, this.time, localEqMount.dragonId, localEqMount.level, moving,
+            this.dragonTailWhipTimer, breathing, breathAng,
+            this.net.teamColor || '#d93848', dragonFaceLeft
+          );
+          octx.restore();
+        }
+      });
+    }
+    hdDragons.sort((a, b) => a.y - b.y);
+    for (const d of hdDragons) d.draw();
+
+    // 8b. Falling HD Dragon Abomination / Cataclysm / Maelstrom Targeted Strikes!
+    for (const st of this.dragonStrikes) {
+      if (st.timer < 0) continue;
+      octx.save();
+      octx.translate(toScreenX(st.x), toScreenY(st.y));
+      octx.scale(hdScaleX, hdScaleY);
+      drawDragonSkillStrike(octx, 0, 0, st.timer / st.duration, st.dragonId);
+      octx.restore();
+    }
+
     octx.textAlign = 'center';
     octx.textBaseline = 'middle';
 
