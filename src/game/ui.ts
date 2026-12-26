@@ -1427,7 +1427,7 @@ export class GameUI {
     const shards = this.engine.currency.void_shard ?? 0;
     const voidLv = MAPS[this.engine.world.id]?.bossLevel ?? 6;
     const mb = document.createElement('div'); mb.className = 'map-mod-bar';
-    mb.innerHTML = `<div><div style="font-weight:700;color:#7dd3fc">Active Realm: Server #${this.engine.serverShard} • Persistent Shared 10× Map</div><div style="font-size:10.5px;color:#d97aff">Random Void Breach in ${nm}m ${String(ns).padStart(2, '0')}s • Void Scales to Map Lv.${voidLv} • 5% Shard Drop in Maps</div></div><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn-primary" id="btn-force-void" style="background:linear-gradient(180deg,#8b34cc,#521882);border-color:#e06bff">Open Void Breach (${shards}/100 Void Shards)</button></div>`;
+    mb.innerHTML = `<div><div style="font-weight:700;color:#7dd3fc">Active Realm: Server #${this.engine.serverShard} • Persistent Shared 10× Map</div><div style="font-size:10.5px;color:#d97aff">Random Void Breach in ${nm}m ${String(ns).padStart(2, '0')}s • Void Scales to Map Lv.${voidLv} • Shards: 10% (3–5) Mobs • 25% (10–50) Bosses</div></div><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn-primary" id="btn-force-void" style="background:linear-gradient(180deg,#8b34cc,#521882);border-color:#e06bff">Open Void Breach (${shards}/100 Void Shards)</button></div>`;
     this.modalBody.appendChild(mb);
     mb.querySelector('#btn-force-void')!.addEventListener('click', () => { if (this.engine.triggerVoidBreach(true)) this.closeModal(); });
   }

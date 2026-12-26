@@ -969,7 +969,7 @@ export class GameEngine {
     if (forceCostShards) {
       if ((this.currency.void_shard ?? 0) < 100) {
         this.onToast(
-          `Requires 100 Void Shards (${this.currency.void_shard ?? 0}/100) — 5% drop from map enemies & chests.`,
+          `Requires 100 Void Shards (${this.currency.void_shard ?? 0}/100) — 10% (3–5) from mobs, 25% (10–50) from Bosses.`,
           'void'
         );
         return false;
@@ -1746,7 +1746,7 @@ export class GameEngine {
         this.audio.playLoot('rare');
         this.burstParticles(p.x, p.y - 6, '#ffe066', 14);
         this.dropLootAt(p.x, p.y, this.level + (MAPS[this.world.id].levelRange[0] - 1) * 0.5, 2, true);
-        this.tryDropVoidShard(p.x, p.y);
+        this.tryDropVoidShard(p.x, p.y, false);
         return;
       }
       if (p.type.startsWith('shrine_') && !p.used) {
@@ -1821,16 +1821,19 @@ export class GameEngine {
     this.onStateChange();
   }
 
-  private tryDropVoidShard(x: number, y: number) {
+  private tryDropVoidShard(x: number, y: number, isBoss = false) {
     if (this.world.id === 'void_sanctum') return;
-    if (Math.random() < 0.05) {
+    const chance = isBoss ? 0.25 : 0.1;
+    if (Math.random() < chance) {
+      const amt = isBoss ? 10 + Math.floor(Math.random() * 41) : 3 + Math.floor(Math.random() * 3);
       const a = Math.random() * Math.PI * 2;
       this.groundLoot.push({
         id: this.nextEntityId++, kind: 'currency',
         x, y, z: 5, vz: 66, vx: Math.cos(a) * 24, vy: Math.sin(a) * 24,
-        currency: 'void_shard', amount: 1, label: 'Void Shard',
-        color: '#d97aff', beamColor: '#c026d3', life: 90, landedTimer: 0
+        currency: 'void_shard', amount: amt, label: `${amt}× Void Shards`,
+        color: '#d97aff', beamColor: isBoss ? '#e879f9' : '#c026d3', life: 90, landedTimer: 0
       });
+      this.audio.playLoot('currency');
     }
   }
 
@@ -1974,8 +1977,8 @@ export class GameEngine {
       f.charges = Math.min(f.max, f.charges + 1);
     }
 
-    // 5% Void Shard drop from map enemies (100 shards open a Void Breach Portal)
-    this.tryDropVoidShard(e.x, e.y);
+    // Void Shard drop: 10% (3-5) from normal units, 25% (10-50) from bosses/elite bosses!
+    this.tryDropVoidShard(e.x, e.y, isMini || isElite);
 
     // Volatile Core death threat: forces players to dodge dangerous bursts!
     if (e.mods.includes('Volatile') || (isMini && Math.random() < 0.45)) {

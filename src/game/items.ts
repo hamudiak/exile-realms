@@ -41,7 +41,7 @@ export const CURRENCY_INFO: Record<
   void_shard: {
     name: 'Void Shard',
     short: 'Void Shard',
-    desc: 'Dropped from map enemies & chests (5% chance). Collect 100 Void Shards to open a Void Breach Portal.',
+    desc: '10% drop (3–5) from mobs & chests • 25% drop (10–50) from Bosses. Collect 100 to open a Void Breach.',
     iconKey: 'orb_void_shard'
   }
 };
