@@ -282,25 +282,76 @@ export function canAllocateNode(id: string, allocated: Set<string>): boolean {
   return node.connections.some((cid) => allocated.has(cid));
 }
 
-export const STAT_DISPLAY_LABELS: Record<string, (v: number) => string> = {
-  maxHp: (v) => `+${v} Maximum Life`,
-  maxMana: (v) => `+${v} Maximum Mana`,
-  physDmg: (v) => `+${v} Physical Damage`,
-  fireDmg: (v) => `+${v} Fire Damage`,
-  coldDmg: (v) => `+${v} Cold Damage`,
-  lightDmg: (v) => `+${v} Lightning Damage`,
-  attackSpeed: (v) => `+${v}% Attack Speed`,
-  critChance: (v) => `+${v}% Critical Strike Chance`,
-  moveSpeed: (v) => `+${v}% Movement Speed`,
-  armor: (v) => `+${v} Armour`,
-  eleResist: (v) => `+${v}% Elemental Resistance`,
-  lifeOnKill: (v) => `+${v} Life on Kill`,
-  itemRarity: (v) => `+${v}% Item Rarity`,
-  manaRegen: (v) => `+${v} Mana Regen / sec`,
-  lifeRegen: (v) => `+${v} Life Regen / sec`,
-  extraProj: (v) => `+${v} Extra Projectiles`,
-  aoeScale: (v) => `+${v}% Area of Effect`,
-  cooldownRed: (v) => `+${v}% Cooldown Recovery`,
-  lifeLeech: (v) => `+${v}% Life Leech`,
-  vaalChargeRate: (v) => `+${v}% Vaal Charge Rate`
+export function findShortestPathToNode(targetId: string, allocated: Set<string>): string[] {
+  if (allocated.has(targetId) || !PASSIVE_MAP[targetId]) return [];
+  const visited = new Set<string>(allocated);
+  const parent: Record<string, string | null> = {};
+  const queue: string[] = [];
+
+  for (const id of allocated) {
+    const node = PASSIVE_MAP[id];
+    if (!node) continue;
+    for (const cid of node.connections) {
+      if (!visited.has(cid) && PASSIVE_MAP[cid]) {
+        visited.add(cid);
+        parent[cid] = null;
+        queue.push(cid);
+      }
+    }
+  }
+
+  let found = false;
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (cur === targetId) {
+      found = true;
+      break;
+    }
+    const node = PASSIVE_MAP[cur];
+    if (!node) continue;
+    for (const cid of node.connections) {
+      if (!visited.has(cid) && PASSIVE_MAP[cid]) {
+        visited.add(cid);
+        parent[cid] = cur;
+        queue.push(cid);
+      }
+    }
+  }
+
+  if (!found) return [];
+  const path: string[] = [];
+  let cur: string | null = targetId;
+  while (cur !== null) {
+    path.push(cur);
+    cur = parent[cur] ?? null;
+  }
+  path.reverse();
+  return path;
+}
+
+export const STAT_META: Record<string, { label: string; suffix: string }> = {
+  maxHp: { label: 'Maximum Life', suffix: '' },
+  maxMana: { label: 'Maximum Mana', suffix: '' },
+  physDmg: { label: 'Physical Damage', suffix: '' },
+  fireDmg: { label: 'Fire Damage', suffix: '' },
+  coldDmg: { label: 'Cold Damage', suffix: '' },
+  lightDmg: { label: 'Lightning Damage', suffix: '' },
+  attackSpeed: { label: 'Attack Speed', suffix: '%' },
+  critChance: { label: 'Critical Strike Chance', suffix: '%' },
+  moveSpeed: { label: 'Movement Speed', suffix: '%' },
+  armor: { label: 'Armour', suffix: '' },
+  eleResist: { label: 'Elemental Resistance', suffix: '%' },
+  lifeOnKill: { label: 'Life on Kill', suffix: '' },
+  itemRarity: { label: 'Item Rarity', suffix: '%' },
+  manaRegen: { label: 'Mana Regen', suffix: '/s' },
+  lifeRegen: { label: 'Life Regen', suffix: '/s' },
+  extraProj: { label: 'Extra Projectiles', suffix: '' },
+  aoeScale: { label: 'Area of Effect', suffix: '%' },
+  cooldownRed: { label: 'Cooldown Recovery', suffix: '%' },
+  lifeLeech: { label: 'Life Leech', suffix: '%' },
+  vaalChargeRate: { label: 'Vaal Charge Rate', suffix: '%' }
 };
+
+export const STAT_DISPLAY_LABELS: Record<string, (v: number) => string> = Object.fromEntries(
+  Object.entries(STAT_META).map(([k, m]) => [k, (v: number) => `+${v}${m.suffix} ${m.label}`])
+);

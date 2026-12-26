@@ -12,6 +12,139 @@ function octagonPath(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: n
   ctx.closePath();
 }
 
+function drawClusterWheel(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  outerR: number,
+  innerR: number,
+  spokes: number,
+  tint: string
+) {
+  ctx.save();
+  ctx.translate(cx, cy);
+
+  // Subtle carved brass wheel rings
+  ctx.strokeStyle = tint + '33';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath(); ctx.arc(0, 0, outerR, 0, Math.PI * 2); ctx.stroke();
+
+  ctx.strokeStyle = tint + '22';
+  ctx.lineWidth = 6;
+  ctx.beginPath(); ctx.arc(0, 0, outerR - 5, 0, Math.PI * 2); ctx.stroke();
+
+  ctx.strokeStyle = tint + '2e';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.arc(0, 0, innerR, 0, Math.PI * 2); ctx.stroke();
+
+  // Radial antique spokes + rivets
+  for (let i = 0; i < spokes; i++) {
+    const a = (i * Math.PI * 2) / spokes;
+    ctx.strokeStyle = tint + '20';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * innerR, Math.sin(a) * innerR);
+    ctx.lineTo(Math.cos(a) * outerR, Math.sin(a) * outerR);
+    ctx.stroke();
+
+    ctx.fillStyle = tint + '44';
+    ctx.beginPath();
+    ctx.arc(Math.cos(a) * outerR, Math.sin(a) * outerR, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawWingCrest(
+  ctx: CanvasRenderingContext2D,
+  title: string,
+  sub: string,
+  cx: number,
+  cy: number,
+  color: string
+) {
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.font = '700 13.5px Cinzel, Georgia, serif';
+  const w = Math.max(150, ctx.measureText(title).width + 38);
+
+  // Subtle dark plaque
+  ctx.fillStyle = 'rgba(8, 10, 18, 0.58)';
+  ctx.beginPath();
+  ctx.roundRect(cx - w / 2, cy - 17, w, 34, 6);
+  ctx.fill();
+  ctx.strokeStyle = color + '55';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = color;
+  ctx.globalAlpha = 0.92;
+  ctx.fillText(title, cx, cy - 1);
+
+  ctx.font = '600 9px Inter, sans-serif';
+  ctx.fillStyle = '#cbd5e1';
+  ctx.globalAlpha = 0.72;
+  ctx.fillText(sub, cx, cy + 11.5);
+  ctx.restore();
+}
+
+export function drawPoEClusterBackdrop(ctx: CanvasRenderingContext2D, time: number) {
+  // 3 Cosmic colored wing nebulae
+  const nebulae: [number, number, number, string][] = [
+    [205, -125, 215, 'rgba(34, 197, 94, 0.10)'],
+    [-205, -125, 215, 'rgba(59, 130, 246, 0.11)'],
+    [0, 210, 205, 'rgba(239, 68, 68, 0.11)']
+  ];
+  for (const [nx, ny, nr, col] of nebulae) {
+    const g = ctx.createRadialGradient(nx, ny, 10, nx, ny, nr);
+    g.addColorStop(0, col);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(nx, ny, nr, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // Carved bronze Cluster Wheels behind each ascendancy wing
+  drawClusterWheel(ctx, 212, -122, 162, 72, 12, '#4ee083');
+  drawClusterWheel(ctx, -212, -122, 162, 72, 12, '#5ea8ff');
+  drawClusterWheel(ctx, 0, 212, 152, 66, 12, '#f0645b');
+
+  // Slowly rotating central Atlas Astrolabe around Origin (0,0)
+  ctx.save();
+  ctx.translate(0, 0);
+  ctx.rotate(time * 0.04);
+  ctx.strokeStyle = 'rgba(224, 185, 106, 0.22)';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.arc(0, 0, 68, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = 'rgba(224, 185, 106, 0.14)';
+  ctx.setLineDash([6, 8]);
+  ctx.beginPath(); ctx.arc(0, 0, 96, 0, Math.PI * 2); ctx.stroke();
+  ctx.setLineDash([]);
+  for (let i = 0; i < 12; i++) {
+    const a = (i * Math.PI) / 6;
+    ctx.strokeStyle = i % 3 === 0 ? 'rgba(245, 210, 106, 0.34)' : 'rgba(224, 185, 106, 0.14)';
+    ctx.lineWidth = i % 3 === 0 ? 1.8 : 1;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * 58, Math.sin(a) * 58);
+    ctx.lineTo(Math.cos(a) * (i % 3 === 0 ? 78 : 70), Math.sin(a) * (i % 3 === 0 ? 78 : 70));
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Outer engraved compass axes
+  ctx.save();
+  ctx.strokeStyle = 'rgba(224, 185, 106, 0.08)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(0, 0, 345, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  // Framed Wing Crest Banners
+  drawWingCrest(ctx, 'DEADEYE', 'RANGER • BOW & SPEED', 228, -290, '#4ee083');
+  drawWingCrest(ctx, 'ELEMENTALIST', 'WITCH • SPELLS & MANA', -228, -290, '#5ea8ff');
+  drawWingCrest(ctx, 'JUGGERNAUT', 'MARAUDER • LIFE & ARMOUR', 0, 376, '#f0645b');
+}
+
 export function drawPassiveIcon(
   ctx: CanvasRenderingContext2D,
   icon: PassiveIconId,
@@ -19,358 +152,557 @@ export function drawPassiveIcon(
   cy: number,
   r: number,
   main: string,
-  accent: string
+  accent: string,
+  allocated = true
 ) {
   ctx.save();
   ctx.translate(cx, cy);
-  ctx.strokeStyle = main;
-  ctx.fillStyle = main;
-  ctx.lineWidth = Math.max(1.2, r * 0.14);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  const s = r * 0.62;
+  // Soft emblem shadow for crisp figure-ground pop
+  ctx.shadowColor = 'rgba(0,0,0,0.85)';
+  ctx.shadowBlur = 4;
+  ctx.shadowOffsetY = 1;
+
+  const s = r * 0.66;
+  const muted = !allocated;
+  const metal = muted ? '#94a3b8' : '#e2e8f0';
+  const gold = muted ? '#b09a68' : '#f8d97c';
 
   switch (icon) {
     case 'atlas_star': {
-      // PoE Atlas 8-point compass star
+      const g = ctx.createRadialGradient(0, 0, 1, 0, 0, s * 1.1);
+      g.addColorStop(0, '#fff7d6');
+      g.addColorStop(0.45, '#f5c754');
+      g.addColorStop(1, '#9c6a1e');
+      ctx.fillStyle = g;
       ctx.beginPath();
       for (let i = 0; i < 8; i++) {
         const a = (i * Math.PI) / 4 - Math.PI / 2;
-        const rad = i % 2 === 0 ? s * 1.15 : s * 0.45;
-        const x = Math.cos(a) * rad, y = Math.sin(a) * rad;
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        const rad = i % 2 === 0 ? s * 1.16 : s * 0.42;
+        if (i === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+        else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
       }
       ctx.closePath();
       ctx.fill();
-      ctx.fillStyle = accent;
-      ctx.beginPath(); ctx.arc(0, 0, s * 0.25, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#fff5cf';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+      ctx.fillStyle = '#0e1320';
+      ctx.beginPath(); ctx.arc(0, 0, s * 0.24, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#67e8f9';
+      ctx.beginPath(); ctx.arc(0, 0, s * 0.14, 0, Math.PI * 2); ctx.fill();
       break;
     }
     case 'bow_arrow': {
-      // Curved bow + arrow
+      // Bowstring
+      ctx.strokeStyle = '#dbeafe';
+      ctx.lineWidth = Math.max(1, r * 0.06);
       ctx.beginPath();
-      ctx.arc(-s * 0.25, 0, s * 0.85, -1.1, 1.1);
+      ctx.moveTo(-s * 0.18, -s * 0.85);
+      ctx.lineTo(-s * 0.65, 0);
+      ctx.lineTo(-s * 0.18, s * 0.85);
       ctx.stroke();
-      ctx.strokeStyle = accent;
-      ctx.lineWidth = Math.max(1, r * 0.08);
+      // Recurve wooden/gold limbs
+      ctx.strokeStyle = gold;
+      ctx.lineWidth = Math.max(1.8, r * 0.16);
       ctx.beginPath();
-      ctx.moveTo(-s * 0.25 + Math.cos(-1.1) * s * 0.85, Math.sin(-1.1) * s * 0.85);
-      ctx.lineTo(-s * 0.25 + Math.cos(1.1) * s * 0.85, Math.sin(1.1) * s * 0.85);
+      ctx.arc(-s * 0.35, 0, s * 0.88, -1.2, 1.2);
       ctx.stroke();
+      // Glowing arrow shaft + emerald fletching
       ctx.strokeStyle = main;
-      ctx.lineWidth = Math.max(1.2, r * 0.13);
-      ctx.beginPath(); ctx.moveTo(-s * 0.9, 0); ctx.lineTo(s * 0.95, 0); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(s * 0.65, -s * 0.28); ctx.lineTo(s, 0); ctx.lineTo(s * 0.65, s * 0.28); ctx.stroke();
+      ctx.lineWidth = Math.max(1.4, r * 0.12);
+      ctx.beginPath(); ctx.moveTo(-s * 0.82, 0); ctx.lineTo(s * 0.88, 0); ctx.stroke();
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.moveTo(s * 0.98, 0); ctx.lineTo(s * 0.56, -s * 0.28); ctx.lineTo(s * 0.68, 0); ctx.lineTo(s * 0.56, s * 0.28);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#6ee7b7';
+      ctx.lineWidth = Math.max(1, r * 0.09);
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.72, 0); ctx.lineTo(-s * 0.92, -s * 0.22);
+      ctx.moveTo(-s * 0.72, 0); ctx.lineTo(-s * 0.92, s * 0.22);
+      ctx.stroke();
       break;
     }
     case 'wing_boot': {
-      // Boot silhouette + swept wing
+      const g = ctx.createLinearGradient(0, -s * 0.7, 0, s * 0.7);
+      g.addColorStop(0, gold);
+      g.addColorStop(1, '#7c531c');
+      ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.moveTo(-s * 0.45, -s * 0.6);
-      ctx.lineTo(s * 0.05, -s * 0.6);
-      ctx.lineTo(s * 0.05, s * 0.2);
-      ctx.lineTo(s * 0.85, s * 0.35);
-      ctx.lineTo(s * 0.85, s * 0.72);
-      ctx.lineTo(-s * 0.45, s * 0.72);
+      ctx.moveTo(-s * 0.35, -s * 0.62);
+      ctx.lineTo(s * 0.18, -s * 0.62);
+      ctx.lineTo(s * 0.18, s * 0.18);
+      ctx.lineTo(s * 0.88, s * 0.38);
+      ctx.lineTo(s * 0.88, s * 0.72);
+      ctx.lineTo(-s * 0.38, s * 0.72);
       ctx.closePath();
       ctx.fill();
-      ctx.strokeStyle = accent;
-      ctx.beginPath();
-      ctx.moveTo(-s * 0.4, -s * 0.1);
-      ctx.lineTo(-s * 0.95, -s * 0.55);
-      ctx.moveTo(-s * 0.4, s * 0.15);
-      ctx.lineTo(-s * 0.88, -s * 0.15);
+      ctx.strokeStyle = '#fef3c7';
+      ctx.lineWidth = 0.8;
       ctx.stroke();
+      // Swept emerald/white speed wing
+      ctx.fillStyle = muted ? '#a7f3d0' : '#6ee7b7';
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.25, -s * 0.22);
+      ctx.lineTo(-s * 0.98, -s * 0.68);
+      ctx.lineTo(-s * 0.68, -s * 0.15);
+      ctx.lineTo(-s * 0.92, s * 0.05);
+      ctx.lineTo(-s * 0.25, s * 0.2);
+      ctx.closePath();
+      ctx.fill();
       break;
     }
     case 'eagle_eye': {
-      // Crosshair eye
+      const g = ctx.createRadialGradient(0, 0, 1, 0, 0, s * 0.9);
+      g.addColorStop(0, '#ecfdf5');
+      g.addColorStop(0.5, main);
+      g.addColorStop(1, '#064e3b');
+      ctx.fillStyle = g;
       ctx.beginPath();
       ctx.moveTo(-s, 0);
       ctx.quadraticCurveTo(0, -s * 0.82, s, 0);
       ctx.quadraticCurveTo(0, s * 0.82, -s, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = gold;
+      ctx.lineWidth = Math.max(1.2, r * 0.1);
       ctx.stroke();
-      ctx.fillStyle = accent;
-      ctx.beginPath(); ctx.arc(0, 0, s * 0.32, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#0d1018';
-      ctx.beginPath(); ctx.arc(0, 0, s * 0.14, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#07140f';
+      ctx.beginPath(); ctx.arc(0, 0, s * 0.25, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fffbeb';
+      ctx.beginPath(); ctx.arc(-s * 0.09, -s * 0.09, s * 0.1, 0, Math.PI * 2); ctx.fill();
+      // Crosshair ticks
+      ctx.strokeStyle = gold;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.9); ctx.lineTo(0, -s * 0.56);
+      ctx.moveTo(0, s * 0.56); ctx.lineTo(0, s * 0.9);
+      ctx.stroke();
       break;
     }
     case 'heart_arrow': {
-      // Heart pierced by diagonal arrow
+      const g = ctx.createRadialGradient(-s * 0.2, -s * 0.25, 1, 0, 0, s);
+      g.addColorStop(0, '#fda4af');
+      g.addColorStop(0.45, '#e11d48');
+      g.addColorStop(1, '#6b0f26');
+      ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.moveTo(0, s * 0.72);
-      ctx.bezierCurveTo(-s * 0.95, s * 0.2, -s * 0.9, -s * 0.65, 0, -s * 0.22);
-      ctx.bezierCurveTo(s * 0.9, -s * 0.65, s * 0.95, s * 0.2, 0, s * 0.72);
+      ctx.moveTo(0, s * 0.74);
+      ctx.bezierCurveTo(-s * 0.95, s * 0.2, -s * 0.92, -s * 0.68, 0, -s * 0.22);
+      ctx.bezierCurveTo(s * 0.92, -s * 0.68, s * 0.95, s * 0.2, 0, s * 0.74);
       ctx.fill();
-      ctx.strokeStyle = accent;
-      ctx.beginPath(); ctx.moveTo(-s * 0.9, s * 0.75); ctx.lineTo(s * 0.9, -s * 0.75); ctx.stroke();
+      ctx.strokeStyle = gold;
+      ctx.lineWidth = Math.max(1.4, r * 0.12);
+      ctx.beginPath(); ctx.moveTo(-s * 0.92, s * 0.72); ctx.lineTo(s * 0.88, -s * 0.72); ctx.stroke();
+      ctx.fillStyle = '#fef3c7';
+      ctx.beginPath();
+      ctx.moveTo(s * 0.96, -s * 0.8); ctx.lineTo(s * 0.55, -s * 0.72); ctx.lineTo(s * 0.84, -s * 0.42);
+      ctx.closePath();
+      ctx.fill();
       break;
     }
     case 'twin_daggers': {
       for (const dir of [-1, 1]) {
         ctx.save();
         ctx.scale(dir, 1);
+        const bg = ctx.createLinearGradient(-s * 0.8, -s * 0.8, s * 0.3, s * 0.3);
+        bg.addColorStop(0, '#f8fafc');
+        bg.addColorStop(0.55, metal);
+        bg.addColorStop(1, '#475569');
+        ctx.fillStyle = bg;
         ctx.beginPath();
-        ctx.moveTo(-s * 0.75, -s * 0.75);
-        ctx.lineTo(s * 0.55, s * 0.45);
-        ctx.lineTo(s * 0.25, s * 0.65);
+        ctx.moveTo(-s * 0.85, -s * 0.85);
+        ctx.lineTo(s * 0.45, s * 0.25);
+        ctx.lineTo(s * 0.18, s * 0.52);
         ctx.closePath();
         ctx.fill();
-        ctx.strokeStyle = accent;
-        ctx.beginPath(); ctx.moveTo(s * 0.15, s * 0.15); ctx.lineTo(s * 0.78, s * 0.78); ctx.stroke();
+        // Crossguard + pommel
+        ctx.strokeStyle = gold;
+        ctx.lineWidth = Math.max(1.6, r * 0.13);
+        ctx.beginPath();
+        ctx.moveTo(s * 0.02, s * 0.58); ctx.lineTo(s * 0.55, s * 0.05);
+        ctx.stroke();
+        ctx.strokeStyle = '#92400e';
+        ctx.beginPath(); ctx.moveTo(s * 0.32, s * 0.32); ctx.lineTo(s * 0.78, s * 0.78); ctx.stroke();
         ctx.restore();
       }
       break;
     }
     case 'wind_cyclone': {
-      // Swirling wind spirals
-      ctx.strokeStyle = main;
+      ctx.lineWidth = Math.max(1.8, r * 0.14);
       for (let i = 0; i < 3; i++) {
-        ctx.beginPath();
         const a0 = (i * Math.PI * 2) / 3;
-        ctx.arc(Math.cos(a0) * s * 0.2, Math.sin(a0) * s * 0.2, s * 0.68, a0, a0 + 1.9);
+        ctx.strokeStyle = i === 0 ? '#a7f3d0' : main;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a0) * s * 0.18, Math.sin(a0) * s * 0.18, s * 0.72, a0, a0 + 2.1);
         ctx.stroke();
       }
-      ctx.fillStyle = accent;
-      ctx.beginPath(); ctx.arc(0, 0, s * 0.24, 0, Math.PI * 2); ctx.fill();
+      const cg = ctx.createRadialGradient(0, 0, 1, 0, 0, s * 0.35);
+      cg.addColorStop(0, '#ecfdf5');
+      cg.addColorStop(1, main);
+      ctx.fillStyle = cg;
+      ctx.beginPath(); ctx.arc(0, 0, s * 0.3, 0, Math.PI * 2); ctx.fill();
       break;
     }
     case 'triple_volley': {
-      // Three fanned arrows
-      for (const ang of [-0.42, 0, 0.42]) {
+      for (const [idx, ang] of ([-0.45, 0, 0.45] as const).entries()) {
         ctx.save();
         ctx.rotate(ang - Math.PI / 2);
-        ctx.beginPath(); ctx.moveTo(-s * 0.78, 0); ctx.lineTo(s * 0.85, 0); ctx.stroke();
-        ctx.strokeStyle = accent;
-        ctx.beginPath(); ctx.moveTo(s * 0.5, -s * 0.22); ctx.lineTo(s * 0.9, 0); ctx.lineTo(s * 0.5, s * 0.22); ctx.stroke();
-        ctx.strokeStyle = main;
+        ctx.strokeStyle = idx === 1 ? '#fef08a' : gold;
+        ctx.lineWidth = Math.max(1.4, r * 0.11);
+        ctx.beginPath(); ctx.moveTo(-s * 0.8, 0); ctx.lineTo(s * 0.72, 0); ctx.stroke();
+        ctx.fillStyle = idx === 1 ? '#6ee7b7' : main;
+        ctx.beginPath();
+        ctx.moveTo(s * 0.98, 0); ctx.lineTo(s * 0.5, -s * 0.24); ctx.lineTo(s * 0.62, 0); ctx.lineTo(s * 0.5, s * 0.24);
+        ctx.closePath();
+        ctx.fill();
         ctx.restore();
       }
       break;
     }
     case 'falcon': {
-      // Spread raptor wings
+      const g = ctx.createLinearGradient(0, -s * 0.8, 0, s * 0.8);
+      g.addColorStop(0, '#fef08a');
+      g.addColorStop(0.5, '#eab308');
+      g.addColorStop(1, '#854d0e');
+      ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.moveTo(0, -s * 0.55);
-      ctx.quadraticCurveTo(s * 0.55, -s * 0.9, s * 1.05, -s * 0.25);
-      ctx.lineTo(s * 0.45, s * 0.1);
-      ctx.lineTo(s * 0.2, s * 0.75);
-      ctx.lineTo(0, s * 0.35);
-      ctx.lineTo(-s * 0.2, s * 0.75);
-      ctx.lineTo(-s * 0.45, s * 0.1);
-      ctx.lineTo(-s * 1.05, -s * 0.25);
-      ctx.quadraticCurveTo(-s * 0.55, -s * 0.9, 0, -s * 0.55);
+      ctx.moveTo(0, -s * 0.62);
+      ctx.quadraticCurveTo(s * 0.58, -s * 0.98, s * 1.06, -s * 0.22);
+      ctx.lineTo(s * 0.48, s * 0.12);
+      ctx.lineTo(s * 0.26, s * 0.82);
+      ctx.lineTo(0, s * 0.36);
+      ctx.lineTo(-s * 0.26, s * 0.82);
+      ctx.lineTo(-s * 0.48, s * 0.12);
+      ctx.lineTo(-s * 1.06, -s * 0.22);
+      ctx.quadraticCurveTo(-s * 0.58, -s * 0.98, 0, -s * 0.62);
       ctx.closePath();
       ctx.fill();
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath(); ctx.arc(0, -s * 0.18, s * 0.14, 0, Math.PI * 2); ctx.fill();
       break;
     }
     case 'iron_shield': {
-      // PoE Heraldic tower shield
+      const g = ctx.createLinearGradient(-s * 0.7, -s * 0.8, s * 0.7, s * 0.8);
+      g.addColorStop(0, '#e2e8f0');
+      g.addColorStop(0.45, '#64748b');
+      g.addColorStop(1, '#1e293b');
+      ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.moveTo(0, -s * 0.88);
-      ctx.lineTo(s * 0.78, -s * 0.55);
-      ctx.lineTo(s * 0.68, s * 0.22);
-      ctx.lineTo(0, s * 0.9);
-      ctx.lineTo(-s * 0.68, s * 0.22);
-      ctx.lineTo(-s * 0.78, -s * 0.55);
+      ctx.moveTo(0, -s * 0.92);
+      ctx.lineTo(s * 0.82, -s * 0.56);
+      ctx.lineTo(s * 0.7, s * 0.24);
+      ctx.lineTo(0, s * 0.94);
+      ctx.lineTo(-s * 0.7, s * 0.24);
+      ctx.lineTo(-s * 0.82, -s * 0.56);
       ctx.closePath();
       ctx.fill();
-      ctx.strokeStyle = accent;
+      ctx.strokeStyle = gold;
+      ctx.lineWidth = Math.max(1.3, r * 0.1);
+      ctx.stroke();
+      // Heraldic crimson cross
+      ctx.strokeStyle = muted ? '#94a3b8' : '#ef4444';
+      ctx.lineWidth = Math.max(1.6, r * 0.14);
       ctx.beginPath();
-      ctx.moveTo(0, -s * 0.62); ctx.lineTo(0, s * 0.62);
-      ctx.moveTo(-s * 0.45, -s * 0.12); ctx.lineTo(s * 0.45, -s * 0.12);
+      ctx.moveTo(0, -s * 0.6); ctx.lineTo(0, s * 0.64);
+      ctx.moveTo(-s * 0.48, -s * 0.1); ctx.lineTo(s * 0.48, -s * 0.1);
       ctx.stroke();
       break;
     }
     case 'blood_chalice': {
-      // Blood drop over goblet rim
-      ctx.fillStyle = main;
+      const g = ctx.createRadialGradient(-s * 0.22, -s * 0.1, 1, 0, s * 0.1, s);
+      g.addColorStop(0, '#fca5a5');
+      g.addColorStop(0.4, '#dc2626');
+      g.addColorStop(1, '#5c0c18');
+      ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.moveTo(0, -s * 0.9);
-      ctx.bezierCurveTo(s * 0.82, -s * 0.05, s * 0.72, s * 0.78, 0, s * 0.85);
-      ctx.bezierCurveTo(-s * 0.72, s * 0.78, -s * 0.82, -s * 0.05, 0, -s * 0.9);
+      ctx.moveTo(0, -s * 0.92);
+      ctx.bezierCurveTo(s * 0.86, -s * 0.04, s * 0.74, s * 0.82, 0, s * 0.9);
+      ctx.bezierCurveTo(-s * 0.74, s * 0.82, -s * 0.86, -s * 0.04, 0, -s * 0.92);
       ctx.fill();
-      ctx.fillStyle = accent;
-      ctx.beginPath(); ctx.ellipse(-s * 0.22, s * 0.05, s * 0.14, s * 0.3, -0.3, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#fecaca';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+      ctx.fillStyle = '#fff1f2';
+      ctx.beginPath(); ctx.ellipse(-s * 0.24, s * 0.05, s * 0.14, s * 0.32, -0.25, 0, Math.PI * 2); ctx.fill();
       break;
     }
     case 'granite_plate': {
-      // Heavy breastplate cuirass
+      const g = ctx.createLinearGradient(-s, -s, s, s);
+      g.addColorStop(0, '#cbd5e1');
+      g.addColorStop(0.5, '#64748b');
+      g.addColorStop(1, '#1e293b');
+      ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.moveTo(-s * 0.55, -s * 0.82);
+      ctx.moveTo(-s * 0.56, -s * 0.84);
       ctx.lineTo(-s * 0.2, -s * 0.58);
       ctx.lineTo(s * 0.2, -s * 0.58);
-      ctx.lineTo(s * 0.55, -s * 0.82);
-      ctx.lineTo(s * 0.88, -s * 0.38);
-      ctx.lineTo(s * 0.62, s * 0.78);
-      ctx.lineTo(-s * 0.62, s * 0.78);
-      ctx.lineTo(-s * 0.88, -s * 0.38);
+      ctx.lineTo(s * 0.56, -s * 0.84);
+      ctx.lineTo(s * 0.9, -s * 0.34);
+      ctx.lineTo(s * 0.6, s * 0.8);
+      ctx.lineTo(-s * 0.6, s * 0.8);
+      ctx.lineTo(-s * 0.9, -s * 0.34);
       ctx.closePath();
       ctx.fill();
-      ctx.strokeStyle = accent;
-      ctx.beginPath(); ctx.moveTo(-s * 0.42, 0); ctx.lineTo(s * 0.42, 0); ctx.moveTo(0, -s * 0.45); ctx.lineTo(0, s * 0.55); ctx.stroke();
+      ctx.strokeStyle = gold;
+      ctx.lineWidth = Math.max(1.2, r * 0.09);
+      ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-s * 0.44, 0.05); ctx.lineTo(s * 0.44, 0.05); ctx.moveTo(0, -s * 0.46); ctx.lineTo(0, s * 0.6); ctx.stroke();
       break;
     }
     case 'vaal_gem': {
-      // Iconic crimson Vaal facet crystal
+      const g = ctx.createLinearGradient(-s * 0.6, -s, s * 0.6, s);
+      g.addColorStop(0, '#fecaca');
+      g.addColorStop(0.35, '#ef4444');
+      g.addColorStop(0.75, '#991b1b');
+      g.addColorStop(1, '#450a0a');
+      ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.moveTo(0, -s * 0.98);
-      ctx.lineTo(s * 0.68, -s * 0.22);
-      ctx.lineTo(s * 0.48, s * 0.85);
-      ctx.lineTo(-s * 0.48, s * 0.85);
-      ctx.lineTo(-s * 0.68, -s * 0.22);
+      ctx.moveTo(0, -s * 1.0);
+      ctx.lineTo(s * 0.72, -s * 0.2);
+      ctx.lineTo(s * 0.5, s * 0.88);
+      ctx.lineTo(-s * 0.5, s * 0.88);
+      ctx.lineTo(-s * 0.72, -s * 0.2);
       ctx.closePath();
       ctx.fill();
-      ctx.strokeStyle = accent;
+      ctx.strokeStyle = '#fde68a';
+      ctx.lineWidth = Math.max(1.2, r * 0.09);
+      ctx.stroke();
+      // Facet edges
+      ctx.strokeStyle = '#fecaca';
+      ctx.lineWidth = 0.9;
       ctx.beginPath();
-      ctx.moveTo(0, -s * 0.95); ctx.lineTo(0, s * 0.82);
-      ctx.moveTo(-s * 0.64, -s * 0.2); ctx.lineTo(s * 0.64, -s * 0.2);
+      ctx.moveTo(0, -s * 0.96); ctx.lineTo(0, s * 0.84);
+      ctx.moveTo(-s * 0.68, -s * 0.18); ctx.lineTo(s * 0.68, -s * 0.18);
       ctx.stroke();
       break;
     }
     case 'jugg_helm': {
-      // Horned Juggernaut helm
+      // Swept iron/gold horns
+      ctx.strokeStyle = gold;
+      ctx.lineWidth = Math.max(2, r * 0.17);
       ctx.beginPath();
-      ctx.moveTo(-s * 0.55, -s * 0.25);
-      ctx.quadraticCurveTo(0, -s * 0.95, s * 0.55, -s * 0.25);
-      ctx.lineTo(s * 0.62, s * 0.72);
-      ctx.lineTo(0, s * 0.9);
-      ctx.lineTo(-s * 0.62, s * 0.72);
+      ctx.moveTo(-s * 0.42, -s * 0.28); ctx.quadraticCurveTo(-s * 1.05, -s * 0.48, -s * 0.92, -s * 0.96);
+      ctx.moveTo(s * 0.42, -s * 0.28); ctx.quadraticCurveTo(s * 1.05, -s * 0.48, s * 0.92, -s * 0.96);
+      ctx.stroke();
+      // Obsidian plated helm
+      const g = ctx.createLinearGradient(-s * 0.6, -s * 0.7, s * 0.6, s * 0.8);
+      g.addColorStop(0, '#94a3b8');
+      g.addColorStop(0.5, '#334155');
+      g.addColorStop(1, '#0f172a');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.56, -s * 0.24);
+      ctx.quadraticCurveTo(0, -s * 0.94, s * 0.56, -s * 0.24);
+      ctx.lineTo(s * 0.62, s * 0.74);
+      ctx.lineTo(0, s * 0.92);
+      ctx.lineTo(-s * 0.62, s * 0.74);
       ctx.closePath();
       ctx.fill();
-      // Horns
-      ctx.strokeStyle = accent;
-      ctx.beginPath();
-      ctx.moveTo(-s * 0.5, -s * 0.35); ctx.quadraticCurveTo(-s * 1.0, -s * 0.55, -s * 0.92, -s * 0.95);
-      ctx.moveTo(s * 0.5, -s * 0.35); ctx.quadraticCurveTo(s * 1.0, -s * 0.55, s * 0.92, -s * 0.95);
+      ctx.strokeStyle = gold;
+      ctx.lineWidth = 1;
       ctx.stroke();
-      ctx.fillStyle = '#120a0d';
-      ctx.fillRect(-s * 0.38, -s * 0.02, s * 0.76, s * 0.2);
+      // Visor + glowing crimson eyes
+      ctx.fillStyle = '#09090b';
+      ctx.fillRect(-s * 0.4, -s * 0.04, s * 0.8, s * 0.22);
+      ctx.fillStyle = '#f87171';
+      ctx.fillRect(-s * 0.28, s * 0.02, s * 0.16, s * 0.1);
+      ctx.fillRect(s * 0.12, s * 0.02, s * 0.16, s * 0.1);
       break;
     }
     case 'titan_heart': {
+      const g = ctx.createRadialGradient(-s * 0.2, -s * 0.2, 2, 0, 0, s);
+      g.addColorStop(0, '#fef08a');
+      g.addColorStop(0.35, '#ef4444');
+      g.addColorStop(1, '#7f1d1d');
+      ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.moveTo(0, s * 0.85);
-      ctx.bezierCurveTo(-s * 1.0, s * 0.2, -s * 0.95, -s * 0.78, 0, -s * 0.22);
-      ctx.bezierCurveTo(s * 0.95, -s * 0.78, s * 1.0, s * 0.2, 0, s * 0.85);
+      ctx.moveTo(0, s * 0.88);
+      ctx.bezierCurveTo(-s * 1.02, s * 0.2, -s * 0.96, -s * 0.8, 0, -s * 0.22);
+      ctx.bezierCurveTo(s * 0.96, -s * 0.8, s * 1.02, s * 0.2, 0, s * 0.88);
       ctx.fill();
-      ctx.fillStyle = accent;
-      ctx.beginPath(); ctx.arc(0, s * 0.06, s * 0.25, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = gold;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
       break;
     }
     case 'fortune_crown': {
+      const g = ctx.createLinearGradient(0, -s * 0.8, 0, s * 0.65);
+      g.addColorStop(0, '#fef9c3');
+      g.addColorStop(0.55, '#eab308');
+      g.addColorStop(1, '#92400e');
+      ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.moveTo(-s * 0.82, s * 0.62);
-      ctx.lineTo(-s * 0.9, -s * 0.4);
-      ctx.lineTo(-s * 0.35, s * 0.05);
-      ctx.lineTo(0, -s * 0.75);
-      ctx.lineTo(s * 0.35, s * 0.05);
-      ctx.lineTo(s * 0.9, -s * 0.4);
-      ctx.lineTo(s * 0.82, s * 0.62);
+      ctx.moveTo(-s * 0.86, s * 0.62);
+      ctx.lineTo(-s * 0.94, -s * 0.44);
+      ctx.lineTo(-s * 0.36, s * 0.06);
+      ctx.lineTo(0, -s * 0.8);
+      ctx.lineTo(s * 0.36, s * 0.06);
+      ctx.lineTo(s * 0.94, -s * 0.44);
+      ctx.lineTo(s * 0.86, s * 0.62);
       ctx.closePath();
       ctx.fill();
-      ctx.fillStyle = accent;
+      ctx.strokeStyle = '#fff7d6';
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+      // Royal gems
+      ctx.fillStyle = '#38bdf8';
       ctx.beginPath(); ctx.arc(0, s * 0.3, s * 0.16, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath(); ctx.arc(-s * 0.48, s * 0.34, s * 0.11, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(s * 0.48, s * 0.34, s * 0.11, 0, Math.PI * 2); ctx.fill();
       break;
     }
     case 'lightning_bolt': {
+      const g = ctx.createLinearGradient(-s * 0.3, -s, s * 0.3, s);
+      g.addColorStop(0, '#f0f9ff');
+      g.addColorStop(0.45, '#38bdf8');
+      g.addColorStop(1, '#1d4ed8');
+      ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.moveTo(s * 0.18, -s * 0.95);
-      ctx.lineTo(-s * 0.58, s * 0.05);
-      ctx.lineTo(s * 0.02, s * 0.05);
-      ctx.lineTo(-s * 0.2, s * 0.98);
-      ctx.lineTo(s * 0.62, -s * 0.12);
+      ctx.moveTo(s * 0.2, -s * 0.98);
+      ctx.lineTo(-s * 0.62, s * 0.06);
+      ctx.lineTo(s * 0.02, s * 0.06);
+      ctx.lineTo(-s * 0.22, s * 1.0);
+      ctx.lineTo(s * 0.64, -s * 0.12);
       ctx.lineTo(s * 0.02, -s * 0.12);
       ctx.closePath();
       ctx.fill();
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
       break;
     }
     case 'mana_well': {
-      // Glowing flask / crescent mana basin
-      ctx.beginPath(); ctx.arc(0, s * 0.1, s * 0.68, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = accent;
-      ctx.beginPath(); ctx.arc(-s * 0.18, -s * 0.1, s * 0.24, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = main;
-      ctx.beginPath(); ctx.moveTo(-s * 0.3, -s * 0.82); ctx.lineTo(s * 0.3, -s * 0.82); ctx.stroke();
+      // Flask neck
+      ctx.fillStyle = gold;
+      ctx.fillRect(-s * 0.26, -s * 0.88, s * 0.52, s * 0.26);
+      // Glowing sapphire orb
+      const g = ctx.createRadialGradient(-s * 0.22, -s * 0.05, 1, 0, s * 0.15, s * 0.8);
+      g.addColorStop(0, '#bae6fd');
+      g.addColorStop(0.4, '#2563eb');
+      g.addColorStop(1, '#1e3a8a');
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(0, s * 0.16, s * 0.68, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = gold;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.fillStyle = '#e0f2fe';
+      ctx.beginPath(); ctx.arc(-s * 0.2, -s * 0.05, s * 0.16, 0, Math.PI * 2); ctx.fill();
       break;
     }
     case 'pyre_frost': {
-      // Dual flame & ice shard
-      ctx.fillStyle = '#ff8a3d';
+      // Blazing flame on left
+      const fg = ctx.createLinearGradient(-s * 0.5, -s * 0.8, -s * 0.3, s * 0.8);
+      fg.addColorStop(0, '#fef08a');
+      fg.addColorStop(0.5, '#f97316');
+      fg.addColorStop(1, '#9a3412');
+      ctx.fillStyle = fg;
       ctx.beginPath();
-      ctx.moveTo(-s * 0.28, -s * 0.85);
-      ctx.quadraticCurveTo(s * 0.25, -s * 0.2, -s * 0.28, s * 0.78);
-      ctx.quadraticCurveTo(-s * 0.92, -s * 0.05, -s * 0.28, -s * 0.85);
+      ctx.moveTo(-s * 0.32, -s * 0.92);
+      ctx.quadraticCurveTo(s * 0.22, -s * 0.18, -s * 0.32, s * 0.84);
+      ctx.quadraticCurveTo(-s * 0.96, -s * 0.02, -s * 0.32, -s * 0.92);
       ctx.fill();
-      ctx.fillStyle = '#7dd3fc';
+      // Crystalline ice shard on right
+      const ig = ctx.createLinearGradient(0, -s * 0.8, s * 0.9, s * 0.8);
+      ig.addColorStop(0, '#f0f9ff');
+      ig.addColorStop(0.5, '#38bdf8');
+      ig.addColorStop(1, '#0369a1');
+      ctx.fillStyle = ig;
       ctx.beginPath();
-      ctx.moveTo(s * 0.42, -s * 0.78);
-      ctx.lineTo(s * 0.85, s * 0.05);
-      ctx.lineTo(s * 0.42, s * 0.82);
-      ctx.lineTo(0, s * 0.05);
+      ctx.moveTo(s * 0.44, -s * 0.86);
+      ctx.lineTo(s * 0.92, s * 0.04);
+      ctx.lineTo(s * 0.44, s * 0.86);
+      ctx.lineTo(-s * 0.02, s * 0.04);
       ctx.closePath();
       ctx.fill();
       break;
     }
     case 'frost_crystal': {
-      // 6-branch snowflake crystal
+      ctx.strokeStyle = '#bae6fd';
+      ctx.lineWidth = Math.max(1.5, r * 0.11);
       for (let i = 0; i < 6; i++) {
         ctx.save();
         ctx.rotate((i * Math.PI) / 3);
-        ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -s * 0.92); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(-s * 0.22, -s * 0.56); ctx.lineTo(0, -s * 0.72); ctx.lineTo(s * 0.22, -s * 0.56); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -s * 0.95); ctx.stroke();
+        ctx.strokeStyle = '#38bdf8';
+        ctx.beginPath(); ctx.moveTo(-s * 0.24, -s * 0.56); ctx.lineTo(0, -s * 0.74); ctx.lineTo(s * 0.24, -s * 0.56); ctx.stroke();
+        ctx.strokeStyle = '#bae6fd';
         ctx.restore();
       }
-      ctx.fillStyle = accent;
-      ctx.beginPath(); ctx.arc(0, 0, s * 0.18, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#e0f2fe';
+      ctx.beginPath(); ctx.arc(0, 0, s * 0.22, 0, Math.PI * 2); ctx.fill();
       break;
     }
     case 'rune_hourglass': {
-      // Arcane hourglass
+      ctx.strokeStyle = gold;
+      ctx.lineWidth = Math.max(1.6, r * 0.12);
       ctx.beginPath();
-      ctx.moveTo(-s * 0.62, -s * 0.82);
-      ctx.lineTo(s * 0.62, -s * 0.82);
-      ctx.lineTo(s * 0.15, 0);
-      ctx.lineTo(s * 0.62, s * 0.82);
-      ctx.lineTo(-s * 0.62, s * 0.82);
-      ctx.lineTo(-s * 0.15, 0);
-      ctx.closePath();
+      ctx.moveTo(-s * 0.64, -s * 0.86);
+      ctx.lineTo(s * 0.64, -s * 0.86);
+      ctx.moveTo(-s * 0.64, s * 0.86);
+      ctx.lineTo(s * 0.64, s * 0.86);
       ctx.stroke();
-      ctx.fillStyle = accent;
-      ctx.beginPath(); ctx.moveTo(-s * 0.35, s * 0.68); ctx.lineTo(s * 0.35, s * 0.68); ctx.lineTo(0, s * 0.18); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.28)';
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.54, -s * 0.82);
+      ctx.lineTo(s * 0.54, -s * 0.82);
+      ctx.lineTo(s * 0.12, 0);
+      ctx.lineTo(s * 0.54, s * 0.82);
+      ctx.lineTo(-s * 0.54, s * 0.82);
+      ctx.lineTo(-s * 0.12, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#93c5fd';
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+      ctx.fillStyle = '#fde68a';
+      ctx.beginPath(); ctx.moveTo(-s * 0.36, s * 0.74); ctx.lineTo(s * 0.36, s * 0.74); ctx.lineTo(0, s * 0.16); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(0, -s * 0.08); ctx.lineTo(0, s * 0.25); ctx.stroke();
       break;
     }
     case 'tri_element': {
-      // Three elemental orbs inside a golden triangle
-      const pts: [number, number, string][] = [
-        [0, -s * 0.62, '#ff783d'],
-        [-s * 0.62, s * 0.45, '#66d9ff'],
-        [s * 0.62, s * 0.45, '#fde047']
+      const pts: [number, number, string, string][] = [
+        [0, -s * 0.6, '#fef08a', '#f97316'],
+        [-s * 0.62, s * 0.45, '#e0f2fe', '#0284c7'],
+        [s * 0.62, s * 0.45, '#fef9c3', '#eab308']
       ];
-      ctx.strokeStyle = accent;
+      ctx.strokeStyle = gold;
+      ctx.lineWidth = 1.6;
       ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); ctx.lineTo(pts[1][0], pts[1][1]); ctx.lineTo(pts[2][0], pts[2][1]); ctx.closePath(); ctx.stroke();
-      for (const [px, py, col] of pts) {
-        ctx.fillStyle = col;
-        ctx.beginPath(); ctx.arc(px, py, s * 0.34, 0, Math.PI * 2); ctx.fill();
+      for (const [px, py, c0, c1] of pts) {
+        const og = ctx.createRadialGradient(px - s * 0.08, py - s * 0.08, 1, px, py, s * 0.38);
+        og.addColorStop(0, c0);
+        og.addColorStop(1, c1);
+        ctx.fillStyle = og;
+        ctx.beginPath(); ctx.arc(px, py, s * 0.36, 0, Math.PI * 2); ctx.fill();
       }
       break;
     }
     case 'arcane_star': {
-      // Radiant arcane burst
-      ctx.fillStyle = main;
+      const g = ctx.createRadialGradient(0, 0, 1, 0, 0, s * 1.1);
+      g.addColorStop(0, '#f0f9ff');
+      g.addColorStop(0.45, '#60a5fa');
+      g.addColorStop(1, '#3730a3');
+      ctx.fillStyle = g;
       ctx.beginPath();
       for (let i = 0; i < 12; i++) {
         const a = (i * Math.PI) / 6;
-        const rad = i % 2 === 0 ? s * 1.05 : s * 0.4;
+        const rad = i % 2 === 0 ? s * 1.08 : s * 0.38;
         if (i === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
         else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
       }
       ctx.closePath();
       ctx.fill();
-      ctx.fillStyle = accent;
-      ctx.beginPath(); ctx.arc(0, 0, s * 0.28, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#e0f2fe';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+      ctx.fillStyle = '#fde68a';
+      ctx.beginPath(); ctx.arc(0, 0, s * 0.25, 0, Math.PI * 2); ctx.fill();
       break;
     }
   }
@@ -388,105 +720,155 @@ export function drawPoENodeFrame(
   hovered: boolean,
   selected: boolean,
   dimmed: boolean,
-  pulse = 0
+  pulse = 0,
+  searchHit = false,
+  pathPreview = false
 ) {
   ctx.save();
-  if (dimmed) ctx.globalAlpha = 0.28;
+  if (dimmed && !searchHit && !pathPreview) ctx.globalAlpha = 0.24;
 
-  // Ambient aura for allocated, available, hovered, or selected nodes
-  if (state === 'allocated' || state === 'available' || hovered || selected) {
-    const glowR = radius * (node.tier === 'keystone' ? 1.9 : 1.7);
-    const glowCol = state === 'allocated' ? wingColor : state === 'available' ? '#f5d26a' : '#ffffff';
-    const g = ctx.createRadialGradient(cx, cy, radius * 0.4, cx, cy, glowR);
-    g.addColorStop(0, glowCol + (state === 'allocated' ? '66' : '48'));
+  // Ambient PoE radial halo
+  if (state === 'allocated' || state === 'available' || hovered || selected || pathPreview) {
+    const glowR = radius * (node.tier === 'keystone' ? 2.15 : 1.9);
+    const glowCol = pathPreview
+      ? '#67e8f9'
+      : state === 'allocated'
+      ? wingColor
+      : state === 'available'
+      ? '#f5d26a'
+      : '#ffffff';
+    const g = ctx.createRadialGradient(cx, cy, radius * 0.35, cx, cy, glowR);
+    const alpha = state === 'allocated' ? '77' : pathPreview ? '66' : '4a';
+    g.addColorStop(0, glowCol + alpha);
     g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = g;
     ctx.beginPath(); ctx.arc(cx, cy, glowR, 0, Math.PI * 2); ctx.fill();
   }
 
-  // Outer ornate frame
+  // Search match beacon ring
+  if (searchHit) {
+    ctx.save();
+    const sr = radius + 9 + Math.sin(pulse * 5) * 2.5;
+    ctx.strokeStyle = '#fb7185';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath(); ctx.arc(cx, cy, sr, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+  }
+
+  // Shortest-path preview ring
+  if (pathPreview && !hovered) {
+    ctx.save();
+    ctx.strokeStyle = '#67e8f9';
+    ctx.lineWidth = 2.2;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath(); ctx.arc(cx, cy, radius + 7, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+  }
+
   const outerRim =
     hovered || selected
-      ? '#fff5cf'
+      ? '#fff9e6'
+      : pathPreview
+      ? '#67e8f9'
       : state === 'allocated'
       ? '#f5d26a'
       : state === 'available'
-      ? (pulse > 0 ? '#fde68a' : '#b89448')
-      : '#4a5266';
+      ? '#d8b460'
+      : '#565f75';
 
   if (node.tier === 'keystone') {
-    // Iconic octagonal spiked PoE Keystone medallion
-    octagonPath(ctx, cx, cy, radius + 4.5);
-    ctx.fillStyle = '#0c0f16';
+    // Gothic spiked octagonal PoE Keystone frame
+    octagonPath(ctx, cx, cy, radius + 6);
+    const rimGrad = ctx.createLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius);
+    rimGrad.addColorStop(0, '#5c4b2e');
+    rimGrad.addColorStop(0.5, '#1d1c22');
+    rimGrad.addColorStop(1, '#4a3d24');
+    ctx.fillStyle = rimGrad;
     ctx.fill();
     ctx.strokeStyle = outerRim;
-    ctx.lineWidth = hovered || selected ? 3.2 : 2.4;
+    ctx.lineWidth = hovered || selected ? 3.2 : 2.5;
     ctx.stroke();
 
-    // Inner beveled gold socket
-    octagonPath(ctx, cx, cy, radius);
-    const bg = ctx.createRadialGradient(cx - radius * 0.25, cy - radius * 0.25, 2, cx, cy, radius);
+    // Inner beveled socket well
+    octagonPath(ctx, cx, cy, radius + 0.5);
+    const bg = ctx.createRadialGradient(cx - radius * 0.25, cy - radius * 0.3, 2, cx, cy, radius);
     if (state === 'allocated') {
-      bg.addColorStop(0, wingColor + '55');
-      bg.addColorStop(1, '#12151f');
+      bg.addColorStop(0, wingColor + '66');
+      bg.addColorStop(0.65, '#151926');
+      bg.addColorStop(1, '#090b12');
     } else {
-      bg.addColorStop(0, '#232a3c');
-      bg.addColorStop(1, '#0d1018');
+      bg.addColorStop(0, '#2a3248');
+      bg.addColorStop(1, '#0b0e17');
     }
     ctx.fillStyle = bg;
     ctx.fill();
-    ctx.strokeStyle = state === 'allocated' ? wingColor : '#695638';
-    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = state === 'allocated' ? wingColor : '#80693f';
+    ctx.lineWidth = 1.6;
     ctx.stroke();
 
-    // Corner filigree ticks
-    ctx.strokeStyle = outerRim;
-    ctx.lineWidth = 1.6;
+    // 4 sculpted corner spikes + colored gemstones
     for (let i = 0; i < 4; i++) {
       const a = (i * Math.PI) / 2 + Math.PI / 4;
+      const gx = cx + Math.cos(a) * (radius + 6);
+      const gy = cy + Math.sin(a) * (radius + 6);
+      ctx.strokeStyle = outerRim;
+      ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(cx + Math.cos(a) * (radius + 1), cy + Math.sin(a) * (radius + 1));
-      ctx.lineTo(cx + Math.cos(a) * (radius + 7), cy + Math.sin(a) * (radius + 7));
+      ctx.lineTo(cx + Math.cos(a) * (radius + 10), cy + Math.sin(a) * (radius + 10));
       ctx.stroke();
+
+      ctx.fillStyle = state === 'allocated' ? wingColor : '#b89448';
+      ctx.beginPath(); ctx.arc(gx, gy, 2.3, 0, Math.PI * 2); ctx.fill();
     }
   } else {
-    // Origin / Notable gilded circular medallion
-    ctx.beginPath(); ctx.arc(cx, cy, radius + 3.2, 0, Math.PI * 2);
-    ctx.fillStyle = '#0b0e15';
+    // Hammered gold/bronze circular Notable or Origin medallion
+    ctx.beginPath(); ctx.arc(cx, cy, radius + 4.4, 0, Math.PI * 2);
+    const bevel = ctx.createLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius);
+    bevel.addColorStop(0, state === 'allocated' ? '#e5be68' : '#4a4e61');
+    bevel.addColorStop(1, '#12151f');
+    ctx.fillStyle = bevel;
     ctx.fill();
     ctx.strokeStyle = outerRim;
-    ctx.lineWidth = node.tier === 'origin' || hovered || selected ? 2.8 : 2.0;
+    ctx.lineWidth = node.tier === 'origin' || hovered || selected ? 2.8 : 2.1;
     ctx.stroke();
 
-    const bg = ctx.createRadialGradient(cx - radius * 0.25, cy - radius * 0.25, 1, cx, cy, radius);
+    // 4 cardinal filigree prongs on Notables (8 on Origin)
+    const prongs = node.tier === 'origin' ? 8 : 4;
+    ctx.strokeStyle = outerRim;
+    ctx.lineWidth = node.tier === 'origin' ? 1.8 : 1.5;
+    for (let i = 0; i < prongs; i++) {
+      const a = (i * Math.PI * 2) / prongs;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * (radius + 2.5), cy + Math.sin(a) * (radius + 2.5));
+      ctx.lineTo(cx + Math.cos(a) * (radius + (node.tier === 'origin' ? 8 : 6.2)), cy + Math.sin(a) * (radius + (node.tier === 'origin' ? 8 : 6.2)));
+      ctx.stroke();
+    }
+
+    // Recessed enamel well
+    const bg = ctx.createRadialGradient(cx - radius * 0.28, cy - radius * 0.3, 1, cx, cy, radius);
     if (state === 'allocated') {
-      bg.addColorStop(0, wingColor + '55');
-      bg.addColorStop(1, '#131722');
+      bg.addColorStop(0, wingColor + '66');
+      bg.addColorStop(0.7, '#161b2a');
+      bg.addColorStop(1, '#0b0e15');
     } else {
-      bg.addColorStop(0, '#252c40');
-      bg.addColorStop(1, '#0e121c');
+      bg.addColorStop(0, '#2a334a');
+      bg.addColorStop(1, '#0d111a');
     }
     ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2);
     ctx.fillStyle = bg;
     ctx.fill();
 
-    if (node.tier === 'origin') {
-      ctx.strokeStyle = '#e0b96a';
-      ctx.lineWidth = 1.2;
-      for (let i = 0; i < 8; i++) {
-        const a = (i * Math.PI) / 4;
-        ctx.beginPath();
-        ctx.moveTo(cx + Math.cos(a) * (radius + 2), cy + Math.sin(a) * (radius + 2));
-        ctx.lineTo(cx + Math.cos(a) * (radius + 6.5), cy + Math.sin(a) * (radius + 6.5));
-        ctx.stroke();
-      }
-    }
+    // Specular rim arc
+    ctx.strokeStyle = 'rgba(255, 248, 220, 0.22)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(cx, cy, radius - 1.2, -Math.PI * 0.85, -Math.PI * 0.2); ctx.stroke();
   }
 
-  // Bespoke emblem icon inside
-  const iconMain = state === 'allocated' ? wingColor : state === 'available' ? '#f5df9c' : '#8590a8';
+  // Rich multi-tone bespoke emblem inside
+  const iconMain = state === 'allocated' ? wingColor : state === 'available' ? '#f5df9c' : '#94a3b8';
   const iconAcc = state === 'allocated' ? '#fff7dc' : state === 'available' ? wingColor : '#cbd5e1';
-  drawPassiveIcon(ctx, node.icon, cx, cy, radius, iconMain, iconAcc);
+  drawPassiveIcon(ctx, node.icon, cx, cy, radius, iconMain, iconAcc, state !== 'locked');
 
   ctx.restore();
 }

@@ -1,8 +1,15 @@
 import { MAPS, MAP_ORDER, SAGA_INFO, TERRITORIES } from './biomes';
 import { GameEngine, HudSnapshot } from './engine';
 import { CURRENCY_INFO, SUPPORT_GEMS } from './items';
-import { drawPoENodeFrame } from './passiveIcons';
-import { PASSIVE_MAP, PASSIVE_NODES, STAT_DISPLAY_LABELS, canAllocateNode } from './passives';
+import { drawPoEClusterBackdrop, drawPoENodeFrame } from './passiveIcons';
+import {
+  PASSIVE_MAP,
+  PASSIVE_NODES,
+  STAT_DISPLAY_LABELS,
+  STAT_META,
+  canAllocateNode,
+  findShortestPathToNode
+} from './passives';
 import { QUESTS } from './quests';
 import { SKILLS, SKILL_ORDER } from './skills';
 import { SUMMON_ORDER, SUMMON_SKILLS, getSummonStats } from './summons';
@@ -39,10 +46,12 @@ export class GameUI {
   treeOffset = { x: 0, y: 12 };
   treeZoom = 0.88;
   treeFilter: 'all' | 'deadeye' | 'juggernaut' | 'elementalist' | 'keystones' = 'all';
+  treeSearch = '';
   selectedPassiveId = 'origin';
   treeDragging = false;
   treeMoved = false;
   treeDragStart = { x: 0, y: 0 };
+  private treeRafId = 0;
 
   private hoveredStatusId: string | null = null;
   private lastStatusIcons: StatusIconInfo[] = [];
@@ -486,13 +495,18 @@ export class GameUI {
     this.activeModal = id; this.engine.paused = true;
     this.engine.keys.clear(); this.engine.mouse.downL = false; this.engine.mouse.downR = false;
     this.selectedCurrency = null; this.uiTooltip.classList.add('hidden');
+    const win = this.modalBackdrop.querySelector('.modal-window');
+    if (win) win.classList.toggle('poe-tree-modal', id === 'tree');
     if (id === 'map') this.atlasSagaFilter = 'all';
     this.modalBackdrop.classList.remove('hidden'); this.renderModal();
   }
 
   closeModal() {
+    if (this.treeRafId) { cancelAnimationFrame(this.treeRafId); this.treeRafId = 0; }
     this.activeModal = null; this.selectedCurrency = null; this.engine.paused = false;
     this.engine.keys.clear(); this.engine.mouse.downL = false; this.engine.mouse.downR = false;
+    const win = this.modalBackdrop.querySelector('.modal-window');
+    if (win) win.classList.remove('poe-tree-modal');
     this.tooltip.classList.add('hidden'); this.modalBackdrop.classList.add('hidden');
   }
 
@@ -614,6 +628,7 @@ export class GameUI {
   private hideTooltip() { this.tooltip.classList.add('hidden'); }
 
   private renderModal() {
+    if (this.treeRafId) { cancelAnimationFrame(this.treeRafId); this.treeRafId = 0; }
     this.hideTooltip(); this.modalBody.innerHTML = ''; this.modalBody.scrollTop = 0;
     if (this.activeModal === 'bag') this.renderBagModal();
     else if (this.activeModal === 'tree') this.renderTreeModal();
@@ -728,8 +743,8 @@ export class GameUI {
   }
 
   private renderTreeModal() {
-    this.modalTitle.textContent = 'Passive Skill Tree';
-    this.modalSubtitle.textContent = `${this.engine.unspentPassives} ${this.engine.unspentPassives === 1 ? 'Point' : 'Points'} Available • Hover or click any medallion to inspect upgrade info`;
+    this.modalTitle.textContent = 'Atlas Passive Skill Tree';
+    this.modalSubtitle.textContent = `${this.engine.unspentPassives} ${this.engine.unspentPassives === 1 ? 'Point' : 'Points'} Available • Hover any node for live Before → After stats & path preview`;
 
     const wingCol = (w: string) =>
       w === 'deadeye' ? '#4ee083' : w === 'juggernaut' ? '#f0645b' : w === 'elementalist' ? '#5ea8ff' : '#f2cf72';
@@ -737,11 +752,11 @@ export class GameUI {
       w === 'deadeye' ? 'Deadeye (Ranger)' : w === 'juggernaut' ? 'Juggernaut (Marauder)' : w === 'elementalist' ? 'Elementalist (Witch)' : 'Atlas Origin';
 
     // Pre-generate deterministic starfield so pan/zoom feels cosmic
-    const stars = Array.from({ length: 80 }, (_, i) => ({
-      x: ((i * 197 + 53) % 1000) - 500,
-      y: ((i * 313 + 91) % 760) - 380,
-      r: (i % 3 === 0 ? 1.6 : 0.9),
-      a: 0.14 + (i % 5) * 0.08
+    const stars = Array.from({ length: 120 }, (_, i) => ({
+      x: ((i * 211 + 47) % 1320) - 660,
+      y: ((i * 337 + 83) % 980) - 490,
+      r: (i % 4 === 0 ? 1.8 : i % 2 === 0 ? 1.15 : 0.75),
+      a: 0.14 + (i % 5) * 0.09
     }));
 
     const toolbar = document.createElement('div');
@@ -762,20 +777,29 @@ export class GameUI {
         this.treeFilter = f;
         toolbar.querySelectorAll('.filter-tab').forEach((el) => el.classList.remove('active'));
         btn.classList.add('active');
-        draw();
       });
       leftTools.appendChild(btn);
     });
+
+    const searchInp = document.createElement('input');
+    searchInp.type = 'text';
+    searchInp.className = 'tree-search-input';
+    searchInp.placeholder = 'Search: life, crit, fire, proj...';
+    searchInp.value = this.treeSearch;
+    searchInp.addEventListener('input', () => {
+      this.treeSearch = searchInp.value;
+    });
+    leftTools.appendChild(searchInp);
 
     const rightTools = document.createElement('div');
     rightTools.className = 'tree-tool-group';
     const zOut = document.createElement('button'); zOut.className = 'tree-mini-btn'; zOut.textContent = '−'; zOut.title = 'Zoom Out';
     const zLbl = document.createElement('span'); zLbl.className = 'tree-zoom-lbl'; zLbl.textContent = `${Math.round(this.treeZoom * 100)}%`;
     const zIn = document.createElement('button'); zIn.className = 'tree-mini-btn'; zIn.textContent = '+'; zIn.title = 'Zoom In';
-    const zCtr = document.createElement('button'); zCtr.className = 'tree-mini-btn'; zCtr.textContent = 'Center';
+    const zFit = document.createElement('button'); zFit.className = 'tree-mini-btn'; zFit.textContent = 'Fit';
     const rs = document.createElement('button'); rs.className = 'btn-secondary'; rs.style.padding = '4px 10px'; rs.style.fontSize = '11px'; rs.textContent = 'Respec All';
     rs.addEventListener('click', () => this.engine.respecPassives());
-    rightTools.append(zOut, zLbl, zIn, zCtr, rs);
+    rightTools.append(zOut, zLbl, zIn, zFit, rs);
     toolbar.append(leftTools, rightTools);
 
     const workspace = document.createElement('div');
@@ -785,11 +809,10 @@ export class GameUI {
     stage.className = 'tree-stage';
     const canvas = document.createElement('canvas');
     canvas.id = 'tree-canvas';
-    const cssW = 620, cssH = 420;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    canvas.width = Math.round(cssW * dpr);
-    canvas.height = Math.round(cssH * dpr);
-    stage.appendChild(canvas);
+    const stageHint = document.createElement('div');
+    stageHint.className = 'tree-stage-hint';
+    stageHint.textContent = 'Drag to pan • Scroll to zoom • Hover node for path preview • Click to allocate';
+    stage.append(canvas, stageHint);
 
     const inspector = document.createElement('div');
     inspector.className = 'tree-inspector';
@@ -797,10 +820,32 @@ export class GameUI {
 
     this.modalBody.append(toolbar, workspace);
 
+    // Measure stage accurately after DOM mount so canvas fills full workspace crisply
+    const stageRect = stage.getBoundingClientRect();
+    const cssW = Math.max(420, Math.round(stageRect.width || 880));
+    const cssH = Math.max(320, Math.round(stageRect.height || 540));
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+
     const ctx = canvas.getContext('2d')!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+    // World bounding box for guaranteed full-tree fit (all 31 nodes + Wing Crests with generous bottom margin)
+    const minX = -395, maxX = 395, minY = -328, maxY = 440;
+    const fitTree = () => {
+      const spanX = maxX - minX;
+      const spanY = maxY - minY;
+      this.treeZoom = +Math.max(0.48, Math.min(1.15, Math.min(cssW / spanX, cssH / spanY) * 0.94)).toFixed(2);
+      const midX = (minX + maxX) / 2;
+      const midY = (minY + maxY) / 2;
+      this.treeOffset = { x: -midX * this.treeZoom, y: -midY * this.treeZoom };
+      zLbl.textContent = `${Math.round(this.treeZoom * 100)}%`;
+    };
+    fitTree();
+
     let hoveredId: string | null = null;
+    let activeInspectorId = this.selectedPassiveId;
 
     const getStateOf = (id: string): 'allocated' | 'available' | 'locked' => {
       if (this.engine.allocatedPassives.has(id)) return 'allocated';
@@ -814,13 +859,36 @@ export class GameUI {
       return n.wing === this.treeFilter || n.wing === 'origin';
     };
 
-    const renderInspector = () => {
-      const node = PASSIVE_MAP[this.selectedPassiveId] ?? PASSIVE_NODES[0];
+    const matchesSearch = (n: (typeof PASSIVE_NODES)[number]) => {
+      const q = this.treeSearch.trim().toLowerCase();
+      if (!q) return false;
+      const hay = `${n.name} ${n.wing} ${n.tier} ${n.statLines.join(' ')} ${n.summary}`.toLowerCase();
+      return hay.includes(q);
+    };
+
+    const renderInspector = (targetId?: string) => {
+      const showId = targetId ?? hoveredId ?? this.selectedPassiveId;
+      activeInspectorId = showId;
+      const node = PASSIVE_MAP[showId] ?? PASSIVE_NODES[0];
       const st = getStateOf(node.id);
       const col = wingCol(node.wing);
+      const path = st === 'allocated' ? [] : findShortestPathToNode(node.id, this.engine.allocatedPassives);
       const canBuy = st === 'available' && this.engine.unspentPassives > 0;
+      const canBuyPath = st === 'locked' && path.length > 0 && this.engine.unspentPassives >= path.length;
 
-      // Build total cumulative bonuses from allocated nodes
+      // Before -> After live stat comparison using this.engine.stats
+      const statMap = this.engine.stats as unknown as Record<string, number>;
+      const diffRows = Object.entries(node.stats)
+        .filter(([, v]) => typeof v === 'number' && v > 0)
+        .map(([k, v]) => {
+          const meta = STAT_META[k] ?? { label: k, suffix: '' };
+          const cur = Math.round(statMap[k] ?? 0);
+          const next = cur + (v as number);
+          return `<div class="ti-diff-row"><span>${meta.label}</span><span class="ti-diff-val">${cur}${meta.suffix} → ${next}${meta.suffix} (+${v}${meta.suffix})</span></div>`;
+        })
+        .join('');
+
+      // Total cumulative bonuses from allocated nodes
       const totals: Record<string, number> = {};
       for (const id of this.engine.allocatedPassives) {
         const nd = PASSIVE_MAP[id];
@@ -833,20 +901,33 @@ export class GameUI {
         .filter(([, v]) => v > 0)
         .map(([k, v]) => STAT_DISPLAY_LABELS[k]?.(v) ?? `+${v} ${k}`);
 
+      const pathHtml =
+        st === 'locked' && path.length > 0
+          ? `<div class="ti-path-box"><b>Shortest Path (${path.length} ${path.length === 1 ? 'pt' : 'pts'}):</b><br/>${path.map((pid) => PASSIVE_MAP[pid]?.name ?? pid).join(' → ')}</div>`
+          : '';
+
       inspector.innerHTML = `
         <div class="ti-card ${node.tier}">
-          <div class="ti-head">
-            <canvas class="ti-preview" width="76" height="76"></canvas>
-            <div style="min-width:0">
-              <div class="ti-tier" style="color:${col}">${node.tier.toUpperCase()} • ${wingLabel(node.wing)}</div>
-              <div class="ti-name">${node.name}</div>
+          <div class="ti-banner ${node.tier}">
+            <div class="ti-tier" style="color:${col}">${node.tier.toUpperCase()} • ${wingLabel(node.wing)}</div>
+            <span style="font-size:10px;color:#fde68a;font-weight:700">${st === 'allocated' ? 'ACTIVE' : st === 'available' ? 'READY' : `${path.length} PTS`}</span>
+          </div>
+          <div class="ti-body">
+            <div class="ti-head">
+              <canvas class="ti-preview" width="84" height="84"></canvas>
+              <div style="min-width:0">
+                <div class="ti-name">${node.name}</div>
+                <div style="font-size:10.5px;color:#94a3b8;margin-top:2px">${node.isKeystone ? 'Build-defining Keystone' : node.isStart ? 'Origin Starting Hub' : 'Ascendancy Notable'}</div>
+              </div>
             </div>
+            <div class="ti-stats">
+              ${node.statLines.map((line) => `<div class="ti-stat-line">✦ ${line}</div>`).join('')}
+            </div>
+            ${st !== 'allocated' && diffRows ? `<div class="ti-stats" style="gap:2px">${diffRows}</div>` : ''}
+            <div class="ti-summary">${node.summary}</div>
+            ${pathHtml}
+            <div class="ti-action"></div>
           </div>
-          <div class="ti-stats">
-            ${node.statLines.map((line) => `<div class="ti-stat-line">✦ ${line}</div>`).join('')}
-          </div>
-          <div class="ti-summary">${node.summary}</div>
-          <div class="ti-action"></div>
         </div>
         <div class="ti-totals">
           <div class="ti-totals-title">Total Tree Bonuses (${this.engine.allocatedPassives.size}/${PASSIVE_NODES.length})</div>
@@ -856,11 +937,11 @@ export class GameUI {
         </div>
       `;
 
-      // Render ornate PoE preview icon
+      // Render ornate large PoE preview medallion
       const pCanvas = inspector.querySelector('.ti-preview') as HTMLCanvasElement;
       const pctx = pCanvas.getContext('2d')!;
-      pctx.clearRect(0, 0, 76, 76);
-      drawPoENodeFrame(pctx, node, 38, 38, node.tier === 'keystone' ? 24 : 21, col, st, true, false, false, 1);
+      pctx.clearRect(0, 0, 84, 84);
+      drawPoENodeFrame(pctx, node, 42, 42, node.tier === 'keystone' ? 27 : 24, col, st, true, false, false, 1);
 
       const act = inspector.querySelector('.ti-action')!;
       if (st === 'allocated') {
@@ -876,55 +957,72 @@ export class GameUI {
           }
         });
         act.appendChild(btn);
+      } else if (canBuyPath) {
+        const btn = document.createElement('button');
+        btn.className = 'btn-primary';
+        btn.style.width = '100%';
+        btn.textContent = `Allocate Path (${path.length} Points)`;
+        btn.addEventListener('click', () => {
+          let changed = false;
+          for (const pid of path) {
+            if (this.engine.allocatePassive(pid)) changed = true;
+          }
+          if (changed) this.renderModal();
+        });
+        act.appendChild(btn);
       } else if (st === 'available') {
         act.innerHTML = `<div class="ti-status locked">No unspent points remaining</div>`;
       } else {
-        const reqNames = node.connections
-          .map((cid) => PASSIVE_MAP[cid]?.name)
-          .filter(Boolean)
-          .slice(0, 2)
-          .join(' or ');
-        act.innerHTML = `<div class="ti-status locked">Requires allocating ${reqNames} first</div>`;
+        act.innerHTML = `<div class="ti-status locked">Need ${path.length} points to reach this node</div>`;
       }
     };
 
-    const draw = () => {
+    const draw = (nowSec: number) => {
       ctx.clearRect(0, 0, cssW, cssH);
-      // PoE cosmic vignette backdrop
-      const bg = ctx.createRadialGradient(cssW / 2, cssH / 2, 18, cssW / 2, cssH / 2, cssW * 0.65);
-      bg.addColorStop(0, '#1e2236');
-      bg.addColorStop(0.55, '#111524');
-      bg.addColorStop(1, '#080b13');
+      // Deep obsidian cosmic PoE backdrop
+      const bg = ctx.createRadialGradient(cssW / 2, cssH / 2, 24, cssW / 2, cssH / 2, Math.max(cssW, cssH) * 0.72);
+      bg.addColorStop(0, '#181c30');
+      bg.addColorStop(0.55, '#0d1120');
+      bg.addColorStop(1, '#05070d');
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, cssW, cssH);
+
+      const previewTarget = hoveredId ?? (getStateOf(this.selectedPassiveId) === 'locked' ? this.selectedPassiveId : null);
+      const pathList = previewTarget ? findShortestPathToNode(previewTarget, this.engine.allocatedPassives) : [];
+      const pathSet = new Set<string>(pathList);
+      const pathEdgeSet = new Set<string>();
+      if (pathList.length > 0) {
+        // Connect first path node back to any allocated neighbor
+        const first = PASSIVE_MAP[pathList[0]];
+        if (first) {
+          for (const cid of first.connections) {
+            if (this.engine.allocatedPassives.has(cid)) {
+              const k = first.id < cid ? `${first.id}-${cid}` : `${cid}-${first.id}`;
+              pathEdgeSet.add(k);
+              break;
+            }
+          }
+        }
+        for (let i = 0; i < pathList.length - 1; i++) {
+          const a = pathList[i], b = pathList[i + 1];
+          pathEdgeSet.add(a < b ? `${a}-${b}` : `${b}-${a}`);
+        }
+      }
 
       ctx.save();
       ctx.translate(cssW / 2 + this.treeOffset.x, cssH / 2 + this.treeOffset.y);
       ctx.scale(this.treeZoom, this.treeZoom);
 
-      // Subtle starfield
+      // Starfield
       for (const s of stars) {
-        ctx.fillStyle = `rgba(235, 224, 195, ${s.a})`;
+        ctx.fillStyle = `rgba(240, 232, 206, ${s.a})`;
         ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
       }
 
-      // Concentric PoE gilded astrolabe rings
-      ctx.strokeStyle = 'rgba(218, 179, 98, 0.12)';
-      ctx.lineWidth = 1.2;
-      for (const r of [94, 198, 310]) {
-        ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
-      }
-      ctx.strokeStyle = 'rgba(218, 179, 98, 0.08)';
-      ctx.beginPath(); ctx.moveTo(-360, 0); ctx.lineTo(360, 0); ctx.moveTo(0, -280); ctx.lineTo(0, 340); ctx.stroke();
+      // Authentic PoE Cluster Wheels, Nebulae, Rotating Astrolabe & Framed Wing Crests
+      drawPoEClusterBackdrop(ctx, nowSec);
 
-      // Atmospheric Wing Region Watermarks
-      ctx.font = '700 13px Cinzel, Georgia, serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = 'rgba(78, 224, 131, 0.30)'; ctx.fillText('DEADEYE', 215, -264);
-      ctx.fillStyle = 'rgba(94, 168, 255, 0.30)'; ctx.fillText('ELEMENTALIST', -215, -264);
-      ctx.fillStyle = 'rgba(240, 100, 91, 0.30)'; ctx.fillText('JUGGERNAUT', 0, 355);
-
-      // Draw conduits between connected nodes
+      // Conduits & animated molten-gold energy motes
       const drawn = new Set<string>();
       for (const n of PASSIVE_NODES) {
         for (const cid of n.connections) {
@@ -934,46 +1032,69 @@ export class GameUI {
           const a1 = this.engine.allocatedPassives.has(n.id);
           const a2 = this.engine.allocatedPassives.has(cid);
           const both = a1 && a2;
+          const isPathEdge = pathEdgeSet.has(key);
           const nextPath = (a1 || a2) && !(a1 && a2);
-          const isHoverEdge = hoveredId === n.id || hoveredId === cid;
 
           ctx.save();
           if (both) {
-            ctx.strokeStyle = 'rgba(245, 206, 95, 0.35)';
-            ctx.lineWidth = 8;
+            ctx.strokeStyle = 'rgba(245, 206, 95, 0.34)';
+            ctx.lineWidth = 9;
             ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
-            ctx.strokeStyle = '#f8d97c';
+            ctx.strokeStyle = '#fde68a';
             ctx.lineWidth = 3.2;
-          } else if (nextPath || isHoverEdge) {
-            ctx.strokeStyle = isHoverEdge ? 'rgba(253, 230, 138, 0.85)' : 'rgba(218, 179, 98, 0.55)';
-            ctx.lineWidth = isHoverEdge ? 2.6 : 2.2;
+            ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
+
+            // Traveling energy mote along allocated conduit
+            const t = (nowSec * 0.45 + (n.x + o.y) * 0.002) % 1;
+            const mx = n.x + (o.x - n.x) * t;
+            const my = n.y + (o.y - n.y) * t;
+            ctx.fillStyle = '#fff9db';
+            ctx.beginPath(); ctx.arc(mx, my, 2.4, 0, Math.PI * 2); ctx.fill();
+          } else if (isPathEdge) {
+            ctx.strokeStyle = 'rgba(103, 232, 249, 0.42)';
+            ctx.lineWidth = 7;
+            ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
+            ctx.strokeStyle = '#a5f3fc';
+            ctx.lineWidth = 2.6;
+            ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
+          } else if (nextPath) {
+            ctx.strokeStyle = 'rgba(218, 179, 98, 0.62)';
+            ctx.lineWidth = 2.2;
+            ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
           } else {
-            ctx.strokeStyle = 'rgba(92, 104, 128, 0.38)';
+            ctx.strokeStyle = 'rgba(92, 106, 134, 0.36)';
             ctx.lineWidth = 1.6;
+            ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
           }
-          ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
           ctx.restore();
         }
       }
 
-      // Draw ornate PoE node medallions + labels
+      // Ornate PoE node medallions & crisp readable labels
+      const hasSearch = this.treeSearch.trim().length > 0;
       for (const n of PASSIVE_NODES) {
         const st = getStateOf(n.id);
-        const r = n.tier === 'keystone' ? 21 : n.tier === 'origin' ? 19 : 15;
-        const dimmed = !matchesFilter(n);
+        const r = n.tier === 'keystone' ? 23 : n.tier === 'origin' ? 22 : 17;
+        const searchHit = matchesSearch(n);
+        const onPath = pathSet.has(n.id);
+        const dimmed = (!matchesFilter(n)) || (hasSearch && !searchHit && !onPath);
+
         drawPoENodeFrame(
           ctx, n, n.x, n.y, r, wingCol(n.wing), st,
-          hoveredId === n.id, this.selectedPassiveId === n.id, dimmed, 1
+          hoveredId === n.id, this.selectedPassiveId === n.id, dimmed, nowSec,
+          searchHit, onPath
         );
 
         ctx.save();
-        if (dimmed) ctx.globalAlpha = 0.25;
-        ctx.font = n.tier === 'keystone' ? '700 10.5px Inter, sans-serif' : '600 9.5px Inter, sans-serif';
+        if (dimmed && !onPath && !searchHit) ctx.globalAlpha = 0.28;
+        ctx.font = n.tier === 'keystone' ? '700 10.5px Cinzel, Georgia, serif' : '600 9.5px Inter, sans-serif';
         ctx.textAlign = 'center';
-        const ly = n.y + r + 15;
-        ctx.fillStyle = 'rgba(0,0,0,0.85)';
-        ctx.fillText(n.name, n.x + 1, ly + 1);
-        ctx.fillStyle = st === 'allocated' ? '#fef3c7' : st === 'available' ? '#fde68a' : '#a6b0c4';
+        const ly = n.y + r + 17;
+        // Soft pill backdrop behind label so text is ultra clear over cluster wheels
+        const tw = ctx.measureText(n.name).width;
+        ctx.fillStyle = 'rgba(7, 10, 18, 0.72)';
+        ctx.beginPath(); ctx.roundRect(n.x - tw / 2 - 4, ly - 9, tw + 8, 12.5, 3); ctx.fill();
+        ctx.fillStyle = onPath ? '#a5f3fc' : searchHit ? '#fecdd3' : st === 'allocated' ? '#fef3c7' : st === 'available' ? '#fde68a' : '#cbd5e1';
         ctx.fillText(n.name, n.x, ly);
         ctx.restore();
       }
@@ -983,24 +1104,20 @@ export class GameUI {
 
     const getNodeAt = (ev: MouseEvent) => {
       const rect = canvas.getBoundingClientRect();
-      const sx = ((ev.clientX - rect.left) / rect.width) * cssW;
-      const sy = ((ev.clientY - rect.top) / rect.height) * cssH;
+      const sx = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * cssW;
+      const sy = ((ev.clientY - rect.top) / Math.max(1, rect.height)) * cssH;
       const wx = (sx - (cssW / 2 + this.treeOffset.x)) / this.treeZoom;
       const wy = (sy - (cssH / 2 + this.treeOffset.y)) / this.treeZoom;
-      return PASSIVE_NODES.find((n) => Math.hypot(wx - n.x, wy - n.y) <= (n.tier === 'keystone' ? 26 : 20)) ?? null;
+      return PASSIVE_NODES.find((n) => Math.hypot(wx - n.x, wy - n.y) <= (n.tier === 'keystone' ? 30 : 23)) ?? null;
     };
 
     const updateZoom = (next: number) => {
-      this.treeZoom = Math.max(0.58, Math.min(1.65, +next.toFixed(2)));
+      this.treeZoom = Math.max(0.48, Math.min(1.65, +next.toFixed(2)));
       zLbl.textContent = `${Math.round(this.treeZoom * 100)}%`;
-      draw();
     };
     zOut.addEventListener('click', () => updateZoom(this.treeZoom - 0.14));
     zIn.addEventListener('click', () => updateZoom(this.treeZoom + 0.14));
-    zCtr.addEventListener('click', () => {
-      this.treeOffset = { x: 0, y: 12 };
-      updateZoom(0.88);
-    });
+    zFit.addEventListener('click', () => fitTree());
 
     canvas.addEventListener('wheel', (ev) => {
       ev.preventDefault();
@@ -1018,9 +1135,8 @@ export class GameUI {
         const nx = ev.clientX - this.treeDragStart.x;
         const ny = ev.clientY - this.treeDragStart.y;
         if (Math.hypot(nx - this.treeOffset.x, ny - this.treeOffset.y) > 4) this.treeMoved = true;
-        this.treeOffset.x = Math.max(-340, Math.min(340, nx));
-        this.treeOffset.y = Math.max(-260, Math.min(260, ny));
-        draw();
+        this.treeOffset.x = Math.max(-420, Math.min(420, nx));
+        this.treeOffset.y = Math.max(-340, Math.min(340, ny));
         return;
       }
       const n = getNodeAt(ev);
@@ -1028,24 +1144,36 @@ export class GameUI {
       if (nextId !== hoveredId) {
         hoveredId = nextId;
         canvas.style.cursor = n ? 'pointer' : 'grab';
-        draw();
+        if (nextId !== activeInspectorId) renderInspector(nextId ?? this.selectedPassiveId);
       }
       if (n) {
         const st = getStateOf(n.id);
+        const path = st === 'allocated' ? [] : findShortestPathToNode(n.id, this.engine.allocatedPassives);
+        const hdrCls = n.tier === 'keystone' ? 'tt-poe-keystone' : 'tt-poe-notable';
         this.tooltip.classList.remove('hidden');
         this.tooltip.innerHTML = `
-          <div class="tt-header">
+          <div class="${hdrCls}">
             <div class="tt-name" style="color:${wingCol(n.wing)}">${n.name}</div>
             <div class="tt-base">${n.tier.toUpperCase()} • ${wingLabel(n.wing)}</div>
           </div>
-          ${n.statLines.map((l) => `<div class="tt-affix">${l}</div>`).join('')}
-          <div class="tt-flavor" style="color:#cbd5e1;font-style:normal">${n.summary}</div>
-          <div class="tt-hint" style="color:${st === 'allocated' ? '#6ee7b7' : st === 'available' ? '#fde68a' : '#94a3b8'}">${
-            st === 'allocated' ? '✓ Already Allocated' : st === 'available' ? (this.engine.unspentPassives > 0 ? '✦ Click to Allocate (1 Point)' : 'No points remaining') : '🔒 Allocate an adjacent node first'
+          ${n.statLines.map((l) => `<div class="tt-affix">✦ ${l}</div>`).join('')}
+          <div class="tt-flavor" style="color:#d6dce8;font-style:normal">${n.summary}</div>
+          <div class="tt-hint" style="color:${st === 'allocated' ? '#6ee7b7' : st === 'available' ? '#fde68a' : '#67e8f9'}">${
+            st === 'allocated'
+              ? '✓ Already Allocated'
+              : st === 'available'
+              ? (this.engine.unspentPassives > 0 ? '✦ Click to Allocate (1 Point)' : 'No points remaining')
+              : `Click to inspect • ${path.length} ${path.length === 1 ? 'point' : 'points'} away`
           }</div>
         `;
-        this.tooltip.style.left = `${Math.min(window.innerWidth - 290, ev.clientX + 16)}px`;
-        this.tooltip.style.top = `${Math.min(window.innerHeight - 190, ev.clientY + 14)}px`;
+        const cRect = canvas.getBoundingClientRect();
+        const tipW = 285, tipH = 195;
+        const leftPos = ev.clientX + 16 + tipW > cRect.right
+          ? Math.max(cRect.left + 8, ev.clientX - tipW - 14)
+          : ev.clientX + 16;
+        const topPos = Math.max(cRect.top + 8, Math.min(cRect.bottom - tipH, ev.clientY + 14));
+        this.tooltip.style.left = `${leftPos}px`;
+        this.tooltip.style.top = `${topPos}px`;
       } else {
         this.hideTooltip();
       }
@@ -1064,15 +1192,23 @@ export class GameUI {
           ptPill.textContent = `✦ ${this.engine.unspentPassives} Pts`;
         }
       }
-      renderInspector();
-      draw();
+      renderInspector(n.id);
     });
 
     window.addEventListener('mouseup', () => { this.treeDragging = false; });
-    canvas.addEventListener('mouseleave', () => { hoveredId = null; this.hideTooltip(); draw(); });
+    canvas.addEventListener('mouseleave', () => {
+      hoveredId = null;
+      this.hideTooltip();
+      renderInspector(this.selectedPassiveId);
+    });
 
-    renderInspector();
-    draw();
+    renderInspector(this.selectedPassiveId);
+    const tick = (ts: number) => {
+      if (this.activeModal !== 'tree') { this.treeRafId = 0; return; }
+      draw(ts * 0.001);
+      this.treeRafId = requestAnimationFrame(tick);
+    };
+    this.treeRafId = requestAnimationFrame(tick);
   }
 
   private renderGemsModal() {
