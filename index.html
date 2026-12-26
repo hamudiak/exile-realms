@@ -49,6 +49,12 @@
         </div>
       </div>
 
+      <!-- Wilderness Jumpscare Full-Screen Horror Overlay -->
+      <div id="jumpscare-overlay" class="hidden" aria-hidden="true">
+        <canvas id="jumpscare-canvas"></canvas>
+        <div id="js-caption"></div>
+      </div>
+
       <!-- Trade Successful Fading Banner -->
       <div id="trade-success-banner" class="hidden">Trade Successful</div>
 
@@ -252,7 +258,10 @@
               <p><b>1–3</b> Flasks • <b>4–7</b> Summons • <b>G</b> 49 Active Skills • <b>Scroll / Pinch</b> zooms gameplay &amp; Skill Tree. Mobile joystick floats to your thumb with smart threat auto-aim.</p>
             </div>
           </div>
-          <button id="btn-close-guide" class="btn-primary guide-dismiss">Got it — Resume</button>
+          <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:4px">
+            <button id="btn-toggle-jumpscares" class="btn-secondary" type="button">👻 Wilderness Jumpscares: ON</button>
+            <button id="btn-close-guide" class="btn-primary guide-dismiss">Got it — Resume</button>
+          </div>
         </div>
       </div>
 

@@ -9,6 +9,7 @@ import {
   GhostVariant,
   MapId,
   MapModifier,
+  OpThreatKind,
   PropType,
   TerritoryId,
   TileType,
@@ -16,6 +17,7 @@ import {
   WorldMap,
   WorldProp
 } from './types';
+import { makeOpThreatEntity } from './worldThreats';
 
 export const CHUNK_TILES = 32;
 const MAX_CACHED_CHUNKS = 20;
@@ -523,10 +525,15 @@ export function generateVoidSanctum(
   enemies.push(makeGhostEntity(eid++, 'reaper', (cx - 28) * tileSize, (cy - 22) * tileSize, baseLv + 1, 'void_sanctum_arena', scaledMod, rng));
   enemies.push(makeGhostEntity(eid++, 'reaper', (cx + 28) * tileSize, (cy - 22) * tileSize, baseLv + 1, 'void_sanctum_arena', scaledMod, rng));
 
-  // 2 Abyssal Maw Sinkhole Traps guarding the west/east approaches
+  // 2 OP Abyssal Void Threats + 2 Abyssal Maw & 2 Void Fissure Traps guarding the Sanctum
+  enemies.push(makeOpThreatEntity(eid++, 'wendigo', (cx - 18) * tileSize, (cy - 24) * tileSize, 'void_sanctum_arena', src, scaledMod, rng, 8));
+  enemies.push(makeOpThreatEntity(eid++, 'weeping_statue', (cx + 18) * tileSize, (cy - 24) * tileSize, 'void_sanctum_arena', src, scaledMod, rng, 8));
+
   const worldHazards: WorldHazard[] = [
     { id: 1, kind: 'abyss_maw', x: (cx - 24) * tileSize + 8, y: cy * tileSize + 8, radius: 54, charge: 0, maxCharge: 0.95, cooldown: 0, active: false },
-    { id: 2, kind: 'abyss_maw', x: (cx + 24) * tileSize + 8, y: cy * tileSize + 8, radius: 54, charge: 0, maxCharge: 0.95, cooldown: 0, active: false }
+    { id: 2, kind: 'abyss_maw', x: (cx + 24) * tileSize + 8, y: cy * tileSize + 8, radius: 54, charge: 0, maxCharge: 0.95, cooldown: 0, active: false },
+    { id: 3, kind: 'void_fissure', x: (cx - 14) * tileSize + 8, y: (cy + 20) * tileSize + 8, radius: 105, charge: 0, maxCharge: 0.85, cooldown: 0, active: false },
+    { id: 4, kind: 'void_fissure', x: (cx + 14) * tileSize + 8, y: (cy + 20) * tileSize + 8, radius: 105, charge: 0, maxCharge: 0.85, cooldown: 0, active: false }
   ];
 
   const minimapCanvas = bakeMinimap(width, height, tiles, territories, 'void_sanctum');
@@ -995,13 +1002,40 @@ export function generateWorld(
     enemies.push(st);
   }
 
-  // 13 Lethal World Hazards (6 Cursed Blood-Eye Totems + 7 Abyssal Maw Sinkhole Traps)
+  // Progression-Scaled OP Wilderness Threats (6 on early maps -> up to 14 on endgame Atlas maps!)
+  const opBasePool: OpThreatKind[] = ['skinwalker', 'wendigo', 'weeping_statue', 'night_crawler'];
+  const opThreatCount = Math.min(14, 6 + Math.floor((mapDef.order ?? 0) / 15));
+  const guaranteedOp: OpThreatKind[] = ['skinwalker', 'wendigo', 'weeping_statue', 'night_crawler', 'skinwalker', 'wendigo'];
+  for (let o = 0; o < opThreatCount; o++) {
+    const okind = o < guaranteedOp.length ? guaranteedOp[o] : opBasePool[o % opBasePool.length];
+    let ox = 0, oy = 0, found = false, oTid = mapDef.territories[0];
+    for (let tries = 0; tries < 45; tries++) {
+      const tx = 16 + Math.floor(rng() * (width - 32));
+      const ty = 16 + Math.floor(rng() * (height - 32));
+      const t = tiles[idx(tx, ty)];
+      if (t !== 'ground' && t !== 'road') continue;
+      if (Math.hypot(tx - spawnTx, ty - spawnTy) < 28 || Math.hypot(tx - bossTx, ty - bossTy) < 16) continue;
+      ox = tx * tileSize + 8; oy = ty * tileSize + 8; oTid = territories[idx(tx, ty)]; found = true; break;
+    }
+    if (!found) continue;
+    enemies.push(makeOpThreatEntity(enemyId++, okind, ox, oy, oTid, mapDef, modifier, rng, Math.floor((mapDef.order ?? 0) / 8)));
+  }
+
+  // Progression-Scaled Lethal World Hazards (15 -> up to 24 across the 304x304 realm!)
   const worldHazards: WorldHazard[] = [];
   let hazardId = 1;
-  const hazardKinds: ('blood_totem' | 'abyss_maw')[] = [
-    'blood_totem', 'blood_totem', 'blood_totem', 'blood_totem', 'blood_totem', 'blood_totem',
-    'abyss_maw', 'abyss_maw', 'abyss_maw', 'abyss_maw', 'abyss_maw', 'abyss_maw', 'abyss_maw'
+  const baseHazards: WorldHazard['kind'][] = [
+    'blood_totem', 'blood_totem', 'blood_totem', 'blood_totem',
+    'abyss_maw', 'abyss_maw', 'abyss_maw', 'abyss_maw',
+    'cursed_mirror', 'cursed_mirror', 'cursed_mirror',
+    'soul_gallows', 'soul_gallows',
+    'void_fissure', 'void_fissure'
   ];
+  const extraHazardCount = Math.min(9, Math.floor((mapDef.order ?? 0) / 18));
+  const extraPool: WorldHazard['kind'][] = ['cursed_mirror', 'soul_gallows', 'void_fissure', 'blood_totem', 'abyss_maw'];
+  const hazardKinds: WorldHazard['kind'][] = [...baseHazards];
+  for (let i = 0; i < extraHazardCount; i++) hazardKinds.push(extraPool[i % extraPool.length]);
+
   for (const hk of hazardKinds) {
     let hx = 0, hy = 0, found = false;
     for (let tries = 0; tries < 50; tries++) {
@@ -1011,7 +1045,7 @@ export function generateWorld(
       if (t !== 'ground' && t !== 'road') continue;
       if (Math.hypot(tx - spawnTx, ty - spawnTy) < 24 || Math.hypot(tx - bossTx, ty - bossTy) < 16) continue;
       const wx = tx * tileSize + 8, wy = ty * tileSize + 8;
-      if (worldHazards.some((h) => Math.hypot(h.x - wx, h.y - wy) < 20 * tileSize)) continue;
+      if (worldHazards.some((h) => Math.hypot(h.x - wx, h.y - wy) < 18 * tileSize)) continue;
       hx = wx; hy = wy; found = true; break;
     }
     if (!found) continue;
@@ -1020,9 +1054,9 @@ export function generateWorld(
       kind: hk,
       x: hx,
       y: hy,
-      radius: hk === 'blood_totem' ? 158 : 54,
+      radius: hk === 'blood_totem' ? 158 : hk === 'cursed_mirror' ? 135 : hk === 'soul_gallows' ? 125 : hk === 'void_fissure' ? 105 : 54,
       charge: 0,
-      maxCharge: hk === 'blood_totem' ? 1.45 : 0.95,
+      maxCharge: hk === 'blood_totem' ? 1.45 : hk === 'soul_gallows' ? 1.2 : 0.95,
       cooldown: 0,
       active: false
     });

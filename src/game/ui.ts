@@ -41,6 +41,7 @@ import {
   StatusIconInfo,
   TradeSession
 } from './types';
+import { drawJumpscareVisage } from './worldThreats';
 
 type ModalId = 'bag' | 'tree' | 'gems' | 'summons' | 'quests' | 'map' | 'shop' | null;
 
@@ -123,6 +124,27 @@ export class GameUI {
       document.getElementById('ub-sub')!.textContent = `${bossTitle} • Check flashing volcanic beacon on minimap • 100% Crypton (50–200)!`;
       b.classList.remove('hidden');
       setTimeout(() => b.classList.add('hidden'), 11000);
+    };
+    engine.onJumpscare = (kind, title, durationMs) => {
+      const ov = document.getElementById('jumpscare-overlay');
+      const jc = document.getElementById('jumpscare-canvas') as HTMLCanvasElement | null;
+      const cap = document.getElementById('js-caption');
+      if (!ov || !jc || !cap) return;
+      jc.width = Math.max(320, Math.min(960, window.innerWidth));
+      jc.height = Math.max(200, Math.min(600, window.innerHeight));
+      cap.textContent = title;
+      ov.classList.remove('hidden');
+      const start = performance.now();
+      const tick = (now: number) => {
+        const p = (now - start) / Math.max(200, durationMs);
+        if (p >= 1) {
+          ov.classList.add('hidden');
+          return;
+        }
+        drawJumpscareVisage(jc, kind, p);
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
     };
 
     // Detect Password Recovery or Email Confirmation redirect from Supabase email link
@@ -738,6 +760,10 @@ export class GameUI {
     document.getElementById('btn-audio')!.addEventListener('click', () => this.showToast(this.engine.audio.toggleMute() ? 'Audio muted' : 'Audio enabled'));
     document.getElementById('btn-guide')!.addEventListener('click', () => this.toggleGuideOverlay());
     document.getElementById('btn-close-guide')!.addEventListener('click', () => this.toggleGuideOverlay(false));
+    document.getElementById('btn-toggle-jumpscares')?.addEventListener('click', (e) => {
+      const on = this.engine.toggleJumpscares();
+      (e.currentTarget as HTMLButtonElement).textContent = `👻 Wilderness Jumpscares: ${on ? 'ON' : 'OFF'}`;
+    });
     document.getElementById('btn-server-mode')?.addEventListener('click', () => {
       void this.engine.toggleSoloServerMode();
     });

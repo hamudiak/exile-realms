@@ -22,6 +22,7 @@ import {
   rollUltraMythicalGear
 } from './items';
 import { ULTRA_BOSS_CATALOG, ULTRA_BOSS_ORDER, createUltraMythicalBoss, renderUltraMythicalBoss } from './ultraBosses';
+import { getMapThreatScale, makeOpThreatEntity, renderExtraWorldHazard, renderOpThreatEntity } from './worldThreats';
 import { NetManager } from './net';
 import { PASSIVE_MAP, canAllocateNode } from './passives';
 import { QUESTS } from './quests';
@@ -69,6 +70,7 @@ import {
   FloatingText,
   GroundLoot,
   GroundZone,
+  JumpscareKind,
   LightningArc,
   MapId,
   MapModifier,
@@ -401,6 +403,11 @@ export class GameEngine {
   onChatMessage: (msg: ChatMessagePayload) => void = () => {};
   onServerPortalTransition: (phase: 'start' | 'arrive' | 'end', title: string, sub: string) => void = () => {};
   onUltraBossAlert: (bossName: string, bossTitle: string, mapName: string) => void = () => {};
+  onJumpscare: (kind: JumpscareKind, title: string, durationMs: number) => void = () => {};
+
+  jumpscaresEnabled = true;
+  private wildernessScareCooldown = 48;
+  private wildernessWhisperPlayed = false;
 
   chatBubbles = new Map<string, { text: string; createdAt: number; duration: number; isQuick: boolean }>();
   quickWheelOpen = false;
@@ -4355,7 +4362,18 @@ export class GameEngine {
     sourceSummon?: SummonUnit
   ) {
     if (e.dead) return;
-    const mod = e.shockTimer > 0 ? 1.2 : 1;
+    if (e.opThreatKind === 'skinwalker' && e.disguised) {
+      e.disguised = false;
+      e.ghostAlerted = true;
+      this.triggerJumpscare('skull_maw', 'IT WAS NOT AN ANIMAL!', 540);
+    }
+    if (e.opThreatKind === 'night_crawler' && e.burrowed) {
+      e.burrowed = false;
+      e.ghostAlerted = true;
+      this.audio.playMawSnap();
+      this.triggerJumpscare('shadow_wraith', 'FROM BENEATH THE EARTH!', 540);
+    }
+    const mod = (e.shockTimer > 0 ? 1.2 : 1) * (e.opThreatKind === 'weeping_statue' && e.frozenByGaze ? 0.35 : 1);
     const finalDmg = Math.max(1, Math.round(dmg * mod));
     e.hp -= finalDmg;
     e.hitFlash = 0.12;
@@ -4551,6 +4569,39 @@ export class GameEngine {
       this.burstParticles(e.x, e.y - 12, '#ffd452', 20);
       this.burstParticles(e.x, e.y - 12, '#ff4fd8', 18);
       this.onToast(`★ ULTRA-RARE CHEST BOSS DROP: ${ultraItem.name} (${ultraItem.slot === 'weapon' ? 'OP Weapon' : 'OP Body Armor'})!`, 'unique');
+      this.saveGame();
+      this.onStateChange();
+      return;
+    }
+
+    // OP Progression-Scaled Wilderness Threat Kill Rewards!
+    if (e.opThreatKind) {
+      this.activeBoss = null;
+      const mapOrderBonus = Math.floor((MAPS[this.world.id]?.order ?? 0) / 10);
+      const cryptonAmt = Math.round((10 + Math.floor(Math.random() * 26) + mapOrderBonus) * (1 + this.stats.cryptonFind / 100));
+      const shardAmt = 12 + Math.floor(Math.random() * 17);
+      const ca = Math.random() * Math.PI * 2;
+      this.groundLoot.push({
+        id: this.nextEntityId++, kind: 'currency',
+        x: e.x + Math.cos(ca) * 14, y: e.y + Math.sin(ca) * 14,
+        z: 8, vz: 78, vx: Math.cos(ca) * 24, vy: Math.sin(ca) * 24,
+        currency: 'crypton', amount: cryptonAmt,
+        label: `🔥 ${cryptonAmt} Crypton`, color: '#ff9800', beamColor: '#ff3d00',
+        life: 120, landedTimer: 0
+      });
+      this.groundLoot.push({
+        id: this.nextEntityId++, kind: 'currency',
+        x: e.x - Math.cos(ca) * 14, y: e.y - Math.sin(ca) * 14,
+        z: 6, vz: 68, vx: -Math.cos(ca) * 22, vy: -Math.sin(ca) * 22,
+        currency: 'void_shard', amount: shardAmt,
+        label: `${shardAmt} Void Shards`, color: '#d8b4fe', beamColor: '#a855f7',
+        life: 120, landedTimer: 0
+      });
+      this.dropLootAt(e.x, e.y, e.level + 2, 2, true, true);
+      this.burstParticles(e.x, e.y - 10, '#ef4444', 24);
+      this.audio.playLoot('unique');
+      this.addShake(0.32, 3.6);
+      this.onToast(`☠ Banished OP Threat: ${e.name}! (+${cryptonAmt} Crypton, +${shardAmt} Shards)`, 'unique');
       this.saveGame();
       this.onStateChange();
       return;
@@ -5591,8 +5642,10 @@ export class GameEngine {
       }
     }
 
-    // Lethal World Hazards (Cursed Blood-Eye Totems & Abyssal Maw Sinkhole Traps)
+    // Lethal World Hazards (Blood-Eye Totems, Abyssal Maws, Cursed Mirrors, Soul Gallows, Void Fissures)
     this.updateWorldHazards(dt);
+    // Wilderness Jumpscare Ambient Horror Director
+    this.updateWildernessJumpscareSystem(dt);
 
     // Update Enemies (spatially culled for locked 60 FPS on 10x maps!)
     this.activeBoss = null;
@@ -5620,9 +5673,75 @@ export class GameEngine {
         e.ghostAlerted = true;
         e.aggroRange = 285;
         this.audio.playHorrorShriek();
+        this.triggerJumpscare('shadow_wraith', 'BEHIND YOU!', 480);
         this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 2.8);
         this.burstParticles(e.x, e.y - 8, '#a855f7', 18);
         this.spawnFloat(e.x, e.y - 24, '☠ SHADOW AMBUSH!', '#f43f5e', 1.15);
+      }
+      // OP Wilderness Threat Special Behaviors (Skinwalker, Wendigo, Weeping Statue, Night-Crawler, Doppelgänger!)
+      if (e.opThreatKind === 'skinwalker' && e.disguised) {
+        if (!this.isGuiUntargetable && !this.hasBuff('invis') && d < 95) {
+          e.disguised = false;
+          e.ghostAlerted = true;
+          this.triggerJumpscare('skull_maw', 'IT WAS NOT AN ANIMAL!', 580);
+          this.burstParticles(e.x, e.y - 10, '#ef4444', 22);
+          this.spawnFloat(e.x, e.y - 30, '☠ HOLLOW SKINWALKER!', '#ff1f44', 1.25);
+        } else {
+          // Innocent-looking critter wander until player approaches
+          e.aiStateTimer -= dt;
+          if (e.aiStateTimer <= 0) {
+            e.aiStateTimer = 2.2 + Math.random() * 2;
+            const wa = Math.random() * Math.PI * 2;
+            e.vx = Math.cos(wa) * 18; e.vy = Math.sin(wa) * 18;
+            e.facing = e.vx < 0 ? -1 : 1;
+          }
+          const wr = this.resolveSolidMove(e.x, e.y, e.vx * dt, e.vy * dt, 5);
+          e.x = wr.x; e.y = wr.y;
+          continue;
+        }
+      }
+      if (e.opThreatKind === 'night_crawler' && e.burrowed) {
+        if (!this.isGuiUntargetable && !this.hasBuff('invis') && d < 90) {
+          e.burrowed = false;
+          e.ghostAlerted = true;
+          this.audio.playMawSnap();
+          this.triggerJumpscare('shadow_wraith', 'FROM BENEATH THE EARTH!', 560);
+          this.burstParticles(e.x, e.y - 6, '#ef4444', 24);
+          this.spawnFloat(e.x, e.y - 30, '☠ NIGHT-CRAWLER!', '#ef4444', 1.25);
+          for (let k = 0; k < 10; k++) {
+            const ba = (k / 10) * Math.PI * 2;
+            this.projectiles.push({
+              id: this.nextEntityId++, fromPlayer: false, kind: 'spore',
+              x: e.x, y: e.y - 6, vx: Math.cos(ba) * 125, vy: Math.sin(ba) * 125,
+              damage: Math.round(e.damage * 0.72), crit: false, life: 1.9, maxLife: 1.9, radius: 4, color: '#ef4444',
+              hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0,
+              affliction: { kind: 'poison', duration: 5.5, poisonDps: Math.max(5, Math.round(this.player.maxHp * 0.05)) }
+            });
+          }
+        } else {
+          continue;
+        }
+      }
+      if (e.opThreatKind === 'weeping_statue') {
+        const pLookAng = this.mobileMode
+          ? this.mobileAimAngle
+          : Math.atan2(this.mouse.wy - this.player.y, this.mouse.wx - this.player.x);
+        const angToStatue = Math.atan2(e.y - this.player.y, e.x - this.player.x);
+        const lookDiff = Math.abs(Math.atan2(Math.sin(pLookAng - angToStatue), Math.cos(pLookAng - angToStatue)));
+        const wasFrozen = !!e.frozenByGaze;
+        e.frozenByGaze = lookDiff < 1.15 && d < 320;
+        if (e.frozenByGaze) continue;
+        if (wasFrozen && d < 280) {
+          e.ghostAlerted = true;
+          this.audio.playStatueScrape();
+          this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 2.2);
+        }
+      }
+      if (e.opThreatKind === 'wendigo' && !e.ghostAlerted && d < 260 && !this.isGuiUntargetable && !this.hasBuff('invis')) {
+        e.ghostAlerted = true;
+        this.audio.playWhisperStalker();
+        this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 3.0);
+        this.spawnFloat(e.x, e.y - 34, '☠ STARVING WENDIGO!', '#ef4444', 1.2);
       }
       if ((e.rarity === 'elite_boss' || e.rarity === 'miniboss') && d < 250 && !(e.stealthCloak && !e.ghostAlerted)) {
         if (!this.activeBoss || e.rarity === 'elite_boss') this.activeBoss = e;
@@ -6004,7 +6123,26 @@ export class GameEngine {
             e.x = res.x; e.y = res.y;
           } else if (e.attackTimer <= 0) {
             e.attackTimer = e.attackCooldown;
-            if (e.stealthCloak) {
+            if (e.opThreatKind === 'weeping_statue') {
+              this.triggerJumpscare('weeping_face', "DON'T BLINK!", 560);
+              this.damagePlayer(Math.max(e.damage, Math.round(this.player.maxHp * 0.58)));
+              this.applyPlayerAffliction({ kind: 'blindness', duration: 3.5 });
+              this.applyPlayerAffliction({ kind: 'silenced', duration: 2.0 });
+            } else if (e.opThreatKind === 'wendigo') {
+              const wDmg = Math.max(e.damage, Math.round(this.player.maxHp * 0.34));
+              this.damagePlayer(wDmg);
+              e.hp = Math.min(e.maxHp, e.hp + Math.round(wDmg * 0.28));
+              this.applyPlayerAffliction({ kind: 'no_healing', duration: 4.5 });
+              this.applyPlayerAffliction({ kind: 'slowness', duration: 3.5 });
+            } else if (e.opThreatKind === 'skinwalker') {
+              this.damagePlayer(Math.max(e.damage, Math.round(this.player.maxHp * 0.32)));
+              this.applyPlayerAffliction({ kind: 'blindness', duration: 3.0 });
+              this.applyPlayerAffliction({ kind: 'silenced', duration: 2.0 });
+            } else if (e.opThreatKind === 'night_crawler') {
+              this.damagePlayer(Math.max(e.damage, Math.round(this.player.maxHp * 0.3)));
+              this.applyPlayerAffliction({ kind: 'poison', duration: 6.0, poisonDps: Math.max(6, Math.round(this.player.maxHp * 0.055)) });
+              this.applyPlayerAffliction({ kind: 'no_healing', duration: 4.0 });
+            } else if (e.stealthCloak) {
               const hitCount = (e.phaseTimer ?? 0) + 1;
               e.phaseTimer = hitCount;
               this.damagePlayer(Math.max(e.damage, Math.round(this.player.maxHp * 0.28)));
@@ -6371,14 +6509,17 @@ export class GameEngine {
     // 4. Y-sorted entities with swaying trees, breathing pets & alive player!
     const drawList: { y: number; draw: () => void }[] = [];
 
-    // Cursed Blood-Eye Totems (Y-sorted obsidian obelisks with tracking crimson Death-Ray)
+    // Cursed Blood-Eye Totems & New Extra Lethal World Hazards (Y-sorted)
     if (this.world.worldHazards) {
       for (const h of this.world.worldHazards) {
-        if (h.kind !== 'blood_totem') continue;
+        if (h.kind === 'abyss_maw') continue;
         if (h.x < cx - 180 || h.x > cx + this.logicalW + 180 || h.y < cy - 180 || h.y > cy + this.logicalH + 180) continue;
         drawList.push({
           y: h.y,
-          draw: () => this.renderBloodTotem(ctx, h, cx, cy)
+          draw: () =>
+            h.kind === 'blood_totem'
+              ? this.renderBloodTotem(ctx, h, cx, cy)
+              : renderExtraWorldHazard(ctx, h, cx, cy, this.time, this.player.x, this.player.y)
         });
       }
     }
@@ -6486,6 +6627,10 @@ export class GameEngine {
           const dx = Math.round(e.x - cx), dy = Math.round(e.y - cy);
           if (e.isUltraMythical) {
             renderUltraMythicalBoss(ctx, e, dx, dy, this.time);
+            return;
+          }
+          if (e.opThreatKind) {
+            renderOpThreatEntity(ctx, e, dx, dy, this.time);
             return;
           }
           if (e.chestBoss) {
@@ -7010,8 +7155,69 @@ export class GameEngine {
     this.renderMinimap();
   }
 
+  toggleJumpscares(): boolean {
+    this.jumpscaresEnabled = !this.jumpscaresEnabled;
+    this.onToast(this.jumpscaresEnabled ? '👻 Wilderness Jumpscares ENABLED' : 'Wilderness Jumpscares disabled.');
+    return this.jumpscaresEnabled;
+  }
+
+  triggerJumpscare(kind: JumpscareKind, title: string, durationMs = 560) {
+    this.audio.playJumpscareScreech();
+    this.addShake(0.45, 5.2);
+    this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 4.2);
+    if (this.jumpscaresEnabled) {
+      this.onJumpscare(kind, title, durationMs);
+    }
+  }
+
+  private updateWildernessJumpscareSystem(dt: number) {
+    if (!this.started || this.dead || this.isGuiUntargetable || this.pvpProtectTimer > 0) return;
+    if (this.world.id === 'void_sanctum') return;
+    const distFromSpawn = Math.hypot(this.player.x - this.world.spawnX, this.player.y - this.world.spawnY);
+    if (distFromSpawn < 240) return;
+    if (Math.hypot(this.player.vx, this.player.vy) < 6) return;
+
+    this.wildernessScareCooldown -= dt;
+    if (this.wildernessScareCooldown <= 4.0 && !this.wildernessWhisperPlayed) {
+      this.wildernessWhisperPlayed = true;
+      this.audio.playWhisperStalker();
+      this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 3.5);
+      this.spawnFloat(this.player.x, this.player.y - 34, '...something is watching you...', '#cbd5e1', 0.95);
+    }
+    if (this.wildernessScareCooldown <= 0) {
+      const mDef = MAPS[this.world.id];
+      const orderDrop = Math.min(18, Math.floor((mDef.order ?? 0) / 8));
+      this.wildernessScareCooldown = Math.max(35, 55 + Math.random() * 35 - orderDrop);
+      this.wildernessWhisperPlayed = false;
+
+      const kinds: [JumpscareKind, string, 'skinwalker' | 'wendigo'][] = [
+        ['wendigo_skull', 'IT FOUND YOU IN THE DARK!', 'wendigo'],
+        ['skull_maw', 'SOMETHING IS BEHIND YOU!', 'skinwalker'],
+        ['shadow_wraith', 'NO ESCAPE FROM THE WILDS!', 'wendigo']
+      ];
+      const [jk, jtitle, okind] = kinds[Math.floor(Math.random() * kinds.length)];
+      this.triggerJumpscare(jk, jtitle, 620);
+
+      // Spawn a real progression-scaled OP threat right behind the player!
+      const behindAng = (this.player.facing === 1 ? 0 : this.player.facing === 2 ? Math.PI : this.player.facing === 3 ? Math.PI / 2 : -Math.PI / 2) + (Math.random() - 0.5) * 0.6;
+      const sx = Math.max(48, Math.min(this.world.width * 16 - 48, this.player.x + Math.cos(behindAng) * 76));
+      const sy = Math.max(48, Math.min(this.world.height * 16 - 48, this.player.y + Math.sin(behindAng) * 76));
+      const amb = makeOpThreatEntity(
+        this.nextEntityId++, okind, sx, sy, getTerritoryAt(this.world, sx, sy),
+        mDef, this.world.modifier, Math.random, Math.floor((mDef.order ?? 0) / 8)
+      );
+      amb.disguised = false;
+      amb.ghostAlerted = true;
+      this.world.enemies.push(amb);
+      this.onToast(`☠ WILDERNESS AMBUSH: ${amb.name} emerged behind you!`, 'unique');
+    }
+  }
+
   private updateWorldHazards(dt: number) {
     if (!this.world.worldHazards) return;
+    const mDef = MAPS[this.world.id] ?? MAPS.verdant_expanse;
+    const hScale = getMapThreatScale(mDef, Math.floor((mDef.order ?? 0) / 8)).dmgMult;
+    const scaleBoost = Math.min(2.4, 0.9 + hScale * 0.08);
     for (const h of this.world.worldHazards) {
       if (Math.abs(h.x - this.player.x) > 320 || Math.abs(h.y - this.player.y) > 320) continue;
       if (this.isGuiUntargetable || this.hasBuff('invis') || this.hasBuff('team_invuln')) {
@@ -7042,7 +7248,7 @@ export class GameEngine {
               this.burstParticles(h.x + (this.player.x - h.x) * t, (h.y - 18) + (this.player.y - 8 - (h.y - 18)) * t, '#ef4444', 1);
             }
             if (h.charge >= h.maxCharge) {
-              const dmg = Math.max(48, Math.round(this.player.maxHp * 0.55));
+              const dmg = Math.max(48, Math.round(this.player.maxHp * 0.55 * scaleBoost));
               this.damagePlayer(dmg);
               this.applyPlayerAffliction({ kind: 'no_healing', duration: 5.0 });
               this.applyPlayerAffliction({ kind: 'blindness', duration: 3.0 });
@@ -7053,6 +7259,65 @@ export class GameEngine {
               h.active = false; h.charge = 0; h.cooldown = 5.2;
             }
           }
+        }
+      } else if (h.kind === 'cursed_mirror') {
+        if (this.hasBuff('threat_ward')) continue;
+        if (d <= h.radius) {
+          h.cooldown = 28;
+          this.audio.playMirrorShatter();
+          this.triggerJumpscare('mirror_phantom', 'THE MIRROR SHATTERED!', 600);
+          this.damagePlayer(Math.max(45, Math.round(this.player.maxHp * 0.42 * scaleBoost)));
+          this.applyPlayerAffliction({ kind: 'dizziness', duration: 3.5 });
+          this.applyPlayerAffliction({ kind: 'blindness', duration: 3.0 });
+          const clone = makeOpThreatEntity(
+            this.nextEntityId++, 'mirror_clone', h.x, h.y + 12, getTerritoryAt(this.world, h.x, h.y),
+            mDef, this.world.modifier, Math.random, Math.floor((mDef.order ?? 0) / 8)
+          );
+          this.world.enemies.push(clone);
+          this.onToast('☠ THE CURSED MIRROR SHATTERED — Dread Doppelgänger spawned!', 'unique');
+        }
+      } else if (h.kind === 'soul_gallows') {
+        if (this.hasBuff('hazard_ward')) { h.active = false; h.charge = 0; continue; }
+        if (!h.active && d <= h.radius) {
+          h.active = true; h.charge = 0;
+          this.audio.playReaperToll();
+          this.spawnFloat(h.x, h.y - 26, '⛓ SOUL-BOUND!', '#f87171', 1.15);
+        }
+        if (h.active) {
+          h.charge += dt;
+          if (d > h.radius + 40) { h.active = false; h.charge = 0; continue; }
+          const ang = Math.atan2(h.y - this.player.y, h.x - this.player.x);
+          const res = this.resolveSolidMove(this.player.x, this.player.y, Math.cos(ang) * 38 * dt, Math.sin(ang) * 38 * dt, 5);
+          this.player.x = res.x; this.player.y = res.y;
+          this.playerDebuffs.slowness = Math.max(this.playerDebuffs.slowness, 0.7);
+          this.playerDebuffs.silenced = Math.max(this.playerDebuffs.silenced, 0.5);
+          if (h.charge >= h.maxCharge) {
+            this.damagePlayer(Math.max(48, Math.round(this.player.maxHp * 0.48 * scaleBoost)));
+            this.applyPlayerAffliction({ kind: 'no_healing', duration: 4.5 });
+            this.audio.playHorrorShriek();
+            this.addShake(0.35, 3.8);
+            this.burstParticles(this.player.x, this.player.y - 8, '#ef4444', 20);
+            h.active = false; h.charge = 0; h.cooldown = 9.0;
+          }
+        }
+      } else if (h.kind === 'void_fissure') {
+        if (this.hasBuff('hazard_ward')) { h.active = false; h.charge = 0; continue; }
+        if (d <= h.radius) {
+          h.active = true; h.cooldown = 8.0;
+          this.audio.playRootsErupt(false);
+          this.addShake(0.28, 3.2);
+          for (let g = 0; g < 3; g++) {
+            this.telegraphs.push({
+              id: this.nextEntityId++, kind: 'void_beam',
+              x: this.player.x + (Math.random() - 0.5) * 42,
+              y: this.player.y + (Math.random() - 0.5) * 42,
+              radius: 34, timer: 0, duration: 0.6 + g * 0.25, color: '#c084fc',
+              damage: Math.max(36, Math.round(this.player.maxHp * 0.34 * scaleBoost)),
+              fromPlayer: false,
+              affliction: g % 2 === 0 ? { kind: 'nausea', duration: 4.0 } : { kind: 'poison', duration: 5.5, poisonDps: Math.max(6, Math.round(this.player.maxHp * 0.05)) }
+            });
+          }
+          this.spawnFloat(h.x, h.y - 22, '⚡ VOID FISSURE!', '#c084fc', 1.15);
         }
       } else {
         if (this.hasBuff('hazard_ward')) { h.active = false; h.charge = 0; continue; }
@@ -7075,7 +7340,7 @@ export class GameEngine {
             this.burstParticles(h.x, h.y, '#e2e8f0', 18);
             this.burstParticles(h.x, h.y, '#1e1b4b', 16);
             if (d <= 46) {
-              const dmg = Math.max(42, Math.round(this.player.maxHp * 0.48));
+              const dmg = Math.max(42, Math.round(this.player.maxHp * 0.48 * scaleBoost));
               this.damagePlayer(dmg);
               this.applyPlayerAffliction({ kind: 'poison', duration: 6.0, poisonDps: Math.max(6, Math.round(this.player.maxHp * 0.05)) });
               this.applyPlayerAffliction({ kind: 'blindness', duration: 2.5 });
@@ -7751,10 +8016,14 @@ export class GameEngine {
     // Mini-boss diamonds (orange), Chest Boss (gold/red), Wandering Ghosts (flickering cyan), Elite Boss skull (red/gold)
     // Stealth Night-Stalkers stay hidden until alerted!
     for (const e of this.world.enemies) {
-      if (e.dead) continue;
+      if (e.dead || e.dormant) continue;
       if (e.stealthCloak && !e.ghostAlerted) continue;
+      if (e.opThreatKind && (e.disguised || e.burrowed || !e.ghostAlerted)) continue;
       const ex = (e.x / 16) * sx, ey = (e.y / 16) * sy;
-      if (e.chestBoss) {
+      if (e.opThreatKind) {
+        mc.fillStyle = Math.sin(this.time * 14) > 0 ? '#ff1f44' : '#f43f5e';
+        mc.beginPath(); mc.moveTo(ex, ey - 4.2); mc.lineTo(ex + 4.2, ey); mc.lineTo(ex, ey + 4.2); mc.lineTo(ex - 4.2, ey); mc.closePath(); mc.fill();
+      } else if (e.chestBoss) {
         mc.fillStyle = Math.sin(this.time * 12) > 0 ? '#ffd452' : '#ef4444';
         mc.fillRect(ex - 3.5, ey - 3.5, 7, 7);
         mc.fillStyle = '#18050b';

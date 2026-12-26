@@ -317,6 +317,10 @@ export type EnemyRarity = 'normal' | 'magic' | 'rare' | 'miniboss' | 'elite_boss
 
 export type GhostVariant = 'phantom' | 'banshee' | 'reaper';
 
+export type OpThreatKind = 'skinwalker' | 'wendigo' | 'weeping_statue' | 'night_crawler' | 'mirror_clone';
+
+export type JumpscareKind = 'skull_maw' | 'shadow_wraith' | 'weeping_face' | 'wendigo_skull' | 'mirror_phantom';
+
 export interface Enemy {
   id: number;
   archetype: EnemyArchetype;
@@ -348,6 +352,10 @@ export interface Enemy {
   chestBoss?: boolean;
   ultraBossId?: UltraBossId;
   isUltraMythical?: boolean;
+  opThreatKind?: OpThreatKind;
+  disguised?: boolean;
+  frozenByGaze?: boolean;
+  burrowed?: boolean;
   respawnSec?: number;
   dormant?: boolean;
   animTimer: number;
@@ -651,7 +659,7 @@ export interface DreadZone {
 
 export interface WorldHazard {
   id: number;
-  kind: 'blood_totem' | 'abyss_maw';
+  kind: 'blood_totem' | 'abyss_maw' | 'cursed_mirror' | 'soul_gallows' | 'void_fissure';
   x: number;
   y: number;
   radius: number;

@@ -305,4 +305,33 @@ export class SoundEngine {
     this.noiseBurst(0.22, 'bandpass', 2100, 480, 0.09, 3.8, 0.02);
     this.tone(140, 48, 0.28, 'sawtooth', 0.11, 0, 360);
   }
+  playJumpscareScreech() {
+    // Sudden dissonant tritone screech + metallic blast + sub-bass chest slam
+    this.noiseBurst(0.58, 'bandpass', 2900, 480, 0.16, 2.2);
+    this.noiseBurst(0.42, 'lowpass', 380, 55, 0.16, 1.5);
+    this.tone(74, 34, 0.65, 'sawtooth', 0.14, 0, 220);
+    this.tone(622.25, 293.66, 0.5, 'sawtooth', 0.1, 0.01, 2400);
+    this.tone(880, 392, 0.45, 'square', 0.065, 0.02, 2600);
+  }
+  playWhisperStalker() {
+    // Eerie descending airy whispers warning something is hunting you in the wilds
+    this.noiseBurst(1.15, 'bandpass', 1800, 620, 0.048, 6.0);
+    this.noiseBurst(0.85, 'highpass', 2600, 1200, 0.032, 3.2, 0.15);
+    this.tone(330, 247, 0.9, 'sine', 0.032, 0, 900);
+    this.tone(311, 233, 0.95, 'triangle', 0.026, 0.14, 800);
+  }
+  playMirrorShatter() {
+    // Cascading crystalline glass shards + deep demonic growl
+    for (let i = 0; i < 6; i++) {
+      const freq = 3800 - i * 320 + Math.random() * 450;
+      this.noiseBurst(0.09 + i * 0.015, 'highpass', freq, 1400, 0.085, 3.2, i * 0.032);
+    }
+    this.tone(112, 42, 0.68, 'sawtooth', 0.12, 0.08, 320);
+  }
+  playStatueScrape() {
+    // Heavy grinding stone-on-stone rumble when a Weeping Statue shifts behind you
+    this.noiseBurst(0.42, 'bandpass', 420, 160, 0.11, 3.6);
+    this.tone(78, 52, 0.38, 'triangle', 0.095, 0, 220);
+    this.noiseBurst(0.28, 'lowpass', 240, 80, 0.09, 2.0, 0.05);
+  }
 }
