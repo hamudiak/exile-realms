@@ -709,6 +709,25 @@ function buildCritter(kind: CritterKind, frame: number): HTMLCanvasElement {
     px(ctx, 8, 6 + b, 2, 1, '#b8b4a6');
     return c;
   }
+  if (kind === 'cat') {
+    const [c, ctx] = makeCanvas(14, 12);
+    const b = frame === 1 ? -1 : 0;
+    ctx.fillStyle = 'rgba(0,0,0,0.28)';
+    ctx.fillRect(3, 9, 8, 2);
+    px(ctx, 3, 5 + b, 7, 4, '#141518');
+    px(ctx, 4, 6 + b, 5, 2, '#d98a3a');
+    px(ctx, 8, 3 + b, 4, 4, '#141518');
+    px(ctx, 9, 4 + b, 2, 2, '#e8a252');
+    px(ctx, 8, 2 + b, 1, 1, '#d98a3a');
+    px(ctx, 11, 2 + b, 1, 1, '#d98a3a');
+    px(ctx, 10, 4 + b, 1, 1, '#4ade80');
+    px(ctx, 1, 4 + b, 2, 1, '#c4742a');
+    px(ctx, 1, 3 + b, 1, 1, '#c4742a');
+    const o = frame === 1 ? 1 : 0;
+    px(ctx, 4, 9 + o, 1, 2, '#141518');
+    px(ctx, 8, 9 - o, 1, 2, '#141518');
+    return c;
+  }
   if (kind === 'rabbit') {
     const [c, ctx] = makeCanvas(12, 12);
     const b = frame === 1 ? -1 : 0;
@@ -1115,6 +1134,7 @@ export class SpriteBank {
     this.critters.cow = [buildCritter('cow', 0), buildCritter('cow', 1)];
     this.critters.raven = [buildCritter('raven', 0), buildCritter('raven', 1)];
     this.critters.rabbit = [buildCritter('rabbit', 0), buildCritter('rabbit', 1)];
+    this.critters.cat = [buildCritter('cat', 0), buildCritter('cat', 1)];
 
     const iconKeys = [
       'slot_weapon', 'slot_armor', 'slot_helm', 'slot_boots', 'slot_ring', 'slot_amulet',

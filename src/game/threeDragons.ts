@@ -1019,6 +1019,10 @@ interface DragonRig {
   rightWingOuter?: THREE.Group;
   shadowLeftWing?: THREE.Group;
   shadowRightWing?: THREE.Group;
+  shadowLeftWingOuter?: THREE.Group;
+  shadowRightWingOuter?: THREE.Group;
+  shadowHeadGroup?: THREE.Group;
+  shadowLegs?: THREE.Group[];
   tailSegs: THREE.Group[];
   shadowTailSegs: THREE.Group[];
   serpentSegs?: THREE.Group[];
@@ -1412,16 +1416,17 @@ function buildAbyssalDrakeRig(tex: DragonTexSuite): DragonRig {
   const shadowYaw = new THREE.Group();
   airGroup.add(bodyYaw);
   shadowGroup.add(shadowYaw);
-  shadowGroup.scale.set(1, 0.04, 1);
+  shadowGroup.renderOrder = -10;
+  shadowGroup.scale.set(1, 0.015, 1);
   tiltGroup.add(shadowGroup, airGroup);
 
-  const shadowMat = new THREE.MeshBasicMaterial({ color: 0x05070c, transparent: true, opacity: 0.36, depthWrite: false });
+  const shadowMat = new THREE.MeshBasicMaterial({ color: 0x05070c, transparent: true, opacity: 0.34, depthWrite: true, side: THREE.DoubleSide });
   const vfx = buildFireChargeVfx(tex);
   tiltGroup.add(vfx.root);
 
   const rig: DragonRig = {
     dragonId: 'abyssal_drake', root, tiltGroup, airGroup, shadowGroup, bodyYaw, shadowYaw,
-    tailSegs: [], shadowTailSegs: [], headGroup: new THREE.Group(), legs: [],
+    tailSegs: [], shadowTailSegs: [], headGroup: new THREE.Group(), shadowHeadGroup: new THREE.Group(), legs: [], shadowLegs: [],
     riderGroup: new THREE.Group(), cloakMesh: new THREE.Mesh(), cloakMat: new THREE.MeshStandardMaterial(),
     vfx, jawOffsetLocal: new THREE.Vector3(0, 5.5, 31),
     materials: [], baseOpacity: [], baseEmissive: [], shadowMat, yaw: 0, inUse: true
@@ -1519,6 +1524,11 @@ function buildAbyssalDrakeRig(tex: DragonTexSuite): DragonRig {
     }
     bodyYaw.add(lg);
     rig.legs!.push(lg);
+    const sLg = new THREE.Group();
+    sLg.position.copy(lg.position);
+    sLg.add(new THREE.Mesh(upperGeo, shadowMat));
+    shadowYaw.add(sLg);
+    rig.shadowLegs!.push(sLg);
   }
 
   // Sculpted armored horned roaring head + recessed slit eyes + gaping fanged jaw + molten throat!
@@ -1534,6 +1544,9 @@ function buildAbyssalDrakeRig(tex: DragonTexSuite): DragonRig {
   const throatGlow = new THREE.Mesh(new THREE.SphereGeometry(2.7, 10, 8), mLava);
   throatGlow.position.set(0, -0.3, 8.0);
   rig.headGroup.add(new THREE.Mesh(neckGeo, mCrimson), new THREE.Mesh(craniumGeo, mObsidian), throatGlow);
+  rig.shadowHeadGroup!.position.copy(rig.headGroup.position);
+  rig.shadowHeadGroup!.add(new THREE.Mesh(neckGeo, shadowMat), new THREE.Mesh(craniumGeo, shadowMat));
+  shadowYaw.add(rig.shadowHeadGroup!);
 
   // Heavy brow armor plates & fierce glowing eyes + flared nostrils
   for (const s of [-1, 1]) {
@@ -1551,6 +1564,7 @@ function buildAbyssalDrakeRig(tex: DragonTexSuite): DragonRig {
       [new THREE.Vector3(s * 2.2, 3.4, 5.6), new THREE.Vector3(s * 4.4, 6.2, 2.0), new THREE.Vector3(s * 5.8, 7.6, -2.5), new THREE.Vector3(s * 5.2, 9.2, -5.8)],
       1.35, 0.18, mObsidian
     );
+    rig.shadowHeadGroup!.add(new THREE.Mesh(horn.geometry, shadowMat));
     const nostril = new THREE.Mesh(new THREE.SphereGeometry(0.65, 6, 6), mObsidian);
     nostril.position.set(s * 1.15, 1.2, 13.8);
     rig.headGroup.add(brow, eye, cheek, horn, nostril);
@@ -1630,8 +1644,10 @@ function buildAbyssalDrakeRig(tex: DragonTexSuite): DragonRig {
       new THREE.CatmullRomCurve3([new THREE.Vector3(0, 0, 0), new THREE.Vector3(side * 1.0, -1.8, -11.0), new THREE.Vector3(side * -5.0, -5.0, -20.6)])
     ];
     for (let f = 0; f < fingers.length; f++) {
-      const fMesh = new THREE.Mesh(new THREE.TubeGeometry(fingers[f], 12, Math.max(0.65, 1.35 - f * 0.2), 7, false), matObs);
-      outer.add(fMesh);
+      if (!isShadow) {
+        const fMesh = new THREE.Mesh(new THREE.TubeGeometry(fingers[f], 12, Math.max(0.65, 1.35 - f * 0.2), 7, false), matObs);
+        outer.add(fMesh);
+      }
       if (f < fingers.length - 1) {
         const panelGeo = makeWebbedWingPanel(fingers[f], fingers[f + 1], -4.2, 1.8, 10, 7);
         outer.add(new THREE.Mesh(panelGeo, matMem));
@@ -1654,6 +1670,8 @@ function buildAbyssalDrakeRig(tex: DragonTexSuite): DragonRig {
   shadowYaw.add(swl.inner, swr.inner);
   rig.shadowLeftWing = swl.inner;
   rig.shadowRightWing = swr.inner;
+  rig.shadowLeftWingOuter = swl.outer;
+  rig.shadowRightWingOuter = swr.outer;
 
   // 6-segment tapered armored tail ending in jagged obsidian-lava mace club!
   let parentT: THREE.Group = bodyYaw;
@@ -1701,6 +1719,7 @@ function buildAbyssalDrakeRig(tex: DragonTexSuite): DragonRig {
   rig.cloakMesh = rider.cloak;
   rig.cloakMat = rider.cloakMat;
   rider.mats.forEach((m) => registerMat(rig, m));
+  shadowGroup.traverse((o) => { o.renderOrder = -10; });
 
   return rig;
 }
@@ -1719,16 +1738,17 @@ function buildInfernoDragonRig(tex: DragonTexSuite): DragonRig {
   const shadowYaw = new THREE.Group();
   airGroup.add(bodyYaw);
   shadowGroup.add(shadowYaw);
-  shadowGroup.scale.set(1, 0.04, 1);
+  shadowGroup.renderOrder = -10;
+  shadowGroup.scale.set(1, 0.015, 1);
   tiltGroup.add(shadowGroup, airGroup);
 
-  const shadowMat = new THREE.MeshBasicMaterial({ color: 0x05070c, transparent: true, opacity: 0.34, depthWrite: false });
+  const shadowMat = new THREE.MeshBasicMaterial({ color: 0x05070c, transparent: true, opacity: 0.34, depthWrite: true, side: THREE.DoubleSide });
   const vfx = buildSolarBlazeVfx(tex);
   tiltGroup.add(vfx.root);
 
   const rig: DragonRig = {
     dragonId: 'inferno_dragon', root, tiltGroup, airGroup, shadowGroup, bodyYaw, shadowYaw,
-    tailSegs: [], shadowTailSegs: [], headGroup: new THREE.Group(), legs: [], maneShaders: [],
+    tailSegs: [], shadowTailSegs: [], headGroup: new THREE.Group(), shadowHeadGroup: new THREE.Group(), legs: [], shadowLegs: [], maneShaders: [],
     riderGroup: new THREE.Group(), cloakMesh: new THREE.Mesh(), cloakMat: new THREE.MeshStandardMaterial(),
     vfx, jawOffsetLocal: new THREE.Vector3(0, 7.2, 32),
     materials: [], baseOpacity: [], baseEmissive: [], shadowMat, yaw: 0, inUse: true
@@ -1787,6 +1807,11 @@ function buildInfernoDragonRig(tex: DragonTexSuite): DragonRig {
     }
     bodyYaw.add(lg);
     rig.legs!.push(lg);
+    const sLg = new THREE.Group();
+    sLg.position.copy(lg.position);
+    sLg.add(new THREE.Mesh(lGeo, shadowMat));
+    shadowYaw.add(sLg);
+    rig.shadowLegs!.push(sLg);
   }
 
   // Graceful arched S-neck & fierce glowing predator skull
@@ -1796,6 +1821,9 @@ function buildInfernoDragonRig(tex: DragonTexSuite): DragonRig {
     [3.0, 2.7, 2.0, 1.15], [2.6, 2.2, 1.6, 0.95], 12, 12, 0.3
   );
   rig.headGroup.add(new THREE.Mesh(skullGeo, mBody));
+  rig.shadowHeadGroup!.position.copy(rig.headGroup.position);
+  rig.shadowHeadGroup!.add(new THREE.Mesh(skullGeo, shadowMat));
+  shadowYaw.add(rig.shadowHeadGroup!);
   for (const s of [-1, 1]) {
     const eye = new THREE.Mesh(new THREE.OctahedronGeometry(0.85, 0), mEye);
     eye.scale.set(0.7, 0.65, 1.3);
@@ -1804,6 +1832,7 @@ function buildInfernoDragonRig(tex: DragonTexSuite): DragonRig {
       [new THREE.Vector3(s * 1.6, 2.2, 2.4), new THREE.Vector3(s * 3.0, 4.4, -1.8), new THREE.Vector3(s * 3.6, 5.8, -6.2)],
       0.85, 0.12, mBone
     );
+    rig.shadowHeadGroup!.add(new THREE.Mesh(horn.geometry, shadowMat));
     rig.headGroup.add(eye, horn);
   }
   const jawGroup = new THREE.Group();
@@ -1864,7 +1893,9 @@ function buildInfernoDragonRig(tex: DragonTexSuite): DragonRig {
       new THREE.CatmullRomCurve3([new THREE.Vector3(0, 0, 0), new THREE.Vector3(side * 2.0, -1.6, -12.6), new THREE.Vector3(side * -3.8, -4.8, -22.2)])
     ];
     for (let f = 0; f < fingers.length; f++) {
-      outer.add(new THREE.Mesh(new THREE.TubeGeometry(fingers[f], 12, Math.max(0.55, 1.15 - f * 0.16), 6, false), mb));
+      if (!isShadow) {
+        outer.add(new THREE.Mesh(new THREE.TubeGeometry(fingers[f], 12, Math.max(0.55, 1.15 - f * 0.16), 6, false), mb));
+      }
       if (f < fingers.length - 1) {
         outer.add(new THREE.Mesh(makeWebbedWingPanel(fingers[f], fingers[f + 1], -5.2, 2.0, 10, 7), mm));
       }
@@ -1885,6 +1916,8 @@ function buildInfernoDragonRig(tex: DragonTexSuite): DragonRig {
   shadowYaw.add(swl.inner, swr.inner);
   rig.shadowLeftWing = swl.inner;
   rig.shadowRightWing = swr.inner;
+  rig.shadowLeftWingOuter = swl.outer;
+  rig.shadowRightWingOuter = swr.outer;
 
   // 7-segment sinuous whip tail ending in blazing GLSL shader fire brush!
   let pT: THREE.Group = bodyYaw;
@@ -1925,6 +1958,7 @@ function buildInfernoDragonRig(tex: DragonTexSuite): DragonRig {
   rig.cloakMesh = rider.cloak;
   rig.cloakMat = rider.cloakMat;
   rider.mats.forEach((m) => registerMat(rig, m));
+  shadowGroup.traverse((o) => { o.renderOrder = -10; });
 
   return rig;
 }
@@ -1943,17 +1977,18 @@ function buildNemesisDragonRig(tex: DragonTexSuite): DragonRig {
   const shadowYaw = new THREE.Group();
   airGroup.add(bodyYaw);
   shadowGroup.add(shadowYaw);
-  shadowGroup.scale.set(1, 0.04, 1);
+  shadowGroup.renderOrder = -10;
+  shadowGroup.scale.set(1, 0.015, 1);
   tiltGroup.add(shadowGroup, airGroup);
 
-  const shadowMat = new THREE.MeshBasicMaterial({ color: 0x05070c, transparent: true, opacity: 0.34, depthWrite: false });
+  const shadowMat = new THREE.MeshBasicMaterial({ color: 0x05070c, transparent: true, opacity: 0.34, depthWrite: true, side: THREE.DoubleSide });
   const vfx = buildFrostTorrentVfx(tex);
   tiltGroup.add(vfx.root);
 
   const rig: DragonRig = {
     dragonId: 'nemesis_dragon', root, tiltGroup, airGroup, shadowGroup, bodyYaw, shadowYaw,
     tailSegs: [], shadowTailSegs: [], serpentSegs: [], shadowSerpentSegs: [],
-    headGroup: new THREE.Group(), whiskers: [],
+    headGroup: new THREE.Group(), shadowHeadGroup: new THREE.Group(), whiskers: [],
     riderGroup: new THREE.Group(), cloakMesh: new THREE.Mesh(), cloakMat: new THREE.MeshStandardMaterial(),
     vfx, jawOffsetLocal: new THREE.Vector3(0, 5.2, 30),
     materials: [], baseOpacity: [], baseEmissive: [], shadowMat, yaw: 0, inUse: true
@@ -2067,27 +2102,43 @@ function buildNemesisDragonRig(tex: DragonTexSuite): DragonRig {
     const sSeg = new THREE.Group();
     sSeg.position.copy(seg.position);
     sSeg.add(new THREE.Mesh(sGeo, shadowMat));
+    if (i === 0 || i === 3 || i === 6) {
+      const sdf = new THREE.Mesh(dorsalFinGeo, shadowMat);
+      sdf.rotation.y = Math.PI / 2;
+      sdf.scale.setScalar(i === 0 ? 1.25 : 0.85);
+      sdf.position.set(0, r0 - 0.5, -1.2);
+      sSeg.add(sdf);
+    }
     if (i === 1) {
       const sfl = new THREE.Group();
       const sflm = new THREE.Mesh(pecFinGeo, shadowMat);
       sflm.scale.x = -1;
-      sflm.rotation.x = -Math.PI / 2;
-      sfl.position.set(-4.2, 0, -2.2);
+      sflm.rotation.x = -Math.PI / 2 + 0.18;
+      sfl.position.set(-4.2, 0.6, -2.2);
       sfl.add(sflm);
       sSeg.add(sfl);
       rig.shadowLeftWing = sfl;
 
       const sfr = new THREE.Group();
       const sfrm = new THREE.Mesh(pecFinGeo, shadowMat);
-      sfrm.rotation.x = -Math.PI / 2;
-      sfr.position.set(4.2, 0, -2.2);
+      sfrm.rotation.x = -Math.PI / 2 + 0.18;
+      sfr.position.set(4.2, 0.6, -2.2);
       sfr.add(sfrm);
       sSeg.add(sfr);
       rig.shadowRightWing = sfr;
     }
+    if (i === 2 || i === 5) {
+      for (const s of [-1, 1]) {
+        const svf = new THREE.Mesh(dorsalFinGeo, shadowMat);
+        svf.scale.set(0.75, 0.72, 0.8);
+        svf.rotation.set(-Math.PI / 2 + 0.35, 0, s < 0 ? Math.PI : 0);
+        svf.position.set(s * r0, -1.1, -3.0);
+        sSeg.add(svf);
+      }
+    }
     if (i === 9) {
       const stf = new THREE.Mesh(tailFanGeo, shadowMat);
-      stf.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
+      stf.rotation.set(0, Math.PI / 2, 0);
       stf.position.set(0, 0, -6.2);
       sSeg.add(stf);
     }
@@ -2103,6 +2154,9 @@ function buildNemesisDragonRig(tex: DragonTexSuite): DragonRig {
     [4.0, 3.6, 2.5, 1.3], [3.1, 2.8, 1.9, 1.0], 12, 12, 0.3
   );
   rig.headGroup.add(new THREE.Mesh(skullGeo, mScale));
+  rig.shadowHeadGroup!.position.copy(rig.headGroup.position);
+  rig.shadowHeadGroup!.add(new THREE.Mesh(skullGeo, shadowMat));
+  shadowYaw.add(rig.shadowHeadGroup!);
   for (const s of [-1, 1]) {
     const eye = new THREE.Mesh(new THREE.SphereGeometry(1.45, 10, 8), mEye);
     eye.scale.set(0.62, 0.55, 1.45);
@@ -2111,6 +2165,7 @@ function buildNemesisDragonRig(tex: DragonTexSuite): DragonRig {
       [new THREE.Vector3(s * 2.2, 2.8, 1.4), new THREE.Vector3(s * 3.8, 4.8, -3.5), new THREE.Vector3(s * 4.4, 5.6, -8.5)],
       1.15, 0.14, mSpine
     );
+    rig.shadowHeadGroup!.add(new THREE.Mesh(horn.geometry, shadowMat));
     rig.headGroup.add(eye, horn);
 
     // 3 flowing luminous icy-cyan curved barbels/whiskers per side
@@ -2140,6 +2195,7 @@ function buildNemesisDragonRig(tex: DragonTexSuite): DragonRig {
   rig.cloakMesh = rider.cloak;
   rig.cloakMat = rider.cloakMat;
   rider.mats.forEach((m) => registerMat(rig, m));
+  shadowGroup.traverse((o) => { o.renderOrder = -10; });
 
   return rig;
 }
@@ -2173,14 +2229,15 @@ function animateDragonRig(
 
   rig.airGroup.position.set(0, hover, 0);
   rig.airGroup.scale.set(sizeScale * scaleX, sizeScale * scaleY, sizeScale);
-  rig.shadowGroup.position.set(0, 0, 0);
+  rig.shadowGroup.position.set(5, -0.5, 6);
   const altShadow = Math.max(0.84, 1 - (hover - 18) * 0.015);
-  rig.shadowGroup.scale.set(sizeScale * altShadow * scaleX, 0.04, sizeScale * altShadow);
-  rig.shadowMat.opacity = Math.max(0.2, 0.36 - (hover - 18) * 0.01) * opacity;
+  rig.shadowGroup.scale.set(sizeScale * altShadow * scaleX, 0.015, sizeScale * altShadow);
+  rig.shadowMat.opacity = Math.max(0.22, 0.34 - (hover - 18) * 0.008) * opacity;
 
   rig.bodyYaw.rotation.y = rig.yaw;
   rig.shadowYaw.rotation.y = rig.yaw;
   rig.bodyYaw.rotation.z = Math.max(-0.28, Math.min(0.28, -yDiff * 0.32));
+  rig.shadowYaw.rotation.z = rig.bodyYaw.rotation.z * 0.55;
 
   // Animate living mane GLSL shaders
   if (rig.maneShaders) {
@@ -2214,8 +2271,10 @@ function animateDragonRig(
     if (rig.rightWingInner) rig.rightWingInner.rotation.z = -innerZ;
     if (rig.leftWingOuter) rig.leftWingOuter.rotation.z = outerZ;
     if (rig.rightWingOuter) rig.rightWingOuter.rotation.z = -outerZ;
-    if (rig.shadowLeftWing) rig.shadowLeftWing.rotation.z = innerZ * 0.35;
-    if (rig.shadowRightWing) rig.shadowRightWing.rotation.z = -innerZ * 0.35;
+    if (rig.shadowLeftWing) rig.shadowLeftWing.rotation.z = innerZ;
+    if (rig.shadowRightWing) rig.shadowRightWing.rotation.z = -innerZ;
+    if (rig.shadowLeftWingOuter) rig.shadowLeftWingOuter.rotation.z = outerZ;
+    if (rig.shadowRightWingOuter) rig.shadowRightWingOuter.rotation.z = -outerZ;
     for (let i = 0; i < rig.tailSegs.length; i++) {
       const a = whip * (0.55 + i * 0.18) + Math.sin(time * 4 - i * 0.65) * 0.08;
       rig.tailSegs[i].rotation.y = a;
@@ -2223,13 +2282,16 @@ function animateDragonRig(
     }
     if (rig.legs) {
       rig.legs.forEach((lg, idx) => {
-        lg.rotation.x = 0.26 + Math.sin(time * 3.5 + idx) * 0.08;
+        const lx = 0.26 + Math.sin(time * 3.5 + idx) * 0.08;
+        lg.rotation.x = lx;
+        if (rig.shadowLegs?.[idx]) rig.shadowLegs[idx].rotation.x = lx;
       });
     }
   }
 
   // Head breath roar & articulated jaw gape
   rig.headGroup.rotation.x = breathing ? -0.14 : Math.sin(time * 2.5) * 0.05;
+  if (rig.shadowHeadGroup) rig.shadowHeadGroup.rotation.x = rig.headGroup.rotation.x;
   if (rig.jawGroup) rig.jawGroup.rotation.x = breathing ? 0.62 : 0.18 + Math.abs(Math.sin(time * 3.2)) * 0.08;
 
   // Rider cloak tint & wind wave

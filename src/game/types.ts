@@ -445,7 +445,7 @@ export interface WorldProp {
   expiresAt?: number;
 }
 
-export type CritterKind = 'chicken' | 'cow' | 'raven' | 'rabbit';
+export type CritterKind = 'chicken' | 'cow' | 'raven' | 'rabbit' | 'cat';
 
 export interface Critter {
   id: number;

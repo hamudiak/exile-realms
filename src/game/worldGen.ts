@@ -893,7 +893,8 @@ export function generateWorld(
     critters.push(
       makeCritter(critId++, 'chicken', spawnX - 38, spawnY + 18, rng),
       makeCritter(critId++, 'cow', spawnX + 54, spawnY + 26, rng),
-      makeCritter(critId++, 'rabbit', spawnX - 18, spawnY - 36, rng)
+      makeCritter(critId++, 'rabbit', spawnX - 18, spawnY - 36, rng),
+      makeCritter(critId++, 'cat', spawnX + 34, spawnY - 22, rng)
     );
   }
 

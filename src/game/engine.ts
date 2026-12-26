@@ -1,4 +1,4 @@
-import { SoundEngine } from './audio';
+import { SoundEngine, resolveMapAmbience } from './audio';
 import { DEFAULT_UNLOCKED_MAPS, MAPS, MAP_ORDER, NORMAL_MAP_MOD, TERRITORIES, rollMapModifier } from './biomes';
 import {
   DRAGONS,
@@ -48,6 +48,7 @@ import { SpriteBank } from './sprites';
 import { SUMMON_DECAY_SEC, SUMMON_ORDER, SUMMON_POST_CD_SEC, SUMMON_SKILLS, getSummonStats } from './summons';
 import { DragonRenderEntry, DragonStrikeEntry } from './threeDragons';
 import { ThreeEnemyRenderer } from './threeEnemies';
+import { HeroRenderEntry, SummonRenderEntry } from './threeWorld';
 import {
   claimNextGuestId,
   claimPublicServer,
@@ -2698,6 +2699,7 @@ export class GameEngine {
     this.placePlayerAtSpawn();
     this.repositionSummonsNearPlayer();
     this.audio.setScale('phrygian');
+    this.audio.setMapAmbience('void_celestial');
     this.audio.playVoidRift();
     this.pvpProtectTimer = 5.0;
     if (!this.soloServerMode && this.net.online) {
@@ -2737,6 +2739,7 @@ export class GameEngine {
     this.camX = this.player.x - this.logicalW / 2;
     this.camY = this.player.y - this.logicalH / 2;
     this.audio.setScale(MAPS[this.world.id].musicScale);
+    this.audio.setMapAmbience(resolveMapAmbience(MAPS[this.world.id]));
     this.audio.playVoidRift();
     if (!this.soloServerMode && this.net.online) {
       this.net.joinMap(this.world.id, this.serverShard, false);
@@ -2810,6 +2813,7 @@ export class GameEngine {
     this.pvpProtectTimer = 5.0; // 5s PvPvE protection entering any map!
     this.seedAmbientParticles();
     this.audio.setScale(MAPS[mapId].musicScale);
+    this.audio.setMapAmbience(resolveMapAmbience(MAPS[mapId]));
     this.audio.setBossMusic(null);
     if (!this.soloServerMode && this.net.online && !opts?.skipNetJoin) {
       this.net.joinMap(mapId, this.serverShard, !!opts?.isRelogin);
@@ -7822,11 +7826,12 @@ export class GameEngine {
       }
     }
 
-    // 4. Y-sorted entities with swaying trees, breathing pets & alive player!
+    // 4. Y-sorted entities (Three.js renders Ultra-HD 3D props, trees, rocks, cats, standing hazards, summons, heroes, enemies & bosses!)
+    const useThreeWorld = this.threeEnemies.isActive();
     const drawList: { y: number; draw: () => void }[] = [];
 
-    // Cursed Blood-Eye Totems & Extra Lethal World Hazards (Y-sorted)
-    if (this.world.worldHazards) {
+    // Cursed Blood-Eye Totems & Extra Lethal World Hazards (2D fallback when WebGL off)
+    if (!useThreeWorld && this.world.worldHazards) {
       for (const h of this.world.worldHazards) {
         if (isGroundLayerHazard(h.kind)) continue;
         if (h.x < cx - 180 || h.x > cx + this.logicalW + 180 || h.y < cy - 180 || h.y > cy + this.logicalH + 180) continue;
@@ -7840,31 +7845,33 @@ export class GameEngine {
       }
     }
 
-    for (const p of this.world.props) {
-      if (this.afkEvent && this.afkEvent.propId === p.id) continue;
-      if (p.x < cx - 40 || p.x > cx + this.logicalW + 40 || p.y < cy - 50 || p.y > cy + this.logicalH + 50) continue;
-      drawList.push({
-        y: p.y,
-        draw: () => {
-          const spr = p.type === 'chest' && p.used
-            ? this.sprites.chestOpen
-            : (this.sprites.props[p.type]?.[p.variant % (this.sprites.props[p.type]?.length || 1)] ?? this.sprites.props.rock[0]);
-          const isTree = p.type === 'conifer' || p.type === 'oak' || p.type === 'charred_pine' || p.type === 'frost_pine' || p.type === 'dead_tree';
-          if (isTree) {
-            const sway = Math.sin(this.time * 1.9 + p.x * 0.03 + p.y * 0.02) * 0.048;
-            ctx.save();
-            ctx.translate(Math.round(p.x - cx), Math.round(p.y - cy + 2));
-            ctx.transform(1, 0, sway, 1, 0, 0);
-            ctx.drawImage(spr, -Math.round(spr.width / 2), -spr.height + 2);
-            ctx.restore();
-          } else {
-            const dx = Math.round(p.x - cx - spr.width / 2);
-            const dy = Math.round(p.y - cy - spr.height + 4);
-            if (p.type.startsWith('shrine_') && p.used) { ctx.save(); ctx.globalAlpha = 0.45; ctx.drawImage(spr, dx, dy); ctx.restore(); }
-            else ctx.drawImage(spr, dx, dy);
+    if (!useThreeWorld) {
+      for (const p of this.world.props) {
+        if (this.afkEvent && this.afkEvent.propId === p.id) continue;
+        if (p.x < cx - 40 || p.x > cx + this.logicalW + 40 || p.y < cy - 50 || p.y > cy + this.logicalH + 50) continue;
+        drawList.push({
+          y: p.y,
+          draw: () => {
+            const spr = p.type === 'chest' && p.used
+              ? this.sprites.chestOpen
+              : (this.sprites.props[p.type]?.[p.variant % (this.sprites.props[p.type]?.length || 1)] ?? this.sprites.props.rock[0]);
+            const isTree = p.type === 'conifer' || p.type === 'oak' || p.type === 'charred_pine' || p.type === 'frost_pine' || p.type === 'dead_tree';
+            if (isTree) {
+              const sway = Math.sin(this.time * 1.9 + p.x * 0.03 + p.y * 0.02) * 0.048;
+              ctx.save();
+              ctx.translate(Math.round(p.x - cx), Math.round(p.y - cy + 2));
+              ctx.transform(1, 0, sway, 1, 0, 0);
+              ctx.drawImage(spr, -Math.round(spr.width / 2), -spr.height + 2);
+              ctx.restore();
+            } else {
+              const dx = Math.round(p.x - cx - spr.width / 2);
+              const dy = Math.round(p.y - cy - spr.height + 4);
+              if (p.type.startsWith('shrine_') && p.used) { ctx.save(); ctx.globalAlpha = 0.45; ctx.drawImage(spr, dx, dy); ctx.restore(); }
+              else ctx.drawImage(spr, dx, dy);
+            }
           }
-        }
-      });
+        });
+      }
     }
 
     // Spooky AFK Ambush animated entity (zombified tree / stone horror / black ground roots)
@@ -7876,22 +7883,24 @@ export class GameEngine {
       });
     }
 
-    for (const c of this.world.critters) {
-      if (c.x < cx - 24 || c.x > cx + this.logicalW + 24 || c.y < cy - 24 || c.y > cy + this.logicalH + 24) continue;
-      drawList.push({
-        y: c.y,
-        draw: () => {
-          const frame = c.state === 'walk' || c.state === 'hop' ? Math.floor(c.anim) % 2 : 0;
-          const spr = this.sprites.critters[c.kind][frame];
-          const breath = 1 + Math.sin(c.breathPhase) * 0.045;
-          const peckDip = c.state === 'peck' || c.state === 'graze' ? Math.sin(this.time * 7 + c.id) * 1.2 : 0;
-          ctx.save();
-          ctx.translate(Math.round(c.x - cx), Math.round(c.y - cy - c.hopZ));
-          ctx.scale(c.facing < 0 ? -1 : 1, breath);
-          ctx.drawImage(spr, -Math.round(spr.width / 2), -spr.height + 2 + peckDip);
-          ctx.restore();
-        }
-      });
+    if (!useThreeWorld) {
+      for (const c of this.world.critters) {
+        if (c.x < cx - 24 || c.x > cx + this.logicalW + 24 || c.y < cy - 24 || c.y > cy + this.logicalH + 24) continue;
+        drawList.push({
+          y: c.y,
+          draw: () => {
+            const frame = c.state === 'walk' || c.state === 'hop' ? Math.floor(c.anim) % 2 : 0;
+            const spr = this.sprites.critters[c.kind][frame];
+            const breath = 1 + Math.sin(c.breathPhase) * 0.045;
+            const peckDip = c.state === 'peck' || c.state === 'graze' ? Math.sin(this.time * 7 + c.id) * 1.2 : 0;
+            ctx.save();
+            ctx.translate(Math.round(c.x - cx), Math.round(c.y - cy - c.hopZ));
+            ctx.scale(c.facing < 0 ? -1 : 1, breath);
+            ctx.drawImage(spr, -Math.round(spr.width / 2), -spr.height + 2 + peckDip);
+            ctx.restore();
+          }
+        });
+      }
     }
 
     // Loot sprites & beams
@@ -7924,40 +7933,42 @@ export class GameEngine {
       });
     }
 
-    // Autonomous Summon Units (local + remote players' legions!)
-    for (const u of this.summonUnits) {
-      if (u.dead) continue;
-      drawList.push({
-        y: u.y,
-        draw: () => {
-          const spr = this.sprites.summons[u.skillId][Math.floor(u.anim) % 2];
-          const hover = u.skillId === 'solar_seraphim' || u.skillId === 'pyre_drakelings' || u.skillId === 'storm_djinn' ? Math.sin(this.time * 5 + u.id) * 2.5 : 0;
-          ctx.save();
-          if (u.hitFlash > 0) ctx.filter = 'brightness(2.2)';
-          ctx.translate(Math.round(u.x - cx), Math.round(u.y - cy - hover));
-          if (u.facing < 0) ctx.scale(-1, 1);
-          ctx.drawImage(spr, -Math.round(spr.width / 2), -spr.height + 3);
-          ctx.restore();
-        }
-      });
-    }
-    for (const units of this.net.remoteSummons.values()) {
-      for (const u of units) {
-        if (u.x < cx - 32 || u.x > cx + this.logicalW + 32 || u.y < cy - 32 || u.y > cy + this.logicalH + 32) continue;
+    // Autonomous Summon Units (2D fallback when WebGL off; Three.js renders 3D summons on #three-canvas!)
+    if (!useThreeWorld) {
+      for (const u of this.summonUnits) {
+        if (u.dead) continue;
         drawList.push({
           y: u.y,
           draw: () => {
-            const frames = this.sprites.summons[u.skillId];
-            if (!frames) return;
-            const spr = frames[Math.floor(this.time * 6 + u.id) % 2];
+            const spr = this.sprites.summons[u.skillId][Math.floor(u.anim) % 2];
+            const hover = u.skillId === 'solar_seraphim' || u.skillId === 'pyre_drakelings' || u.skillId === 'storm_djinn' ? Math.sin(this.time * 5 + u.id) * 2.5 : 0;
             ctx.save();
-            ctx.globalAlpha = 0.9;
-            ctx.translate(Math.round(u.x - cx), Math.round(u.y - cy));
+            if (u.hitFlash > 0) ctx.filter = 'brightness(2.2)';
+            ctx.translate(Math.round(u.x - cx), Math.round(u.y - cy - hover));
             if (u.facing < 0) ctx.scale(-1, 1);
             ctx.drawImage(spr, -Math.round(spr.width / 2), -spr.height + 3);
             ctx.restore();
           }
         });
+      }
+      for (const units of this.net.remoteSummons.values()) {
+        for (const u of units) {
+          if (u.x < cx - 32 || u.x > cx + this.logicalW + 32 || u.y < cy - 32 || u.y > cy + this.logicalH + 32) continue;
+          drawList.push({
+            y: u.y,
+            draw: () => {
+              const frames = this.sprites.summons[u.skillId];
+              if (!frames) return;
+              const spr = frames[Math.floor(this.time * 6 + u.id) % 2];
+              ctx.save();
+              ctx.globalAlpha = 0.9;
+              ctx.translate(Math.round(u.x - cx), Math.round(u.y - cy));
+              if (u.facing < 0) ctx.scale(-1, 1);
+              ctx.drawImage(spr, -Math.round(spr.width / 2), -spr.height + 3);
+              ctx.restore();
+            }
+          });
+        }
       }
     }
 
@@ -8018,58 +8029,59 @@ export class GameEngine {
       });
     }
 
-    // Remote Multiplayer Players (ground players on pixel canvas; mounted dragons render in native HD on #overlay-canvas!)
-    for (const rp of this.net.remotePlayers.values()) {
-      if (rp.mountedDragonId) continue;
-      if (!rp.alive || rp.x < cx - 40 || rp.x > cx + this.logicalW + 40 || rp.y < cy - 40 || rp.y > cy + this.logicalH + 40) continue;
-      drawList.push({
-        y: rp.y,
-        draw: () => {
-          const walkFrame = rp.moving ? Math.floor(rp.anim) % 4 : 0;
-          const spr = this.sprites.hero[rp.facing][walkFrame];
-          const dx = Math.round(rp.x - cx);
-          const dy = Math.round(rp.y - cy);
-          const flaggedByMe = this.net.flaggedByMe.has(rp.id);
-          const flaggedMe = this.net.flaggedMe.has(rp.id);
-          const isAlly = this.net.allies.has(rp.id);
+    // Remote Multiplayer Players (2D fallback when WebGL off; Three.js renders 3D ground heroes!)
+    if (!useThreeWorld) {
+      for (const rp of this.net.remotePlayers.values()) {
+        if (rp.mountedDragonId) continue;
+        if (!rp.alive || rp.x < cx - 40 || rp.x > cx + this.logicalW + 40 || rp.y < cy - 40 || rp.y > cy + this.logicalH + 40) continue;
+        drawList.push({
+          y: rp.y,
+          draw: () => {
+            const walkFrame = rp.moving ? Math.floor(rp.anim) % 4 : 0;
+            const spr = this.sprites.hero[rp.facing][walkFrame];
+            const dx = Math.round(rp.x - cx);
+            const dy = Math.round(rp.y - cy);
+            const flaggedByMe = this.net.flaggedByMe.has(rp.id);
+            const flaggedMe = this.net.flaggedMe.has(rp.id);
+            const isAlly = this.net.allies.has(rp.id);
 
-          ctx.save();
-          // Distinct bold outline / aura beneath player
-          let outlineCol: string | null = null;
-          let lw = 2;
-          if (flaggedMe && Math.sin(this.time * 16) > 0) {
-            outlineCol = '#ff2244'; lw = 2.6; // Flashing red warning!
-          } else if (flaggedByMe) {
-            outlineCol = '#e61c34'; lw = 2.5; // Bold solid red!
-          } else if (rp.teamColor) {
-            outlineCol = rp.teamColor; lw = 2.2; // Unique team color!
-          } else if (isAlly) {
-            outlineCol = '#4ade80'; lw = 2.0; // Session Ally green!
+            ctx.save();
+            let outlineCol: string | null = null;
+            let lw = 2;
+            if (flaggedMe && Math.sin(this.time * 16) > 0) {
+              outlineCol = '#ff2244'; lw = 2.6;
+            } else if (flaggedByMe) {
+              outlineCol = '#e61c34'; lw = 2.5;
+            } else if (rp.teamColor) {
+              outlineCol = rp.teamColor; lw = 2.2;
+            } else if (isAlly) {
+              outlineCol = '#4ade80'; lw = 2.0;
+            }
+            if (outlineCol) {
+              ctx.strokeStyle = outlineCol;
+              ctx.lineWidth = lw;
+              ctx.beginPath();
+              ctx.ellipse(dx, dy - 7, 10, 12, 0, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+            if (rp.pvpProtected) {
+              ctx.strokeStyle = 'rgba(90, 230, 255, 0.85)';
+              ctx.lineWidth = 1.4;
+              ctx.beginPath();
+              ctx.arc(dx, dy - 9, 14, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+            if (rp.hitFlash > 0) ctx.filter = 'brightness(2.3)';
+            ctx.drawImage(spr, dx - Math.round(spr.width / 2), dy - spr.height + 3);
+            ctx.restore();
           }
-          if (outlineCol) {
-            ctx.strokeStyle = outlineCol;
-            ctx.lineWidth = lw;
-            ctx.beginPath();
-            ctx.ellipse(dx, dy - 7, 10, 12, 0, 0, Math.PI * 2);
-            ctx.stroke();
-          }
-          if (rp.pvpProtected) {
-            ctx.strokeStyle = 'rgba(90, 230, 255, 0.85)';
-            ctx.lineWidth = 1.4;
-            ctx.beginPath();
-            ctx.arc(dx, dy - 9, 14, 0, Math.PI * 2);
-            ctx.stroke();
-          }
-          if (rp.hitFlash > 0) ctx.filter = 'brightness(2.3)';
-          ctx.drawImage(spr, dx - Math.round(spr.width / 2), dy - spr.height + 3);
-          ctx.restore();
-        }
-      });
+        });
+      }
     }
 
-    // Alive Hero (breathing scale + directional lean + 4-frame stride + bow recoil; mounted dragon renders in native HD!)
+    // Alive Hero (Three.js renders Ultra-HD 3D hero when active; 2D canvas keeps server portal beam & tempest ring!)
     const localEqMount = this.isMounted ? this.getEquippedMount() : null;
-    if (!localEqMount) {
+    if (!localEqMount && !useThreeWorld) {
       drawList.push({
         y: this.player.y,
         draw: () => {
@@ -8169,27 +8181,56 @@ export class GameEngine {
     for (const item of drawList) item.draw();
 
     const dnState = this.getDayNightState();
+    this.audio.setNightIntensity(dnState.nightIntensity);
     const useThreeDragons = this.threeEnemies.isActive();
     if (useThreeDragons) {
       const threeDragons: DragonRenderEntry[] = [];
+      const threeHeroes: HeroRenderEntry[] = [];
+      const threeSummons: SummonRenderEntry[] = [];
+
       for (const rp of this.net.remotePlayers.values()) {
-        if (!rp.alive || !rp.mountedDragonId) continue;
-        const fallbackAng = rp.facing === 1 ? Math.PI : rp.facing === 2 ? 0 : rp.facing === 3 ? -Math.PI / 2 : Math.PI / 2;
-        const dragonAng = rp.dragonBreathing ? (rp.dragonBreathAngle ?? rp.moveAngle ?? fallbackAng) : (rp.moveAngle ?? fallbackAng);
-        threeDragons.push({
-          id: `rem_${rp.id}`,
-          dragonId: rp.mountedDragonId,
-          x: rp.x,
-          y: rp.y,
-          angle: dragonAng,
-          level: rp.mountLevel ?? 1,
-          moving: rp.moving,
-          tailWhip: rp.dragonTailWhip ?? 0,
-          breathing: !!rp.dragonBreathing,
-          breathAngle: rp.dragonBreathAngle ?? dragonAng,
-          cloakColor: rp.teamColor || '#38bdf8',
-          hitFlash: rp.hitFlash > 0
-        });
+        if (!rp.alive) continue;
+        if (rp.mountedDragonId) {
+          const fallbackAng = rp.facing === 1 ? Math.PI : rp.facing === 2 ? 0 : rp.facing === 3 ? -Math.PI / 2 : Math.PI / 2;
+          const dragonAng = rp.dragonBreathing ? (rp.dragonBreathAngle ?? rp.moveAngle ?? fallbackAng) : (rp.moveAngle ?? fallbackAng);
+          threeDragons.push({
+            id: `rem_${rp.id}`,
+            dragonId: rp.mountedDragonId,
+            x: rp.x,
+            y: rp.y,
+            angle: dragonAng,
+            level: rp.mountLevel ?? 1,
+            moving: rp.moving,
+            tailWhip: rp.dragonTailWhip ?? 0,
+            breathing: !!rp.dragonBreathing,
+            breathAngle: rp.dragonBreathAngle ?? dragonAng,
+            cloakColor: rp.teamColor || '#38bdf8',
+            hitFlash: rp.hitFlash > 0
+          });
+        } else {
+          const flaggedByMe = this.net.flaggedByMe.has(rp.id);
+          const flaggedMe = this.net.flaggedMe.has(rp.id);
+          const isAlly = this.net.allies.has(rp.id);
+          let outlineColor: string | null = null;
+          if (flaggedMe && Math.sin(this.time * 16) > 0) outlineColor = '#ff2244';
+          else if (flaggedByMe) outlineColor = '#e61c34';
+          else if (rp.teamColor) outlineColor = rp.teamColor;
+          else if (isAlly) outlineColor = '#4ade80';
+          const fallbackAng = rp.facing === 1 ? Math.PI : rp.facing === 2 ? 0 : rp.facing === 3 ? -Math.PI / 2 : Math.PI / 2;
+          threeHeroes.push({
+            id: `rem_${rp.id}`,
+            x: rp.x,
+            y: rp.y,
+            angle: rp.moveAngle ?? fallbackAng,
+            moving: rp.moving,
+            anim: rp.anim,
+            characterClass: rp.characterClass ?? 'damage_dealer',
+            cloakColor: rp.teamColor || (rp.characterClass === 'support' ? '#38bdf8' : '#d93848'),
+            hitFlash: rp.hitFlash > 0,
+            outlineColor,
+            pvpProtected: rp.pvpProtected
+          });
+        }
       }
       if (!this.dead && localEqMount) {
         const moving = Math.hypot(this.player.vx, this.player.vy) > 5;
@@ -8227,16 +8268,82 @@ export class GameEngine {
           scaleX,
           scaleY
         });
+      } else if (!this.dead) {
+        const moving = Math.hypot(this.player.vx, this.player.vy) > 5;
+        let opacity = this.hasBuff('invis') ? 0.34 : this.isGuiUntargetable ? 0.72 : 1;
+        let scaleX = 1;
+        let scaleY = 1;
+        if (this.serverPortalFx) {
+          const p = Math.max(0, Math.min(1, 1 - this.serverPortalFx.timer / this.serverPortalFx.maxTimer));
+          if (this.serverPortalFx.phase === 'out') {
+            opacity = Math.max(0.05, 1 - p * 0.95);
+            scaleX = 1 - p * 0.55;
+            scaleY = 1 + p * 0.45;
+          } else {
+            opacity = Math.max(0.15, p);
+            scaleX = 0.45 + p * 0.55;
+            scaleY = 1.4 - p * 0.4;
+          }
+        }
+        threeHeroes.push({
+          id: 'local_player',
+          x: this.player.x,
+          y: this.player.y + 2,
+          angle: this.playerMoveAngle,
+          moving,
+          anim: this.player.anim,
+          characterClass: this.characterClass,
+          cloakColor: this.net.teamColor || (this.characterClass === 'support' ? '#38bdf8' : '#d93848'),
+          opacity,
+          hitFlash: this.player.hitFlash > 0,
+          recoil: this.player.attackRecoil,
+          scaleX,
+          scaleY,
+          outlineColor: this.net.teamColor || null,
+          pvpProtected: this.pvpProtectTimer > 0 || this.isGuiUntargetable,
+          hasShield: this.player.shield > 0,
+          shieldColor: this.hasBuff('reflect_shield') ? 0xc084fc : this.hasBuff('bulwark_shield') ? 0xfbbf24 : 0x22d3ee,
+          hasInvuln: this.hasBuff('team_invuln'),
+          hasWard: this.hasBuff('threat_ward') || this.hasBuff('hazard_ward'),
+          wardColor: this.hasBuff('threat_ward') ? 0xe879f9 : 0x2dd4bf
+        });
       }
+
+      for (const u of this.summonUnits) {
+        if (u.dead) continue;
+        threeSummons.push({ id: `loc_${u.id}`, skillId: u.skillId, x: u.x, y: u.y, facing: u.facing, anim: u.anim, hitFlash: u.hitFlash > 0 });
+      }
+      for (const [owner, units] of this.net.remoteSummons.entries()) {
+        for (const u of units) {
+          threeSummons.push({ id: `rem_${owner}_${u.id}`, skillId: u.skillId, x: u.x, y: u.y, facing: u.facing, anim: this.time * 4 + u.id, opacity: 0.9 });
+        }
+      }
+
       const threeStrikes: DragonStrikeEntry[] = [];
       for (const st of this.dragonStrikes) {
         if (st.timer < 0) continue;
         threeStrikes.push({ x: st.x, y: st.y, progress: st.timer / st.duration, dragonId: st.dragonId });
       }
+      const mDef = MAPS[this.world.id] ?? MAPS.verdant_expanse;
       this.threeEnemies.render(
         this.world.enemies, cx, cy, this.logicalW, this.logicalH,
         this.time, this.lastFrameDt, dnState.nightIntensity, this.mobileMode,
-        threeDragons, threeStrikes
+        threeDragons, threeStrikes,
+        {
+          props: this.world.props,
+          critters: this.world.critters,
+          hazards: this.world.worldHazards,
+          heroes: threeHeroes,
+          summons: threeSummons,
+          remotePlayers: this.net.remotePlayers,
+          playerX: this.player.x,
+          playerY: this.player.y,
+          biomeTheme: mDef.bossMusic,
+          saga: mDef.saga,
+          riverStyle: mDef.riverStyle,
+          epochSec,
+          hiddenPropId: this.afkEvent?.propId ?? undefined
+        }
       );
     }
 

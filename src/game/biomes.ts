@@ -103,7 +103,7 @@ const BASE_TERRITORIES: Record<TerritoryId, TerritoryDef> = {
     ambientType: 'firefly', ambientColor: '#ffe97d', treeWeights: { conifer: 0.56, oak: 0.44 },
     detailWeights: { flowers: 0.42, bush: 0.25, rock: 0.16, stump: 0.09, fallen_log: 0.08 },
     treeDensity: 0.155, detailDensity: 0.095, enemies: ['slime_green', 'boar'],
-    critters: ['chicken', 'cow', 'rabbit'], anchor: { tx: 22, ty: 72 },
+    critters: ['chicken', 'cow', 'rabbit', 'cat'], anchor: { tx: 22, ty: 72 },
     miniBoss: { archetype: 'boar', name: 'Mossfang the Broodmother', level: 3 }
   },
   lantern_riverlands: {
@@ -113,7 +113,7 @@ const BASE_TERRITORIES: Record<TerritoryId, TerritoryDef> = {
     ambientType: 'firefly', ambientColor: '#ffc966', treeWeights: { conifer: 0.5, oak: 0.5 },
     detailWeights: { flowers: 0.34, rock: 0.28, bush: 0.22, fallen_log: 0.08, stump: 0.08 },
     treeDensity: 0.13, detailDensity: 0.085, enemies: ['river_lurker', 'bandit_archer', 'slime_green'],
-    critters: ['chicken', 'cow', 'rabbit'], anchor: { tx: 54, ty: 54 },
+    critters: ['chicken', 'cow', 'rabbit', 'cat'], anchor: { tx: 54, ty: 54 },
     miniBoss: { archetype: 'bandit_archer', name: 'Captain Vaelen', level: 4 }
   },
   sunless_bramblewood: {
@@ -124,7 +124,7 @@ const BASE_TERRITORIES: Record<TerritoryId, TerritoryDef> = {
     treeWeights: { conifer: 0.78, oak: 0.12, dead_tree: 0.1 },
     detailWeights: { bush: 0.36, fallen_log: 0.2, rock: 0.2, stump: 0.16, flowers: 0.08 },
     treeDensity: 0.15, detailDensity: 0.08, enemies: ['wolf', 'treant', 'bandit_archer'],
-    critters: ['raven', 'rabbit'], anchor: { tx: 22, ty: 24 },
+    critters: ['raven', 'rabbit', 'cat'], anchor: { tx: 22, ty: 24 },
     miniBoss: { archetype: 'treant', name: 'Elder Ironbark', level: 4 }
   },
   sunken_barrowfield: {
