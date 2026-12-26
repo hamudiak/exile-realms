@@ -155,8 +155,8 @@ html, body {
 
 /* HUD */
 #hud { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
-#hud-topleft { position: absolute; top: 10px; left: 10px; display: flex; flex-direction: column; gap: 6px; pointer-events: auto; }
-.vitals-card { display: flex; align-items: center; gap: 8px; padding: 6px 9px; }
+#hud-topleft { position: absolute; top: 10px; left: 10px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; pointer-events: auto; }
+.vitals-card { display: flex; align-items: center; gap: 8px; padding: 6px 9px; width: fit-content; }
 .weapon-badge { width: 34px; height: 34px; border-radius: 7px; background: rgba(28,34,52,0.9); border: 1px solid var(--border-brass); padding: 4px; }
 .bars-stack { display: flex; flex-direction: column; gap: 3px; }
 .vital-bar { position: relative; width: 170px; height: 15px; background: #141218; border-radius: 5px; border: 1px solid rgba(255,255,255,0.12); overflow: hidden; }
@@ -193,9 +193,9 @@ html, body {
 .hb-key { position: absolute; bottom: -4px; right: -2px; font-size: 8.5px; font-weight: 700; background: #141926; border: 1px solid var(--border-brass); border-radius: 3px; padding: 0 3px; }
 .hb-badge { position: absolute; top: -5px; left: -5px; min-width: 16px; height: 16px; border-radius: 999px; background: #dc2626; border: 1px solid #fecaca; font-size: 9.5px; font-weight: 700; display: flex; align-items: center; justify-content: center; padding: 0 3px; }
 
-.minimap-wrap { padding: 4px; }
+.minimap-wrap { padding: 4px; width: fit-content; }
 #minimap-canvas { display: block; width: 148px; height: 148px; border-radius: 6px; }
-.mm-footer { display: flex; justify-content: space-between; gap: 6px; padding: 3px 3px 0; font-size: 9.5px; font-weight: 600; color: #f3d78a; }
+.mm-footer { display: flex; justify-content: space-between; gap: 6px; width: 148px; padding: 3px 3px 0; font-size: 9.5px; font-weight: 600; color: #f3d78a; }
 .mm-footer span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Right-Side Live Status Icons Bar */
@@ -240,14 +240,21 @@ html, body {
 #zoom-pill { position: fixed; bottom: 14px; right: 14px; padding: 4px 10px; border-radius: 999px; background: var(--bg-glass); border: 1px solid var(--border-brass); font-size: 11px; font-weight: 600; color: var(--border-gold); }
 #interact-prompt { pointer-events: none; position: fixed; bottom: 112px; left: 50%; transform: translateX(-50%); padding: 4px 12px; border-radius: 999px; background: rgba(15,20,32,0.94); border: 1px solid var(--border-gold); color: #fef08a; font-size: 11.5px; font-weight: 600; z-index: 16; }
 
-/* Mobile Landscape Touch Controls */
+/* Mobile Landscape Touch Controls (Flexible Floating-Origin Joystick!) */
 #mobile-controls { position: fixed; inset: 0; pointer-events: none; z-index: 12; }
-#touch-joystick {
-  pointer-events: auto; position: absolute; left: 20px; bottom: 26px; width: 96px; height: 96px;
-  border-radius: 50%; background: rgba(18, 24, 38, 0.55); border: 2px solid rgba(224, 185, 106, 0.65);
-  display: flex; align-items: center; justify-content: center;
+#touch-joy-zone {
+  pointer-events: auto; position: fixed; left: 0; bottom: 0;
+  width: min(30vw, 200px); height: min(52vh, 185px);
+  touch-action: none;
 }
-#touch-stick-knob { width: 42px; height: 42px; border-radius: 50%; background: rgba(224, 185, 106, 0.72); border: 2px solid #fff3c4; }
+#touch-joystick {
+  pointer-events: none; position: fixed; left: 20px; bottom: 26px; width: 92px; height: 92px;
+  border-radius: 50%; background: rgba(18, 24, 38, 0.52); border: 2px solid rgba(224, 185, 106, 0.65);
+  display: flex; align-items: center; justify-content: center;
+  opacity: 0.78; transition: opacity 0.12s ease, border-color 0.12s ease;
+}
+#touch-joystick.active { opacity: 1; border-color: #fde68a; background: rgba(18, 24, 38, 0.72); }
+#touch-stick-knob { width: 40px; height: 40px; border-radius: 50%; background: rgba(224, 185, 106, 0.78); border: 2px solid #fff3c4; }
 #touch-actions {
   pointer-events: auto; position: absolute; right: 18px; bottom: 24px;
   display: grid; grid-template-columns: repeat(3, 48px); gap: 7px;
@@ -279,11 +286,26 @@ html, body {
 .rarity-rare { color: var(--rarity-rare); } .rarity-unique { color: var(--rarity-unique); }
 .rarity-currency { color: var(--rarity-currency); } .rarity-gem { color: var(--rarity-gem); }
 
-#ui-guide-overlay { position: fixed; inset: 0; z-index: 55; background: rgba(8,10,18,0.56); backdrop-filter: blur(2px); }
-.guide-callout { position: absolute; max-width: 300px; padding: 12px 14px; border-radius: 10px; background: rgba(14,18,28,0.96); border: 1px solid var(--border-gold); }
-.guide-callout h4 { font-family: var(--font-display); font-size: 14px; color: var(--border-gold); margin-bottom: 4px; }
-.guide-callout p { font-size: 11.5px; color: #dce3f0; }
-.guide-dismiss { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); }
+#ui-guide-overlay {
+  position: fixed; inset: 0; z-index: 55;
+  display: flex; align-items: center; justify-content: center; padding: 12px;
+  background: rgba(8,10,18,0.62); backdrop-filter: blur(3px);
+}
+.guide-panel {
+  width: min(820px, 94vw); max-height: 90dvh; overflow-y: auto;
+  display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 10px;
+}
+.guide-grid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; width: 100%;
+}
+.guide-callout {
+  position: static; max-width: none; padding: 12px 14px; border-radius: 10px;
+  background: rgba(14,18,28,0.96); border: 1px solid var(--border-gold);
+  box-shadow: 0 8px 24px rgba(0,0,0,0.55);
+}
+.guide-callout h4 { font-family: var(--font-display); font-size: 13.5px; color: var(--border-gold); margin-bottom: 4px; }
+.guide-callout p { font-size: 11px; color: #dce3f0; line-height: 1.42; }
+.guide-dismiss { position: static; transform: none; padding: 8px 22px; }
 
 /* Title / Death / Victory */
 #title-overlay, #death-overlay, #victory-overlay {
@@ -517,14 +539,22 @@ html, body {
 
 /* Mobile Horizontal (Landscape) Optimization */
 @media (max-height: 540px), (pointer: coarse) {
-  .vitals-card { padding: 4px 6px; }
+  .vitals-card { padding: 4px 6px; gap: 6px; }
   .weapon-badge { width: 26px; height: 26px; }
   .vital-bar { width: 120px; height: 12px; }
   .mana-bar { width: 108px; height: 10px; }
   .vital-text { font-size: 9px; }
   .quest-tracker { display: none; }
   .hud-btn { width: 28px; height: 28px; font-size: 12px; }
-  #minimap-canvas { width: 92px; height: 92px; }
+  .minimap-wrap { width: 106px; padding: 3px; }
+  #minimap-canvas { width: 98px; height: 98px; }
+  .mm-footer { width: 98px; font-size: 8px; gap: 3px; padding: 2px 1px 0; }
+  .guide-panel { gap: 8px; padding: 6px; }
+  .guide-grid { gap: 6px; }
+  .guide-callout { padding: 7px 9px; border-radius: 8px; }
+  .guide-callout h4 { font-size: 11px; margin-bottom: 2px; }
+  .guide-callout p { font-size: 9.5px; line-height: 1.3; }
+  .guide-dismiss { padding: 6px 16px; font-size: 11px; }
   .action-dock { padding: 4px 6px; gap: 5px; }
   .dock-label { display: none; }
   .flask-slot, .skill-slot, .summon-slot { width: 32px; height: 32px; }

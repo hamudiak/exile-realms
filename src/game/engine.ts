@@ -246,6 +246,8 @@ export class GameEngine {
   private mobileAimAngle = 0;
   private mobileAimTarget: { x: number; y: number; dist: number; isThreat: boolean } | null = null;
   private mobileHoldFire = false;
+  private pinchStartDist = 0;
+  private pinchStartZoom = 1;
 
   playerDebuffs: Record<PlayerDebuffKind, number> = {
     blindness: 0, slowness: 0, nausea: 0, dizziness: 0, no_healing: 0, poison: 0, silenced: 0
@@ -1555,6 +1557,44 @@ export class GameEngine {
       if (e.button === 2) this.mouse.downR = false;
     });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    // Two-finger pinch-to-zoom on mobile / tablet gameplay (desktop wheel untouched!)
+    this.canvas.addEventListener(
+      'touchstart',
+      (e) => {
+        if (e.touches.length === 2 && !this.isGuiUntargetable) {
+          e.preventDefault();
+          this.mobileMode = true;
+          this.pinchStartDist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY
+          );
+          this.pinchStartZoom = this.targetZoom;
+        }
+      },
+      { passive: false }
+    );
+    this.canvas.addEventListener(
+      'touchmove',
+      (e) => {
+        if (e.touches.length === 2 && this.pinchStartDist > 10 && !this.isGuiUntargetable) {
+          e.preventDefault();
+          const curDist = Math.hypot(
+            e.touches[0].clientX - e.touches[1].clientX,
+            e.touches[0].clientY - e.touches[1].clientY
+          );
+          const scale = curDist / this.pinchStartDist;
+          this.targetZoom = Math.max(0.65, Math.min(2.0, +(this.pinchStartZoom * scale).toFixed(2)));
+          this.zoomDisplayTimer = 1.6;
+        }
+      },
+      { passive: false }
+    );
+    const endPinch = (e: TouchEvent) => {
+      if (e.touches.length < 2) this.pinchStartDist = 0;
+    };
+    this.canvas.addEventListener('touchend', endPinch);
+    this.canvas.addEventListener('touchcancel', endPinch);
   }
 
   private updateMouseWorldFromClient(clientX: number, clientY: number) {

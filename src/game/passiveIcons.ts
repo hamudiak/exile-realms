@@ -115,13 +115,13 @@ export function drawPoEClusterBackdrop(
     { x: -212, y: -122, r: 162, wing: 'elementalist', title: '' },
     { x: 0, y: 212, r: 152, wing: 'juggernaut', title: '' }
   ];
-  const detailed = zoom >= 0.32;
+  const detailed = zoom >= 0.36;
   for (const w of wheelList) {
     if (view && (w.x + w.r < view.minX || w.x - w.r > view.maxX || w.y + w.r < view.minY || w.y - w.r > view.maxY)) {
       continue;
     }
     const col = w.wing === 'deadeye' ? '#4ee083' : w.wing === 'elementalist' ? '#5ea8ff' : '#f0645b';
-    drawClusterWheel(ctx, w.x, w.y, w.r, w.r * 0.46, detailed ? 10 : 6, col);
+    drawClusterWheel(ctx, w.x, w.y, w.r, w.r * 0.46, detailed ? 8 : 0, col);
   }
 
   // Slowly rotating central Atlas Astrolabe around Origin (0,0)
@@ -181,11 +181,6 @@ export function drawPassiveIcon(
   ctx.translate(cx, cy);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-
-  // Soft emblem shadow for crisp figure-ground pop
-  ctx.shadowColor = 'rgba(0,0,0,0.85)';
-  ctx.shadowBlur = 4;
-  ctx.shadowOffsetY = 1;
 
   const s = r * 0.66;
   const muted = !allocated;
@@ -779,8 +774,8 @@ export function drawPoENodeFrame(
     return;
   }
 
-  // Ambient PoE radial halo
-  if (state === 'allocated' || state === 'available' || hovered || selected || pathPreview) {
+  // Ambient PoE radial halo (skip expensive gradients when zoomed out or locked)
+  if (zoom >= 0.34 && (state === 'allocated' || state === 'available' || hovered || selected || pathPreview)) {
     const glowR = radius * (node.tier === 'keystone' ? 2.15 : 1.9);
     const glowCol = pathPreview
       ? '#67e8f9'
@@ -919,10 +914,15 @@ export function drawPoENodeFrame(
     ctx.beginPath(); ctx.arc(cx, cy, radius - 1.2, -Math.PI * 0.85, -Math.PI * 0.2); ctx.stroke();
   }
 
-  // Rich multi-tone bespoke emblem inside
-  const iconMain = state === 'allocated' ? wingColor : state === 'available' ? '#f5df9c' : '#94a3b8';
-  const iconAcc = state === 'allocated' ? '#fff7dc' : state === 'available' ? wingColor : '#cbd5e1';
-  drawPassiveIcon(ctx, node.icon, cx, cy, radius, iconMain, iconAcc, state !== 'locked');
+  // Rich multi-tone bespoke emblem inside (skip tiny sub-pixel icons when zoomed far out for smooth FPS)
+  if (zoom >= 0.34 || hovered || selected) {
+    const iconMain = state === 'allocated' ? wingColor : state === 'available' ? '#f5df9c' : '#94a3b8';
+    const iconAcc = state === 'allocated' ? '#fff7dc' : state === 'available' ? wingColor : '#cbd5e1';
+    drawPassiveIcon(ctx, node.icon, cx, cy, radius, iconMain, iconAcc, state !== 'locked');
+  } else {
+    ctx.fillStyle = state === 'allocated' ? wingColor : state === 'available' ? '#f5df9c' : '#64748b';
+    ctx.beginPath(); ctx.arc(cx, cy, radius * 0.42, 0, Math.PI * 2); ctx.fill();
+  }
 
   ctx.restore();
 }

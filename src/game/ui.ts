@@ -514,10 +514,12 @@ export class GameUI {
   }
 
   private bindMobileTouch() {
+    const joyZone = document.getElementById('touch-joy-zone')!;
     const joy = document.getElementById('touch-joystick')!;
     const knob = document.getElementById('touch-stick-knob')!;
     let joyTouchId: number | null = null;
     let jcx = 0, jcy = 0;
+    const maxR = 34;
 
     const findTouch = (list: TouchList, id: number): Touch | null => {
       for (let i = 0; i < list.length; i++) {
@@ -527,25 +529,35 @@ export class GameUI {
     };
 
     const updateStick = (t: Touch) => {
-      const dx = Math.max(-32, Math.min(32, t.clientX - jcx));
-      const dy = Math.max(-32, Math.min(32, t.clientY - jcy));
-      knob.style.transform = `translate(${dx}px, ${dy}px)`;
-      this.engine.setTouchMove(dx / 32, dy / 32);
+      let rx = t.clientX - jcx;
+      let ry = t.clientY - jcy;
+      const dist = Math.hypot(rx, ry);
+      if (dist > maxR) {
+        rx = (rx / dist) * maxR;
+        ry = (ry / dist) * maxR;
+      }
+      knob.style.transform = `translate(${rx}px, ${ry}px)`;
+      this.engine.setTouchMove(rx / maxR, ry / maxR);
     };
 
-    joy.addEventListener('touchstart', (e) => {
+    // Flexible floating-origin joystick: wherever you touch near the corner becomes its center!
+    joyZone.addEventListener('touchstart', (e) => {
       if (joyTouchId !== null || e.changedTouches.length === 0) return;
       e.preventDefault();
       this.engine.audio.unlock();
       const t = e.changedTouches[0];
       joyTouchId = t.identifier;
-      const r = joy.getBoundingClientRect();
-      jcx = r.left + r.width / 2;
-      jcy = r.top + r.height / 2;
-      updateStick(t);
+      jcx = Math.max(54, Math.min(window.innerWidth * 0.44, t.clientX));
+      jcy = Math.max(96, Math.min(window.innerHeight - 54, t.clientY));
+      joy.style.left = `${jcx - 46}px`;
+      joy.style.top = `${jcy - 46}px`;
+      joy.style.bottom = 'auto';
+      joy.classList.add('active');
+      knob.style.transform = 'translate(0px, 0px)';
+      this.engine.setTouchMove(0, 0);
     }, { passive: false });
 
-    joy.addEventListener('touchmove', (e) => {
+    joyZone.addEventListener('touchmove', (e) => {
       if (joyTouchId === null) return;
       const t = findTouch(e.touches, joyTouchId);
       if (!t) return;
@@ -557,12 +569,16 @@ export class GameUI {
       if (joyTouchId === null) return;
       if (findTouch(e.changedTouches, joyTouchId)) {
         joyTouchId = null;
+        joy.style.left = '';
+        joy.style.top = '';
+        joy.style.bottom = '';
+        joy.classList.remove('active');
         knob.style.transform = '';
         this.engine.setTouchMove(0, 0);
       }
     };
-    joy.addEventListener('touchend', endJoy);
-    joy.addEventListener('touchcancel', endJoy);
+    joyZone.addEventListener('touchend', endJoy);
+    joyZone.addEventListener('touchcancel', endJoy);
 
     // ATK supports tap & hold auto-fire with smart threat/movement aiming
     const fireBtn = document.getElementById('tb-fire')!;
@@ -655,6 +671,10 @@ export class GameUI {
   private toggleGuideOverlay(force?: boolean) {
     const el = document.getElementById('ui-guide-overlay')!;
     const show = force !== undefined ? force : el.classList.contains('hidden');
+    if (show) {
+      this.uiTooltip.classList.add('hidden');
+      this.tooltip.classList.add('hidden');
+    }
     el.classList.toggle('hidden', !show);
     this.engine.paused = show || !!this.activeModal;
   }
@@ -1103,9 +1123,16 @@ export class GameUI {
     const stageRect = stage.getBoundingClientRect();
     const cssW = Math.max(420, Math.round(stageRect.width || 880));
     const cssH = Math.max(320, Math.round(stageRect.height || 540));
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = Math.min(this.isMobileDevice() ? 1.5 : 2, window.devicePixelRatio || 1);
     canvas.width = Math.round(cssW * dpr);
     canvas.height = Math.round(cssH * dpr);
+
+    // Performance caches: avoid running BFS & measureText 60x/sec!
+    let cachedPathKey = '';
+    let cachedPathList: string[] = [];
+    let cachedPathSet = new Set<string>();
+    let cachedPathEdgeSet = new Set<string>();
+    const labelWidthCache = new Map<string, number>();
 
     const ctx = canvas.getContext('2d')!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1266,26 +1293,30 @@ export class GameUI {
       ctx.fillRect(0, 0, cssW, cssH);
 
       const previewTarget = hoveredId ?? (getStateOf(this.selectedPassiveId) === 'locked' ? this.selectedPassiveId : null);
-      const pathList = previewTarget ? findShortestPathToNode(previewTarget, this.engine.allocatedPassives) : [];
-      const pathSet = new Set<string>(pathList);
-      const pathEdgeSet = new Set<string>();
-      if (pathList.length > 0) {
-        // Connect first path node back to any allocated neighbor
-        const first = PASSIVE_MAP[pathList[0]];
-        if (first) {
-          for (const cid of first.connections) {
-            if (this.engine.allocatedPassives.has(cid)) {
-              const k = first.id < cid ? `${first.id}-${cid}` : `${cid}-${first.id}`;
-              pathEdgeSet.add(k);
-              break;
+      const nextPathKey = `${previewTarget ?? ''}|${this.engine.allocatedPassives.size}`;
+      if (nextPathKey !== cachedPathKey) {
+        cachedPathKey = nextPathKey;
+        cachedPathList = previewTarget ? findShortestPathToNode(previewTarget, this.engine.allocatedPassives) : [];
+        cachedPathSet = new Set<string>(cachedPathList);
+        cachedPathEdgeSet = new Set<string>();
+        if (cachedPathList.length > 0) {
+          const first = PASSIVE_MAP[cachedPathList[0]];
+          if (first) {
+            for (const cid of first.connections) {
+              if (this.engine.allocatedPassives.has(cid)) {
+                cachedPathEdgeSet.add(first.id < cid ? `${first.id}-${cid}` : `${cid}-${first.id}`);
+                break;
+              }
             }
           }
-        }
-        for (let i = 0; i < pathList.length - 1; i++) {
-          const a = pathList[i], b = pathList[i + 1];
-          pathEdgeSet.add(a < b ? `${a}-${b}` : `${b}-${a}`);
+          for (let i = 0; i < cachedPathList.length - 1; i++) {
+            const a = cachedPathList[i], b = cachedPathList[i + 1];
+            cachedPathEdgeSet.add(a < b ? `${a}-${b}` : `${b}-${a}`);
+          }
         }
       }
+      const pathSet = cachedPathSet;
+      const pathEdgeSet = cachedPathEdgeSet;
 
       ctx.save();
       ctx.translate(cssW / 2 + this.treeOffset.x, cssH / 2 + this.treeOffset.y);
@@ -1312,7 +1343,11 @@ export class GameUI {
       // Authentic PoE Cluster Wheels (30 wheels), Nebulae, Rotating Astrolabe & Framed Wing Crests
       drawPoEClusterBackdrop(ctx, nowSec, CLUSTER_WHEELS, view, this.treeZoom);
 
-      // Precomputed conduits (viewport culled) & animated energy motes
+      // Precomputed conduits (viewport culled): BATCH all unallocated edges into ONE stroke for silky 60 FPS!
+      const specialEdges: { n: (typeof PASSIVE_NODES)[number]; o: (typeof PASSIVE_NODES)[number]; kind: 'both' | 'path' | 'next' }[] = [];
+      ctx.strokeStyle = 'rgba(92, 106, 134, 0.30)';
+      ctx.lineWidth = this.treeZoom < 0.3 ? 1.8 : 1.25;
+      ctx.beginPath();
       for (const [n, o] of PASSIVE_EDGES) {
         if (
           (n.x < view.minX && o.x < view.minX) ||
@@ -1322,37 +1357,38 @@ export class GameUI {
         ) continue;
         const a1 = this.engine.allocatedPassives.has(n.id);
         const a2 = this.engine.allocatedPassives.has(o.id);
-        const both = a1 && a2;
+        if (a1 && a2) { specialEdges.push({ n, o, kind: 'both' }); continue; }
         const key = n.id < o.id ? `${n.id}-${o.id}` : `${o.id}-${n.id}`;
-        const isPathEdge = pathEdgeSet.has(key);
-        const nextPath = (a1 || a2) && !(a1 && a2);
+        if (pathEdgeSet.has(key)) { specialEdges.push({ n, o, kind: 'path' }); continue; }
+        if (a1 || a2) { specialEdges.push({ n, o, kind: 'next' }); continue; }
+        ctx.moveTo(n.x, n.y);
+        ctx.lineTo(o.x, o.y);
+      }
+      ctx.stroke();
 
-        if (both) {
+      for (const { n, o, kind } of specialEdges) {
+        if (kind === 'both') {
           ctx.strokeStyle = 'rgba(245, 206, 95, 0.36)';
-          ctx.lineWidth = this.treeZoom < 0.35 ? 11 : 9;
+          ctx.lineWidth = this.treeZoom < 0.35 ? 11 : 8;
           ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
           ctx.strokeStyle = '#fde68a';
-          ctx.lineWidth = this.treeZoom < 0.35 ? 5 : 3.2;
+          ctx.lineWidth = this.treeZoom < 0.35 ? 5 : 2.8;
           ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
-          if (this.treeZoom >= 0.35) {
+          if (this.treeZoom >= 0.42) {
             const t = (nowSec * 0.45 + (n.x + o.y) * 0.002) % 1;
             ctx.fillStyle = '#fff9db';
-            ctx.beginPath(); ctx.arc(n.x + (o.x - n.x) * t, n.y + (o.y - n.y) * t, 2.4, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.arc(n.x + (o.x - n.x) * t, n.y + (o.y - n.y) * t, 2.2, 0, Math.PI * 2); ctx.fill();
           }
-        } else if (isPathEdge) {
+        } else if (kind === 'path') {
           ctx.strokeStyle = 'rgba(103, 232, 249, 0.45)';
-          ctx.lineWidth = this.treeZoom < 0.35 ? 10 : 7;
+          ctx.lineWidth = this.treeZoom < 0.35 ? 10 : 6.5;
           ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
           ctx.strokeStyle = '#a5f3fc';
-          ctx.lineWidth = this.treeZoom < 0.35 ? 4.5 : 2.6;
-          ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
-        } else if (nextPath) {
-          ctx.strokeStyle = 'rgba(218, 179, 98, 0.62)';
-          ctx.lineWidth = 2.2;
+          ctx.lineWidth = this.treeZoom < 0.35 ? 4.5 : 2.4;
           ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
         } else {
-          ctx.strokeStyle = 'rgba(92, 106, 134, 0.30)';
-          ctx.lineWidth = this.treeZoom < 0.3 ? 1.8 : 1.3;
+          ctx.strokeStyle = 'rgba(218, 179, 98, 0.62)';
+          ctx.lineWidth = 2.0;
           ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
         }
       }
@@ -1375,21 +1411,32 @@ export class GameUI {
 
         const showLabel =
           hoveredId === n.id ||
+          this.selectedPassiveId === n.id ||
           onPath ||
           searchHit ||
-          (n.tier === 'keystone' && this.treeZoom >= 0.28) ||
-          ((n.tier === 'notable' || n.tier === 'origin') && this.treeZoom >= 0.48) ||
-          (n.tier === 'minor' && this.treeZoom >= 1.15);
+          (n.tier === 'keystone' && this.treeZoom >= 0.42) ||
+          ((n.tier === 'notable' || n.tier === 'origin') && this.treeZoom >= 0.68) ||
+          (n.tier === 'minor' && this.treeZoom >= 1.35);
 
         if (showLabel) {
           ctx.save();
           if (dimmed && !onPath && !searchHit) ctx.globalAlpha = 0.28;
-          ctx.font = n.tier === 'keystone' ? '700 10.5px Cinzel, Georgia, serif' : '600 9px Inter, sans-serif';
+          const fontStr = n.tier === 'keystone'
+            ? '700 8.5px Cinzel, Georgia, serif'
+            : n.tier === 'minor'
+            ? '600 7px Inter, sans-serif'
+            : '600 7.5px Inter, sans-serif';
+          ctx.font = fontStr;
           ctx.textAlign = 'center';
-          const ly = n.y + r + 15;
-          const tw = ctx.measureText(n.name).width;
-          ctx.fillStyle = 'rgba(7, 10, 18, 0.78)';
-          ctx.beginPath(); ctx.roundRect(n.x - tw / 2 - 4, ly - 8.5, tw + 8, 12, 3); ctx.fill();
+          const cacheKey = `${n.tier}|${n.name}`;
+          let tw = labelWidthCache.get(cacheKey);
+          if (tw === undefined) {
+            tw = ctx.measureText(n.name).width;
+            labelWidthCache.set(cacheKey, tw);
+          }
+          const ly = n.y + r + 11;
+          ctx.fillStyle = 'rgba(7, 10, 18, 0.8)';
+          ctx.fillRect(n.x - tw / 2 - 3, ly - 7.5, tw + 6, 10);
           ctx.fillStyle = onPath ? '#a5f3fc' : searchHit ? '#fecdd3' : st === 'allocated' ? '#fef3c7' : st === 'available' ? '#fde68a' : '#cbd5e1';
           ctx.fillText(n.name, n.x, ly);
           ctx.restore();
@@ -1399,10 +1446,10 @@ export class GameUI {
       ctx.restore();
     };
 
-    const getNodeAt = (ev: MouseEvent) => {
+    const getNodeAtCoords = (clientX: number, clientY: number) => {
       const rect = canvas.getBoundingClientRect();
-      const sx = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * cssW;
-      const sy = ((ev.clientY - rect.top) / Math.max(1, rect.height)) * cssH;
+      const sx = ((clientX - rect.left) / Math.max(1, rect.width)) * cssW;
+      const sy = ((clientY - rect.top) / Math.max(1, rect.height)) * cssH;
       const wx = (sx - (cssW / 2 + this.treeOffset.x)) / this.treeZoom;
       const wy = (sy - (cssH / 2 + this.treeOffset.y)) / this.treeZoom;
       return (
@@ -1411,6 +1458,7 @@ export class GameUI {
         ) ?? null
       );
     };
+    const getNodeAt = (ev: MouseEvent) => getNodeAtCoords(ev.clientX, ev.clientY);
 
     const updateZoom = (next: number, clientX?: number, clientY?: number) => {
       const clamped = Math.max(0.16, Math.min(1.85, +next.toFixed(2)));
@@ -1508,6 +1556,79 @@ export class GameUI {
         }
       }
       renderInspector(n.id);
+    });
+
+    // Touch Pan, Tap-to-Select/Allocate & Two-Finger Pinch-to-Zoom on Mobile Skill Tree
+    let touchMode: 'none' | 'pan' | 'pinch' = 'none';
+    let touchStartPt = { x: 0, y: 0 };
+    let touchMoved = false;
+    let treePinchDist = 0;
+
+    canvas.addEventListener('touchstart', (ev) => {
+      ev.preventDefault();
+      if (ev.touches.length === 1) {
+        touchMode = 'pan';
+        touchMoved = false;
+        const t = ev.touches[0];
+        touchStartPt = { x: t.clientX, y: t.clientY };
+        this.treeDragStart = { x: t.clientX - this.treeOffset.x, y: t.clientY - this.treeOffset.y };
+      } else if (ev.touches.length === 2) {
+        touchMode = 'pinch';
+        touchMoved = true;
+        treePinchDist = Math.hypot(
+          ev.touches[0].clientX - ev.touches[1].clientX,
+          ev.touches[0].clientY - ev.touches[1].clientY
+        );
+      }
+    }, { passive: false });
+
+    canvas.addEventListener('touchmove', (ev) => {
+      ev.preventDefault();
+      if (touchMode === 'pan' && ev.touches.length === 1) {
+        const t = ev.touches[0];
+        const nx = t.clientX - this.treeDragStart.x;
+        const ny = t.clientY - this.treeDragStart.y;
+        const lim = Math.max(480, 2100 * this.treeZoom);
+        if (Math.hypot(t.clientX - touchStartPt.x, t.clientY - touchStartPt.y) > 6) touchMoved = true;
+        this.treeOffset.x = Math.max(-lim, Math.min(lim, nx));
+        this.treeOffset.y = Math.max(-lim, Math.min(lim, ny));
+      } else if (ev.touches.length === 2) {
+        const curDist = Math.hypot(
+          ev.touches[0].clientX - ev.touches[1].clientX,
+          ev.touches[0].clientY - ev.touches[1].clientY
+        );
+        if (treePinchDist > 10) {
+          const midX = (ev.touches[0].clientX + ev.touches[1].clientX) / 2;
+          const midY = (ev.touches[0].clientY + ev.touches[1].clientY) / 2;
+          updateZoom(this.treeZoom * (curDist / treePinchDist), midX, midY);
+        }
+        treePinchDist = curDist;
+        touchMode = 'pinch';
+      }
+    }, { passive: false });
+
+    canvas.addEventListener('touchend', (ev) => {
+      if (touchMode === 'pan' && !touchMoved && ev.changedTouches.length > 0) {
+        const t = ev.changedTouches[0];
+        const n = getNodeAtCoords(t.clientX, t.clientY);
+        if (n) {
+          this.selectedPassiveId = n.id;
+          const st = getStateOf(n.id);
+          if (st === 'available' && this.engine.unspentPassives > 0) {
+            if (this.engine.allocatePassive(n.id)) {
+              ptPill.textContent = `✦ ${this.engine.unspentPassives} Pts`;
+            }
+          }
+          renderInspector(n.id);
+        }
+      }
+      if (ev.touches.length === 0) { touchMode = 'none'; treePinchDist = 0; }
+      else if (ev.touches.length === 1) {
+        touchMode = 'pan';
+        touchMoved = true;
+        const t = ev.touches[0];
+        this.treeDragStart = { x: t.clientX - this.treeOffset.x, y: t.clientY - this.treeOffset.y };
+      }
     });
 
     window.addEventListener('mouseup', () => { this.treeDragging = false; });

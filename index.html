@@ -146,7 +146,9 @@
 
         <!-- Mobile Landscape Touch Controls -->
         <div id="mobile-controls" class="hidden">
-          <div id="touch-joystick"><div id="touch-stick-knob"></div></div>
+          <div id="touch-joy-zone">
+            <div id="touch-joystick"><div id="touch-stick-knob"></div></div>
+          </div>
           <div id="touch-actions">
             <button class="touch-btn" id="tb-fire">ATK</button>
             <button class="touch-btn" id="tb-arc">ARC</button>
@@ -170,21 +172,25 @@
 
       <div id="item-tooltip" class="hidden"></div>
 
-      <!-- Interactive UI Guide Overlay -->
+      <!-- Interactive UI Guide Overlay (Responsive for Desktop & Mobile Landscape) -->
       <div id="ui-guide-overlay" class="hidden">
-        <div class="guide-callout" style="top:110px;left:285px">
-          <h4>Vitals, Online & Quests</h4>
-          <p>HP, Mana, live online player count, and Quest Tracker (<b>J</b>). Right-click any other player to Friend, Team (max 4), Ally (no betrayal), Flag Enemy (PvP), or Trade!</p>
+        <div class="guide-panel">
+          <div class="guide-grid">
+            <div class="guide-callout">
+              <h4>Vitals, Social & Quests</h4>
+              <p>HP, Mana, live server count, and Quests (<b>J</b>). Right-click players to Friend, Team (max 4), Ally, Flag Enemy (PvP), or Trade. Opening any GUI keeps the world live while you stay <b>untargetable</b>.</p>
+            </div>
+            <div class="guide-callout">
+              <h4>180 Maps, Status & Minimap</h4>
+              <p><b>M</b> opens 180 Realms + Void Sanctum. Right-side status icons show live countdowns for <b>5s PvPvE Shield</b>, afflictions &amp; trade timers. Watch for flashing purple Void Breaches!</p>
+            </div>
+            <div class="guide-callout">
+              <h4>67 Skills, Summons &amp; Controls</h4>
+              <p><b>1–3</b> Flasks • <b>4–7</b> Summons • <b>G</b> 49 Active Skills • <b>Scroll / Pinch</b> zooms gameplay &amp; Skill Tree. Mobile joystick floats to your thumb with smart threat auto-aim.</p>
+            </div>
+          </div>
+          <button id="btn-close-guide" class="btn-primary guide-dismiss">Got it — Resume</button>
         </div>
-        <div class="guide-callout" style="top:185px;right:180px">
-          <h4>30 Maps, Status Icons & Minimap</h4>
-          <p><b>M</b> opens 30 Atlas Maps (Exile, Torchlight 1/2/3, Minecraft Dimensions). Right-side status icons show live countdowns for <b>5s PvPvE Shield</b> & <b>Trade Timeouts/Bans</b> on hover.</p>
-        </div>
-        <div class="guide-callout" style="bottom:122px;left:50%;transform:translateX(-50%)">
-          <h4>Skills, Summons & Trading</h4>
-          <p><b>1–3</b> Flasks • <b>4–7</b> Summon Legions • <b>Scroll Wheel</b> zooms. Team boss drops are shared across teammates; normal mob drops protect for 10s against teammates.</p>
-        </div>
-        <button id="btn-close-guide" class="btn-primary guide-dismiss">Got it — Resume</button>
       </div>
 
       <!-- Title / Auth Overlay -->
