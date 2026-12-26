@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <title>Exile Realms — Online ARPG</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+      <canvas id="overlay-canvas"></canvas>
+      <div id="screen-vignette"></div>
+
+      <!-- Mobile Portrait Rotate Prompt -->
+      <div id="rotate-prompt">
+        <div class="rotate-card">
+          <div style="font-size:36px;margin-bottom:8px">📱↻</div>
+          <h3>Rotate to Horizontal Mode</h3>
+          <p>Exile Realms is optimized for landscape play on phones & tablets.</p>
+        </div>
+      </div>
+
+      <!-- Territory Entry Banner -->
+      <div id="territory-banner" class="hidden">
+        <div class="tb-line"></div>
+        <div class="tb-name" id="tb-name">Whispering Meadows</div>
+        <div class="tb-sub" id="tb-sub">VERDANT EXPANSE • LV. 1–2</div>
+        <div class="tb-line"></div>
+      </div>
+
+      <!-- Void Breach Alert Banner -->
+      <div id="void-banner" class="hidden">
+        <span class="vb-dot"></span>
+        <span id="void-banner-text">VOID BREACH OPEN</span>
+      </div>
+
+      <!-- Trade Successful Fading Banner -->
+      <div id="trade-success-banner" class="hidden">Trade Successful</div>
+
+      <!-- Boss Health Bar -->
+      <div id="boss-hud" class="hidden">
+        <div class="boss-name-row">
+          <span class="boss-tag" id="boss-tag">ELITE BOSS</span>
+          <span id="boss-title">Brambleheart</span>
+          <span id="boss-level">Lv. 6</span>
+        </div>
+        <div class="boss-bar-outer">
+          <div id="boss-bar-fill"></div>
+          <div id="boss-hp-text">1200 / 1200</div>
+        </div>
+      </div>
+
+      <div id="toast-container"></div>
+
+      <!-- Timed Social Request Prompts (Friend / Team / Ally / Trade) -->
+      <div id="social-requests"></div>
+
+      <!-- Right-Click Remote Player Context Menu -->
+      <div id="player-ctx-menu" class="hidden"></div>
+
+      <!-- Main HUD -->
+      <div id="hud" class="hidden">
+        <div id="hud-topleft">
+          <div class="glass-card vitals-card" data-tip-title="Hero Vitals & Account" data-tip-body="Shows HP, Mana, Level, and online multiplayer status. Flasks use keys 1 & 2.">
+            <div class="weapon-badge" id="weapon-badge"></div>
+            <div class="bars-stack">
+              <div class="vital-bar hp-bar">
+                <div class="vital-fill" id="hp-fill"></div>
+                <span class="vital-text" id="hp-text">100 / 100</span>
+              </div>
+              <div class="vital-bar mana-bar">
+                <div class="vital-fill" id="mana-fill"></div>
+                <span class="vital-text" id="mana-text">60 / 60</span>
+              </div>
+            </div>
+            <div class="level-badge" id="level-badge">LV 1</div>
+          </div>
+
+          <div class="territory-pill" id="territory-pill" data-tip-title="Current Territory & Online Players" data-tip-body="Each map has 5 themed territories. Right-click another player to Friend, Team, Ally, Flag Enemy, or Trade.">
+            <span class="tp-dot" id="tp-dot"></span>
+            <span id="tp-name">Whispering Meadows</span>
+            <span class="tp-lv" id="tp-lv">Lv. 1–2</span>
+            <span class="tp-online" id="tp-online">● 1 Online</span>
+          </div>
+
+          <div class="glass-card quest-tracker" id="quest-tracker" data-tip-title="Active Quests (J)" data-tip-body="Click or press J to open Quest Log and claim rewards.">
+            <div class="qt-head"><span>Quests</span><span class="qt-key">J</span></div>
+            <div id="qt-list"></div>
+          </div>
+        </div>
+
+        <div id="hud-topright">
+          <div class="hud-buttons">
+            <button class="hud-btn" id="btn-bag" data-tip-title="Inventory & Crafting (B)" data-tip-body="Unlimited backpack! Equip items, filter by rarity, salvage gear, or craft with Currency Orbs."><span>🎒</span><span class="hb-key">B</span></button>
+            <button class="hud-btn" id="btn-tree" data-tip-title="Passive Skill Tree (T)" data-tip-body="Spend skill points across 3 constellation wings."><span>✦</span><span class="hb-key">T</span><span class="hb-badge hidden" id="tree-badge">0</span></button>
+            <button class="hud-btn" id="btn-gems" data-tip-title="Support Gems (G)" data-tip-body="Link Support Gems to your active combat skills."><span>◆</span><span class="hb-key">G</span></button>
+            <button class="hud-btn" id="btn-summons" data-tip-title="Summons & Legions (U)" data-tip-body="8 earnable Summoning Races dropped by Bosses (10% / 20%). Keys 4–7."><span>♛</span><span class="hb-key">U</span><span class="hb-badge hidden" id="summon-badge" style="background:#7c3aed">0</span></button>
+            <button class="hud-btn" id="btn-quests" data-tip-title="Quest Log (J)" data-tip-body="Track and claim quest rewards."><span>📜</span><span class="hb-key">J</span><span class="hb-badge hidden" id="quest-badge" style="background:#059669">0</span></button>
+            <button class="hud-btn" id="btn-map" data-tip-title="Atlas Maps — 30 Realms (M)" data-tip-body="Explore Exile, Torchlight I/II/III, and Minecraft Dimensions! Also open Void Breaches."><span>🗺</span><span class="hb-key">M</span></button>
+            <button class="hud-btn" id="btn-audio" data-tip-title="Toggle Audio (N)" data-tip-body="Mute/unmute ambient music, boss themes & SFX."><span>🔊</span><span class="hb-key">N</span></button>
+            <button class="hud-btn" id="btn-guide" data-tip-title="UI Guide / Tour" data-tip-body="Show labeled explanations over the HUD."><span>?</span><span class="hb-key">UI</span></button>
+            <button class="hud-btn" id="btn-logout" data-tip-title="Account / Sign Out" data-tip-body="Sign out of your cloud account."><span>⎋</span><span class="hb-key">Out</span></button>
+          </div>
+
+          <div class="glass-card minimap-wrap" id="minimap-wrap" data-tip-title="Territory Minimap" data-tip-body="Orange ◆ = Mini-Boss • Red = Elite Boss • Flashing Purple = Void Breach Portal (30s)! Scroll wheel zooms camera.">
+            <canvas id="minimap-canvas" width="150" height="150"></canvas>
+            <div class="mm-footer">
+              <span id="mm-map-name">VERDANT EXPANSE</span>
+              <span id="mm-zoom-label">100%</span>
+            </div>
+          </div>
+
+          <!-- Right-Side Live Status Icons (PvPvE Shield, Trade Ban/Timeout, Buffs) -->
+          <div id="status-icons-bar"></div>
+        </div>
+
+        <div id="hud-bottom">
+          <div class="glass-card action-dock">
+            <div class="dock-section">
+              <div class="dock-label">Flasks</div>
+              <div class="flask-group" id="flask-group"></div>
+            </div>
+            <div class="dock-divider"></div>
+            <div class="dock-section">
+              <div class="dock-label">Skills</div>
+              <div class="skill-group" id="skill-group"></div>
+            </div>
+            <div class="dock-divider"></div>
+            <div class="dock-section">
+              <div class="dock-label">Summons (4–7)</div>
+              <div class="summon-group" id="summon-group"></div>
+            </div>
+          </div>
+          <div class="xp-bar-outer" data-tip-title="XP & Vaal Souls" data-tip-body="Reach 100 Vaal Souls from kills to unleash Vaal Tempest (R).">
+            <div id="xp-bar-fill"></div>
+            <span id="xp-text">0 / 80 XP • Vaal 40/100</span>
+          </div>
+        </div>
+
+        <!-- Mobile Landscape Touch Controls -->
+        <div id="mobile-controls" class="hidden">
+          <div id="touch-joystick"><div id="touch-stick-knob"></div></div>
+          <div id="touch-actions">
+            <button class="touch-btn" id="tb-fire">ATK</button>
+            <button class="touch-btn" id="tb-arc">ARC</button>
+            <button class="touch-btn" id="tb-dash">DASH</button>
+            <button class="touch-btn" id="tb-rain">RAIN</button>
+            <button class="touch-btn" id="tb-interact">USE</button>
+          </div>
+        </div>
+
+        <div id="zoom-pill" class="hidden">Zoom 100%</div>
+      </div>
+
+      <div id="interact-prompt" class="hidden"></div>
+
+      <!-- Universal Rich Tooltip (live-refreshing for status icons!) -->
+      <div id="ui-tooltip" class="hidden">
+        <div class="ut-title" id="ut-title"></div>
+        <div class="ut-body" id="ut-body"></div>
+      </div>
+
+      <div id="item-tooltip" class="hidden"></div>
+
+      <!-- Interactive UI Guide Overlay -->
+      <div id="ui-guide-overlay" class="hidden">
+        <div class="guide-callout" style="top:110px;left:285px">
+          <h4>Vitals, Online & Quests</h4>
+          <p>HP, Mana, live online player count, and Quest Tracker (<b>J</b>). Right-click any other player to Friend, Team (max 4), Ally (no betrayal), Flag Enemy (PvP), or Trade!</p>
+        </div>
+        <div class="guide-callout" style="top:185px;right:180px">
+          <h4>30 Maps, Status Icons & Minimap</h4>
+          <p><b>M</b> opens 30 Atlas Maps (Exile, Torchlight 1/2/3, Minecraft Dimensions). Right-side status icons show live countdowns for <b>5s PvPvE Shield</b> & <b>Trade Timeouts/Bans</b> on hover.</p>
+        </div>
+        <div class="guide-callout" style="bottom:122px;left:50%;transform:translateX(-50%)">
+          <h4>Skills, Summons & Trading</h4>
+          <p><b>1–3</b> Flasks • <b>4–7</b> Summon Legions • <b>Scroll Wheel</b> zooms. Team boss drops are shared across teammates; normal mob drops protect for 10s against teammates.</p>
+        </div>
+        <button id="btn-close-guide" class="btn-primary guide-dismiss">Got it — Resume</button>
+      </div>
+
+      <!-- Title / Auth Overlay -->
+      <div id="title-overlay">
+        <div class="title-card auth-card">
+          <div class="title-crest">ONLINE MULTIPLAYER ARPG • 30 REALMS</div>
+          <h1 class="title-main">Exile Realms</h1>
+
+          <div class="auth-tabs" id="auth-tabs">
+            <button class="auth-tab active" data-auth-tab="signin">Sign In</button>
+            <button class="auth-tab" data-auth-tab="signup">Sign Up</button>
+            <button class="auth-tab" data-auth-tab="reset">Reset Password</button>
+          </div>
+
+          <div id="auth-form-wrap">
+            <!-- Sign In -->
+            <form id="form-signin" class="auth-form">
+              <input id="si-identifier" class="auth-input" type="text" placeholder="Username or Email" autocomplete="username" required />
+              <input id="si-password" class="auth-input" type="password" placeholder="Password" autocomplete="current-password" required />
+              <button type="submit" class="btn-primary" style="width:100%">Sign In & Play Online</button>
+            </form>
+
+            <!-- Sign Up -->
+            <form id="form-signup" class="auth-form hidden">
+              <input id="su-username" class="auth-input" type="text" placeholder="Choose Username (3–20 chars)" minlength="3" maxlength="20" required />
+              <input id="su-email" class="auth-input" type="email" placeholder="Email (for password recovery)" autocomplete="email" required />
+              <input id="su-password" class="auth-input" type="password" placeholder="Password (6+ characters)" minlength="6" autocomplete="new-password" required />
+              <button type="submit" class="btn-primary" style="width:100%">Create Account & Enter</button>
+            </form>
+
+            <!-- Password Reset -->
+            <form id="form-reset" class="auth-form hidden">
+              <input id="rs-email" class="auth-input" type="email" placeholder="Enter your account email" required />
+              <button type="submit" class="btn-primary" style="width:100%">Send Reset Email</button>
+            </form>
+
+            <!-- Set New Password (after clicking email reset link) -->
+            <form id="form-newpw" class="auth-form hidden">
+              <div style="font-size:12px;color:#a7f3d0;margin-bottom:4px">Enter your new password below:</div>
+              <input id="np-password" class="auth-input" type="password" placeholder="New password (6+ chars)" minlength="6" required />
+              <button type="submit" class="btn-primary" style="width:100%">Save New Password</button>
+            </form>
+          </div>
+
+          <div id="auth-msg" class="auth-msg hidden"></div>
+
+          <div class="auth-divider"><span>OR</span></div>
+          <button id="btn-guest" class="btn-secondary" style="width:100%">Play Solo / Guest Mode</button>
+        </div>
+      </div>
+
+      <!-- 2-Tab Trade Window Modal -->
+      <div id="trade-backdrop" class="hidden">
+        <div class="trade-window">
+          <div class="modal-header">
+            <div class="modal-title-wrap">
+              <span class="modal-title">Player Trade</span>
+              <span class="modal-subtitle" id="trade-sub">Both players must Agree — cancelling during countdown incurs a 1m timeout (5× = 30m ban)</span>
+            </div>
+            <button class="modal-close" id="trade-close-btn">✕</button>
+          </div>
+          <div class="trade-body">
+            <div class="trade-col">
+              <div class="trade-col-head" id="trade-my-name">You</div>
+              <div class="trade-items" id="trade-my-items"></div>
+              <div class="trade-curr-inputs" id="trade-my-curr"></div>
+              <div class="trade-pick-label">Click backpack item to add:</div>
+              <div class="trade-bag-strip" id="trade-my-bag"></div>
+            </div>
+            <div class="trade-col">
+              <div class="trade-col-head" id="trade-their-name">Partner</div>
+              <div class="trade-items" id="trade-their-items"></div>
+              <div class="trade-curr-display" id="trade-their-curr"></div>
+              <div class="trade-agree-status" id="trade-their-status">Waiting...</div>
+            </div>
+          </div>
+          <div class="trade-footer">
+            <div id="trade-countdown-label" class="trade-cd"></div>
+            <div style="display:flex;gap:8px">
+              <button class="btn-secondary" id="trade-cancel-btn">Cancel Trade</button>
+              <button class="btn-primary" id="trade-agree-btn">Agree to Trade</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Death / Victory / Generic Modals -->
+      <div id="death-overlay" class="hidden">
+        <div class="death-card">
+          <h2 class="death-title">You Have Fallen</h2>
+          <p class="death-sub" id="death-sub">Lost 10% XP progress to the wilds.</p>
+          <button id="btn-respawn" class="btn-primary">Respawn at Waystone</button>
+        </div>
+      </div>
+
+      <div id="victory-overlay" class="hidden">
+        <div class="victory-card">
+          <div class="title-crest">ATLAS CONQUERED</div>
+          <h2 class="victory-title">Realm Sovereign Defeated</h2>
+          <p class="victory-sub">Explore Torchlight I/II/III, Minecraft Dimensions, and Co-op Void Breaches!</p>
+          <div class="title-actions">
+            <button id="btn-victory-continue" class="btn-primary">Continue Mapping</button>
+            <button id="btn-victory-reset" class="btn-secondary">New Exile</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="modal-backdrop" class="hidden">
+        <div class="modal-window" id="modal-window">
+          <div class="modal-header">
+            <div class="modal-title-wrap">
+              <span class="modal-title" id="modal-title">Panel</span>
+              <span class="modal-subtitle" id="modal-subtitle"></span>
+            </div>
+            <button class="modal-close" id="modal-close" title="Close (Esc)">✕</button>
+          </div>
+          <div class="modal-body" id="modal-body"></div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

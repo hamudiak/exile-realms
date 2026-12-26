@@ -1,0 +1,241 @@
+import { createClient, Session } from '@supabase/supabase-js';
+import { SaveData, WorldDropPayloadItem } from './types';
+
+export const SUPABASE_URL = 'https://muauaahwjhazumiarfkm.supabase.co';
+export const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_dALdfyZOiNG4-h_mM0xOcw_0G2Srdpw';
+
+export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+  auth: {
+    persistSession: true,
+    autoRefreshToken: true,
+    detectSessionInUrl: true
+  }
+});
+
+export interface CloudProfile {
+  id: string;
+  username: string;
+  save_data: Partial<SaveData>;
+  trade_ban_remaining_sec: number;
+  trade_cancel_count: number;
+}
+
+export async function signUpAccount(
+  username: string,
+  email: string,
+  password: string
+): Promise<{ session: Session | null; needsConfirm: boolean; error?: string; username?: string }> {
+  const uname = username.trim();
+  const mail = email.trim().toLowerCase();
+  if (uname.length < 3 || uname.length > 20) {
+    return { session: null, needsConfirm: false, error: 'Username must be 3–20 characters.' };
+  }
+  if (!mail.includes('@')) {
+    return { session: null, needsConfirm: false, error: 'Please enter a valid email address.' };
+  }
+  if (password.length < 6) {
+    return { session: null, needsConfirm: false, error: 'Password must be at least 6 characters.' };
+  }
+
+  // Check username availability first
+  try {
+    const chk = await fetch(`${SUPABASE_URL}/functions/v1/auth-signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', apikey: SUPABASE_PUBLISHABLE_KEY },
+      body: JSON.stringify({ action: 'check_username', username: uname })
+    });
+    const chkJson = await chk.json();
+    if (!chkJson.available) {
+      return { session: null, needsConfirm: false, error: chkJson.reason || 'That username is already taken.' };
+    }
+  } catch {
+    // Continue and let unique DB constraint enforce it
+  }
+
+  const { data, error } = await supabase.auth.signUp({
+    email: mail,
+    password,
+    options: { data: { username: uname } }
+  });
+
+  if (error) return { session: null, needsConfirm: false, error: error.message };
+  if (!data.user) return { session: null, needsConfirm: false, error: 'Signup failed. Try again.' };
+
+  if (data.session) {
+    await supabase.from('profiles').upsert({
+      id: data.user.id,
+      username: uname,
+      save_data: {},
+      trade_ban_remaining_sec: 0,
+      trade_cancel_count: 0
+    });
+    await supabase.from('player_directory').upsert({
+      id: data.user.id,
+      username: uname,
+      level: 1,
+      current_map: 'verdant_expanse'
+    });
+    return { session: data.session, needsConfirm: false, username: uname };
+  }
+
+  return { session: null, needsConfirm: true, username: uname };
+}
+
+export async function signInAccount(
+  identifier: string,
+  password: string
+): Promise<{ session: Session | null; username?: string; error?: string }> {
+  const idStr = identifier.trim();
+  if (!idStr || !password) return { session: null, error: 'Enter your username/email and password.' };
+
+  try {
+    const resp = await fetch(`${SUPABASE_URL}/functions/v1/auth-signin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', apikey: SUPABASE_PUBLISHABLE_KEY },
+      body: JSON.stringify({ identifier: idStr, password })
+    });
+    const json = await resp.json();
+    if (!resp.ok || !json.session) {
+      return { session: null, error: json.error || 'Invalid credentials.' };
+    }
+    await supabase.auth.setSession({
+      access_token: json.session.access_token,
+      refresh_token: json.session.refresh_token
+    });
+    return { session: json.session, username: json.username };
+  } catch (err) {
+    return { session: null, error: (err as Error).message || 'Network error.' };
+  }
+}
+
+export async function sendPasswordResetEmail(email: string): Promise<{ ok: boolean; error?: string }> {
+  const redirectTo = window.location.origin + window.location.pathname;
+  const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), { redirectTo });
+  if (error) return { ok: false, error: error.message };
+  return { ok: true };
+}
+
+export async function updateAccountPassword(newPassword: string): Promise<{ ok: boolean; error?: string }> {
+  if (newPassword.length < 6) return { ok: false, error: 'Password must be at least 6 characters.' };
+  const { error } = await supabase.auth.updateUser({ password: newPassword });
+  if (error) return { ok: false, error: error.message };
+  return { ok: true };
+}
+
+export async function fetchOrCreateProfile(uid: string, fallbackName: string): Promise<CloudProfile | null> {
+  const { data } = await supabase.from('profiles').select('*').eq('id', uid).maybeSingle();
+  if (data) return data as CloudProfile;
+  const cleanName = fallbackName.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20) || `Exile${uid.slice(0, 4)}`;
+  const { data: ins } = await supabase
+    .from('profiles')
+    .upsert({ id: uid, username: cleanName, save_data: {}, trade_ban_remaining_sec: 0, trade_cancel_count: 0 })
+    .select('*')
+    .single();
+  await supabase.from('player_directory').upsert({ id: uid, username: cleanName, level: 1, current_map: 'verdant_expanse' });
+  return (ins as CloudProfile) ?? null;
+}
+
+export async function pushCloudSave(
+  uid: string,
+  username: string,
+  saveData: SaveData,
+  tradeBanRemainingSec: number,
+  tradeCancelCount: number
+) {
+  await supabase
+    .from('profiles')
+    .update({
+      save_data: saveData,
+      trade_ban_remaining_sec: Math.max(0, Math.round(tradeBanRemainingSec)),
+      trade_cancel_count: Math.max(0, Math.round(tradeCancelCount)),
+      updated_at: new Date().toISOString()
+    })
+    .eq('id', uid);
+
+  await supabase.from('player_directory').upsert({
+    id: uid,
+    username,
+    level: saveData.level,
+    current_map: saveData.currentMap,
+    updated_at: new Date().toISOString()
+  });
+}
+
+export function sendCombatLogDrop(
+  accessToken: string,
+  mapId: string,
+  x: number,
+  y: number,
+  ownerName: string,
+  droppedItems: WorldDropPayloadItem[],
+  updatedSave: SaveData
+) {
+  try {
+    fetch(`${SUPABASE_URL}/functions/v1/combat-log-drop`, {
+      method: 'POST',
+      keepalive: true,
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: SUPABASE_PUBLISHABLE_KEY,
+        Authorization: `Bearer ${accessToken}`
+      },
+      body: JSON.stringify({
+        access_token: accessToken,
+        map_id: mapId,
+        x,
+        y,
+        owner_name: ownerName,
+        dropped_items: droppedItems,
+        updated_save: updatedSave
+      })
+    }).catch(() => {});
+  } catch { /* ignore */ }
+}
+
+export interface WorldDropRow {
+  id: string;
+  map_id: string;
+  x: number;
+  y: number;
+  owner_id: string;
+  owner_name: string;
+  payload: WorldDropPayloadItem[];
+}
+
+export async function fetchWorldDrops(mapId: string): Promise<WorldDropRow[]> {
+  const { data } = await supabase
+    .from('world_drops')
+    .select('id, map_id, x, y, owner_id, owner_name, payload')
+    .eq('map_id', mapId)
+    .is('claimed_by', null);
+  return (data as WorldDropRow[]) ?? [];
+}
+
+export async function claimWorldDrop(dropId: string, uid: string): Promise<boolean> {
+  const { data, error } = await supabase
+    .from('world_drops')
+    .update({ claimed_by: uid })
+    .eq('id', dropId)
+    .is('claimed_by', null)
+    .select('id')
+    .maybeSingle();
+  return !error && !!data;
+}
+
+export async function fetchFriendIds(uid: string): Promise<string[]> {
+  const { data } = await supabase
+    .from('friendships')
+    .select('user_a, user_b, status')
+    .eq('status', 'accepted')
+    .or(`user_a.eq.${uid},user_b.eq.${uid}`);
+  if (!data) return [];
+  return data.map((r) => (r.user_a === uid ? r.user_b : r.user_a));
+}
+
+export async function saveFriendship(userA: string, userB: string) {
+  await supabase.from('friendships').upsert({
+    user_a: userA,
+    user_b: userB,
+    status: 'accepted'
+  });
+}

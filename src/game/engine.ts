@@ -1,0 +1,3183 @@
+import { SoundEngine } from './audio';
+import { DEFAULT_UNLOCKED_MAPS, MAPS, MAP_ORDER, NORMAL_MAP_MOD, TERRITORIES, rollMapModifier } from './biomes';
+import {
+  ALL_SUPPORT_GEM_IDS,
+  CURRENCY_INFO,
+  SUPPORT_GEMS,
+  applyCurrencyToItem,
+  createStarterGear,
+  generateItem
+} from './items';
+import { NetManager } from './net';
+import { PASSIVE_MAP, canAllocateNode } from './passives';
+import { QUESTS } from './quests';
+import { SKILLS, SKILL_ORDER } from './skills';
+import { SpriteBank } from './sprites';
+import { SUMMON_ORDER, SUMMON_SKILLS, getSummonStats } from './summons';
+import {
+  claimWorldDrop,
+  fetchFriendIds,
+  fetchOrCreateProfile,
+  fetchWorldDrops,
+  pushCloudSave,
+  saveFriendship,
+  sendCombatLogDrop,
+  supabase
+} from './supabase';
+import {
+  ActiveBuff,
+  Afterimage,
+  ComputedStats,
+  CurrencyType,
+  Enemy,
+  EquipSlot,
+  EquipmentItem,
+  FloatingText,
+  GroundLoot,
+  LightningArc,
+  MapId,
+  MapModifier,
+  Particle,
+  Projectile,
+  QuestProgressState,
+  RemotePlayer,
+  SaveData,
+  SkillId,
+  SkillSlotState,
+  SocialRequest,
+  StatusIconInfo,
+  SummonSkillId,
+  SummonUnit,
+  SupportGemId,
+  Telegraph,
+  TerritoryId,
+  TradeOffer,
+  TradeSession,
+  VoidPortalState,
+  WorldDropPayloadItem,
+  WorldMap
+} from './types';
+import { generateVoidSanctum, generateWorld, getTerritoryAt, isTileWalkable } from './worldGen';
+
+const SAVE_KEY = 'exile_realms_save_v2';
+
+export interface HudSnapshot {
+  hp: number;
+  maxHp: number;
+  mana: number;
+  maxMana: number;
+  level: number;
+  xp: number;
+  xpNeeded: number;
+  unspentPassives: number;
+  vaalSouls: number;
+  territoryName: string;
+  territoryColor: string;
+  territoryLv: string;
+  mapName: string;
+  buffs: ActiveBuff[];
+  flasks: { charges: number; max: number }[];
+  skills: { id: SkillId; cd: number; maxCd: number; gems: SupportGemId[]; vaalReady: boolean }[];
+  summonSlots: { id: SummonSkillId | null; level: number; cd: number; activeCount: number }[];
+  boss: { name: string; level: number; hp: number; maxHp: number; isElite: boolean } | null;
+  interactPrompt: string | null;
+  muted: boolean;
+  zoomPct: number;
+  voidAlert: { active: boolean; remaining: number; inVoid: boolean; returnTimer: number; nextSpawnSec: number };
+  claimableQuests: number;
+  ownedSummonCount: number;
+  activeQuests: { id: string; title: string; progress: number; target: number; complete: boolean }[];
+  statusIcons: StatusIconInfo[];
+  username: string;
+  online: boolean;
+  remoteCount: number;
+  teamColor: string | null;
+  teamSize: number;
+}
+
+export class GameEngine {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  overlayCanvas: HTMLCanvasElement;
+  octx: CanvasRenderingContext2D;
+  minimapCanvas: HTMLCanvasElement;
+  mctx: CanvasRenderingContext2D;
+  sprites: SpriteBank;
+  audio: SoundEngine;
+
+  baseLogicalH = 270;
+  logicalW = 480;
+  logicalH = 270;
+  currentZoom = 1.0;
+  targetZoom = 1.0;
+  zoomDisplayTimer = 0;
+
+  world: WorldMap;
+  started = false;
+  paused = false;
+  dead = false;
+
+  // Player state
+  player = {
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    facing: 0,
+    anim: 0,
+    hp: 100,
+    maxHp: 100,
+    mana: 60,
+    maxMana: 60,
+    iFrames: 0,
+    hitFlash: 0,
+    dashTimer: 0,
+    dashVx: 0,
+    dashVy: 0,
+    attackRecoil: 0,
+    stepDustTimer: 0
+  };
+
+  level = 1;
+  xp = 0;
+  unspentPassives = 3;
+  allocatedPassives = new Set<string>(['origin']);
+  equipped: Partial<Record<EquipSlot, EquipmentItem>> = createStarterGear();
+  inventory: EquipmentItem[] = [];
+  currency: Record<CurrencyType, number> = { transmutation: 3, alchemy: 1, chaos: 2 };
+  gemStash: SupportGemId[] = ['gmp', 'added_fire', 'fork'];
+  skillSlots: Record<SkillId, SkillSlotState> = {
+    split_arrow: { id: 'split_arrow', cooldown: 0, gems: ['gmp'] },
+    arc_shot: { id: 'arc_shot', cooldown: 0, gems: ['chain'] },
+    whirling_dash: { id: 'whirling_dash', cooldown: 0, gems: [] },
+    rain_of_arrows: { id: 'rain_of_arrows', cooldown: 0, gems: ['added_fire'] },
+    vaal_tempest: { id: 'vaal_tempest', cooldown: 0, gems: [] }
+  };
+
+  // Summoning skills & autonomous units
+  summonLevels: Partial<Record<SummonSkillId, number>> = {};
+  equippedSummons: (SummonSkillId | null)[] = [null, null, null, null];
+  summonCooldowns: Record<SummonSkillId, number> = {
+    necrosouls: 0, solar_seraphim: 0, ironforge_automata: 0, sylvan_dryads: 0,
+    frostbound_valkyries: 0, pyre_drakelings: 0, void_stalkers: 0, storm_djinn: 0
+  };
+  summonUnits: SummonUnit[] = [];
+
+  // Quests & exploration
+  quests: Record<string, QuestProgressState> = {};
+  discoveredTerritories: Set<TerritoryId> = new Set();
+
+  // Void Breach Portal (10/15/20m random spawn, 30s active flashing icon, locked sanctum, auto-return)
+  voidState: VoidPortalState = {
+    nextSpawnTimer: [600, 900, 1200][Math.floor(Math.random() * 3)],
+    activePortal: null,
+    inVoidRealm: false,
+    voidReturnTimer: 0
+  };
+  returnSnapshot: { world: WorldMap; x: number; y: number } | null = null;
+
+  unlockedMaps: Set<MapId> = new Set(DEFAULT_UNLOCKED_MAPS);
+  defeatedBosses: Set<MapId> = new Set();
+  kills = 0;
+  vaalSouls = 40;
+  tempestTimer = 0;
+  tempestFireTimer = 0;
+
+  // Multiplayer, PvP, Trading & Status state
+  net: NetManager;
+  accessToken = '';
+  pvpProtectTimer = 5.0; // 5s PvPvE protection on map/portal entry!
+  inPvpCombatTimer = 0; // Active mid-fight timer for 5% combat-log penalty
+  tradeBanRemainingSec = 0; // Persisted in Supabase — only counts down while online playing!
+  tradeCancelCount = 0; // 5 cancels in one session = 30m ban
+  pendingRequests: SocialRequest[] = [];
+  activeTrade: TradeSession | null = null;
+  tradeSuccessTimer = 0;
+  private cloudSaveTimer = 0;
+  private touchMoveVec = { x: 0, y: 0 };
+
+  flasks = [
+    { kind: 'life', charges: 3, max: 3 },
+    { kind: 'mana', charges: 3, max: 3 },
+    { kind: 'quick', charges: 2, max: 2 }
+  ];
+  buffs: ActiveBuff[] = [];
+
+  stats: ComputedStats = {
+    maxHp: 100, maxMana: 60, physDmg: 16, fireDmg: 0, coldDmg: 0, lightDmg: 0,
+    attackSpeed: 0, critChance: 8, moveSpeed: 0, armor: 18, eleResist: 0,
+    lifeOnKill: 2, itemRarity: 0, manaRegen: 4, lifeRegen: 1, extraProj: 0,
+    aoeScale: 0, cooldownRed: 0, lifeLeech: 0, vaalChargeRate: 0
+  };
+
+  projectiles: Projectile[] = [];
+  telegraphs: Telegraph[] = [];
+  lightningArcs: LightningArc[] = [];
+  particles: Particle[] = [];
+  floatingTexts: FloatingText[] = [];
+  groundLoot: GroundLoot[] = [];
+  afterimages: Afterimage[] = [];
+
+  camX = 0;
+  camY = 0;
+  shakeTime = 0;
+  shakeMag = 0;
+  time = 0;
+  lastTerritory: TerritoryId | null = null;
+  activeBoss: Enemy | null = null;
+  nearestPrompt: string | null = null;
+  hoveredLoot: GroundLoot | null = null;
+
+  keys = new Set<string>();
+  mouse = { sx: 0, sy: 0, wx: 0, wy: 0, downL: false, downR: false };
+  private nextEntityId = 10000;
+  private rafId = 0;
+  private lastTs = 0;
+  private hudEmitTimer = 0;
+  private ambientTimer = 0;
+  private leafTimer = 0;
+  private cssW = 1280;
+  private cssH = 720;
+
+  onHudUpdate: (snap: HudSnapshot) => void = () => {};
+  onTerritoryEnter: (tName: string, sub: string) => void = () => {};
+  onToast: (msg: string, cls?: string) => void = () => {};
+  onOpenPortalModal: () => void = () => {};
+  onDeath: (lostXp: number) => void = () => {};
+  onVictory: () => void = () => {};
+  onStateChange: () => void = () => {};
+  onRemotePlayerContext: (player: RemotePlayer, screenX: number, screenY: number) => void = () => {};
+  onRequestsChange: (reqs: SocialRequest[]) => void = () => {};
+  onTradeChange: (trade: TradeSession | null) => void = () => {};
+  onTradeSuccess: () => void = () => {};
+
+  constructor(canvas: HTMLCanvasElement, overlayCanvas: HTMLCanvasElement, minimapCanvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d')!;
+    this.overlayCanvas = overlayCanvas;
+    this.octx = overlayCanvas.getContext('2d')!;
+    this.minimapCanvas = minimapCanvas;
+    this.mctx = minimapCanvas.getContext('2d')!;
+    this.sprites = new SpriteBank();
+    this.audio = new SoundEngine();
+
+    this.net = new NetManager({
+      onToast: (m, c) => this.onToast(m, c),
+      onPvpHitReceived: (fromId, fromName, dmg, mutual) => this.handleIncomingPvpHit(fromId, fromName, dmg, mutual),
+      onEnemyFlagWarning: (_fromId, fromName, teamFlagged) => {
+        this.onToast(
+          teamFlagged
+            ? `⚠ WARNING: ${fromName}'s team flagged your team as ENEMY!`
+            : `⚠ WARNING: ${fromName} flagged you as ENEMY! (Flashing red outline)`,
+          'unique'
+        );
+        this.audio.playBossRoar();
+      },
+      onSocialRequest: (req) => {
+        if (!this.pendingRequests.some((r) => r.fromId === req.fromId && r.kind === req.kind)) {
+          this.pendingRequests.push(req);
+          this.audio.playClick();
+          this.onRequestsChange([...this.pendingRequests]);
+        }
+      },
+      onFriendAccepted: (peerId, peerName) => {
+        if (this.net.online) saveFriendship(this.net.userId, peerId).catch(() => {});
+        this.onToast(`You and ${peerName} are now Friends!`, 'level');
+      },
+      onTeamJoined: (_tid, color) => {
+        this.onToast(`Joined team! Outline color assigned.`, 'level');
+        void color;
+      },
+      onAllyAccepted: (_peerId, peerName) => {
+        this.onToast(`${peerName} is now your ALLY for this session (cannot betray)!`, 'level');
+      },
+      onTradeStart: (tradeId, partnerId, partnerName) => {
+        if (this.tradeBanRemainingSec > 0) {
+          this.net.broadcastTradeCancel(partnerId, tradeId, false);
+          this.onToast(`Trade blocked — timeout active (${this.formatSec(this.tradeBanRemainingSec)}).`, 'unique');
+          return;
+        }
+        this.activeTrade = {
+          tradeId, partnerId, partnerName,
+          myOffer: NetManager.emptyOffer(),
+          theirOffer: NetManager.emptyOffer(),
+          countdown: null,
+          status: 'open'
+        };
+        this.onTradeChange(this.activeTrade);
+      },
+      onTradeUpdate: (tradeId, offer) => {
+        if (!this.activeTrade || this.activeTrade.tradeId !== tradeId) return;
+        this.activeTrade.theirOffer = offer;
+        if (this.activeTrade.myOffer.agreed && this.activeTrade.theirOffer.agreed) {
+          this.activeTrade.status = 'countdown';
+          this.activeTrade.countdown = 3.0;
+        } else {
+          this.activeTrade.status = 'open';
+          this.activeTrade.countdown = null;
+        }
+        this.onTradeChange({ ...this.activeTrade });
+      },
+      onTradeCancel: (tradeId, _byId, duringCountdown) => {
+        if (!this.activeTrade || this.activeTrade.tradeId !== tradeId) return;
+        this.activeTrade = null;
+        this.onTradeChange(null);
+        this.onToast(
+          duringCountdown ? 'Partner cancelled during countdown — trade aborted.' : 'Trade cancelled.',
+          'rare'
+        );
+      },
+      onBossDropSpawn: (d) => {
+        // Shared team boss drops immediately appear on teammate screens!
+        for (const item of d.items) {
+          this.groundLoot.push({
+            id: this.nextEntityId++, kind: 'item',
+            x: d.x + (Math.random() - 0.5) * 28, y: d.y + (Math.random() - 0.5) * 20,
+            z: 6, vz: 60, vx: 0, vy: 0,
+            item, label: item.name,
+            color: item.rarity === 'unique' ? '#ef7f32' : item.rarity === 'rare' ? '#f5d76e' : '#7ca4ff',
+            beamColor: item.rarity === 'unique' ? '#ff7b29' : item.rarity === 'rare' ? '#ffe066' : undefined,
+            life: 75, landedTimer: 0,
+            ownerId: d.ownerId, ownerTeamId: d.ownerTeamId, ownerName: d.ownerName,
+            isBossDrop: true, protectedUntil: Date.now() + 20000
+          });
+        }
+      },
+      onStateChange: () => this.onStateChange()
+    });
+
+    this.initQuests();
+    this.recomputeStats();
+    this.world = generateWorld('verdant_expanse', 1337, { ...NORMAL_MAP_MOD });
+    this.placePlayerAtSpawn();
+    const t0 = getTerritoryAt(this.world, this.player.x, this.player.y);
+    this.lastTerritory = t0;
+    this.recordTerritoryDiscovery(t0);
+    this.seedAmbientParticles();
+
+    this.bindEvents();
+    this.handleResize();
+    this.lastTs = performance.now();
+    this.loop(this.lastTs);
+  }
+
+  private initQuests() {
+    for (const q of QUESTS) {
+      if (!this.quests[q.id]) this.quests[q.id] = { progress: 0, claimed: false };
+    }
+  }
+
+  formatSec(sec: number): string {
+    const s = Math.max(0, Math.ceil(sec));
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return m > 0 ? `${m}m ${String(rem).padStart(2, '0')}s` : `${rem}s`;
+  }
+
+  async setOnlineAccount(uid: string, username: string, accessToken: string) {
+    this.net.setIdentity(uid, username);
+    this.accessToken = accessToken;
+    const prof = await fetchOrCreateProfile(uid, username);
+    if (prof) {
+      this.net.username = prof.username;
+      this.tradeBanRemainingSec = prof.trade_ban_remaining_sec || 0;
+      this.tradeCancelCount = prof.trade_cancel_count || 0;
+      if (prof.save_data && typeof prof.save_data === 'object' && prof.save_data.level) {
+        this.applySaveData(prof.save_data as SaveData);
+      }
+    }
+    const fids = await fetchFriendIds(uid);
+    this.net.friends = new Set(fids);
+    await this.net.joinMap(this.world.id);
+    await this.loadMapWorldDrops(this.world.id);
+    this.onStateChange();
+  }
+
+  private async loadMapWorldDrops(mapId: MapId) {
+    if (!this.net.online) return;
+    const rows = await fetchWorldDrops(mapId);
+    for (const row of rows) {
+      for (const entry of row.payload || []) {
+        if (entry.kind === 'item' && entry.item) {
+          this.groundLoot.push({
+            id: this.nextEntityId++, kind: 'item',
+            x: row.x + (Math.random() - 0.5) * 18, y: row.y + (Math.random() - 0.5) * 18,
+            z: 0, vz: 0, vx: 0, vy: 0,
+            item: entry.item, label: `${entry.item.name} (${row.owner_name}'s Drop)`,
+            color: entry.item.rarity === 'unique' ? '#ef7f32' : entry.item.rarity === 'rare' ? '#f5d76e' : '#cbd5e1',
+            beamColor: '#f87171', life: 300, landedTimer: 1, worldDropId: row.id
+          });
+        } else if (entry.kind === 'currency' && entry.currency) {
+          this.groundLoot.push({
+            id: this.nextEntityId++, kind: 'currency',
+            x: row.x + (Math.random() - 0.5) * 18, y: row.y + (Math.random() - 0.5) * 18,
+            z: 0, vz: 0, vx: 0, vy: 0,
+            currency: entry.currency, amount: entry.amount ?? 1,
+            label: `${entry.amount ?? 1}× ${CURRENCY_INFO[entry.currency].short}`,
+            color: '#e0be7c', life: 300, landedTimer: 1, worldDropId: row.id
+          });
+        }
+      }
+    }
+  }
+
+  private buildSaveObject(): SaveData {
+    const skillGems = {} as Record<SkillId, SupportGemId[]>;
+    for (const s of SKILL_ORDER) skillGems[s] = [...this.skillSlots[s].gems];
+    return {
+      level: this.level, xp: this.xp, unspentPassives: this.unspentPassives,
+      allocatedPassives: Array.from(this.allocatedPassives), equipped: this.equipped,
+      inventory: this.inventory, currency: this.currency, gemStash: this.gemStash, skillGems,
+      summonLevels: this.summonLevels, equippedSummons: this.equippedSummons,
+      quests: this.quests, discoveredTerritories: Array.from(this.discoveredTerritories),
+      unlockedMaps: Array.from(this.unlockedMaps), defeatedBosses: Array.from(this.defeatedBosses),
+      currentMap: this.voidState.inVoidRealm && this.returnSnapshot ? this.returnSnapshot.world.id : this.world.id,
+      kills: this.kills
+    };
+  }
+
+  private applySaveData(d: Partial<SaveData>) {
+    this.level = d.level || 1;
+    this.xp = d.xp || 0;
+    this.unspentPassives = d.unspentPassives ?? 0;
+    this.allocatedPassives = new Set(d.allocatedPassives?.length ? d.allocatedPassives : ['origin']);
+    this.equipped = d.equipped || createStarterGear();
+    this.inventory = d.inventory || [];
+    this.currency = d.currency || { transmutation: 2, alchemy: 1, chaos: 1 };
+    this.gemStash = d.gemStash || [];
+    for (const s of SKILL_ORDER) this.skillSlots[s].gems = d.skillGems?.[s] ? [...d.skillGems[s]] : [];
+    this.summonLevels = d.summonLevels || {};
+    this.equippedSummons = d.equippedSummons?.length === 4 ? [...d.equippedSummons] : [null, null, null, null];
+    this.quests = d.quests || {};
+    this.initQuests();
+    this.discoveredTerritories = new Set(d.discoveredTerritories || []);
+    const mergedUnlocked = new Set<MapId>(DEFAULT_UNLOCKED_MAPS);
+    (d.unlockedMaps || []).forEach((m) => mergedUnlocked.add(m));
+    this.unlockedMaps = mergedUnlocked;
+    this.defeatedBosses = new Set(d.defeatedBosses || []);
+    this.kills = d.kills || 0;
+    this.recomputeStats();
+    if (d.currentMap && MAPS[d.currentMap] && d.currentMap !== this.world.id) {
+      this.travelToMap(d.currentMap, { ...NORMAL_MAP_MOD }, false);
+    }
+  }
+
+  hasSave(): boolean {
+    try { return !!localStorage.getItem(SAVE_KEY); } catch { return false; }
+  }
+
+  saveGame() {
+    const data = this.buildSaveObject();
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); } catch { /* ignore */ }
+    if (this.net.online && this.net.userId) {
+      pushCloudSave(this.net.userId, this.net.username, data, this.tradeBanRemainingSec, this.tradeCancelCount).catch(() => {});
+    }
+  }
+
+  loadSave(): boolean {
+    try {
+      const raw = localStorage.getItem(SAVE_KEY);
+      if (!raw) return false;
+      this.applySaveData(JSON.parse(raw) as SaveData);
+      return true;
+    } catch { return false; }
+  }
+
+  resetNewGame() {
+    try { localStorage.removeItem(SAVE_KEY); } catch { /* ignore */ }
+    this.level = 1;
+    this.xp = 0;
+    this.unspentPassives = 3;
+    this.allocatedPassives = new Set(['origin']);
+    this.equipped = createStarterGear();
+    this.inventory = [];
+    this.currency = { transmutation: 3, alchemy: 1, chaos: 2 };
+    this.gemStash = ['gmp', 'added_fire', 'fork'];
+    this.skillSlots = {
+      split_arrow: { id: 'split_arrow', cooldown: 0, gems: ['gmp'] },
+      arc_shot: { id: 'arc_shot', cooldown: 0, gems: ['chain'] },
+      whirling_dash: { id: 'whirling_dash', cooldown: 0, gems: [] },
+      rain_of_arrows: { id: 'rain_of_arrows', cooldown: 0, gems: ['added_fire'] },
+      vaal_tempest: { id: 'vaal_tempest', cooldown: 0, gems: [] }
+    };
+    this.summonLevels = {};
+    this.equippedSummons = [null, null, null, null];
+    this.summonUnits = [];
+    this.quests = {};
+    this.initQuests();
+    this.discoveredTerritories = new Set();
+    this.voidState = {
+      nextSpawnTimer: [600, 900, 1200][Math.floor(Math.random() * 3)],
+      activePortal: null,
+      inVoidRealm: false,
+      voidReturnTimer: 0
+    };
+    this.returnSnapshot = null;
+    this.unlockedMaps = new Set(DEFAULT_UNLOCKED_MAPS);
+    this.defeatedBosses = new Set();
+    this.kills = 0;
+    this.vaalSouls = 40;
+    this.net.clearSessionRelations();
+    this.recomputeStats();
+    this.travelToMap('verdant_expanse', { ...NORMAL_MAP_MOD }, false);
+  }
+
+  startGame() {
+    this.audio.unlock();
+    this.started = true;
+    this.dead = false;
+    this.pvpProtectTimer = 5.0;
+    this.announceTerritory(getTerritoryAt(this.world, this.player.x, this.player.y));
+    this.onStateChange();
+  }
+
+  setTouchMove(x: number, y: number) {
+    this.touchMoveVec.x = x;
+    this.touchMoveVec.y = y;
+  }
+
+  adjustZoomBy(delta: number) {
+    this.targetZoom = Math.max(0.65, Math.min(2.0, +(this.targetZoom + delta).toFixed(2)));
+    this.zoomDisplayTimer = 1.6;
+  }
+
+  respondSocialRequest(reqId: string, accepted: boolean) {
+    const idx = this.pendingRequests.findIndex((r) => r.id === reqId);
+    if (idx === -1) return;
+    const [req] = this.pendingRequests.splice(idx, 1);
+    this.net.respondRequest(req, accepted);
+    this.onRequestsChange([...this.pendingRequests]);
+  }
+
+  // ================= Trading System & Punishment =================
+  private syncTradeOffer() {
+    if (!this.activeTrade) return;
+    if (this.activeTrade.myOffer.agreed && this.activeTrade.theirOffer.agreed) {
+      this.activeTrade.status = 'countdown';
+      this.activeTrade.countdown = 3.0;
+    } else {
+      this.activeTrade.status = 'open';
+      this.activeTrade.countdown = null;
+    }
+    this.net.broadcastTradeUpdate(this.activeTrade.partnerId, this.activeTrade.tradeId, this.activeTrade.myOffer);
+    this.onTradeChange({ ...this.activeTrade });
+  }
+
+  tradeAddItem(itemId: string) {
+    if (!this.activeTrade || this.activeTrade.status === 'countdown') return;
+    const it = this.inventory.find((i) => i.id === itemId);
+    if (!it || this.activeTrade.myOffer.items.some((x) => x.id === itemId)) return;
+    this.activeTrade.myOffer.items.push(it);
+    this.activeTrade.myOffer.agreed = false;
+    this.syncTradeOffer();
+  }
+
+  tradeRemoveItem(itemId: string) {
+    if (!this.activeTrade || this.activeTrade.status === 'countdown') return;
+    this.activeTrade.myOffer.items = this.activeTrade.myOffer.items.filter((x) => x.id !== itemId);
+    this.activeTrade.myOffer.agreed = false;
+    this.syncTradeOffer();
+  }
+
+  tradeSetCurrency(curr: CurrencyType, amount: number) {
+    if (!this.activeTrade || this.activeTrade.status === 'countdown') return;
+    const max = this.currency[curr] || 0;
+    this.activeTrade.myOffer.currency[curr] = Math.max(0, Math.min(max, Math.floor(amount || 0)));
+    this.activeTrade.myOffer.agreed = false;
+    this.syncTradeOffer();
+  }
+
+  tradeToggleAgree() {
+    if (!this.activeTrade) return;
+    this.activeTrade.myOffer.agreed = !this.activeTrade.myOffer.agreed;
+    this.syncTradeOffer();
+  }
+
+  tradeCancel() {
+    if (!this.activeTrade) return;
+    const duringCountdown = this.activeTrade.status === 'countdown';
+    this.net.broadcastTradeCancel(this.activeTrade.partnerId, this.activeTrade.tradeId, duringCountdown);
+    this.activeTrade = null;
+    this.onTradeChange(null);
+
+    if (duringCountdown) {
+      this.tradeCancelCount += 1;
+      if (this.tradeCancelCount >= 5) {
+        this.tradeBanRemainingSec = 1800; // 30 minutes persisted in cloud (only ticks down while playing!)
+        this.onToast('TRADE BANNED 30m: Cancelled mid-countdown 5 times!', 'unique');
+      } else {
+        this.tradeBanRemainingSec = Math.max(this.tradeBanRemainingSec, 60); // 1 minute timeout
+        this.onToast(`Trade Timeout (1m): Cancelled during countdown (${this.tradeCancelCount}/5 before 30m ban).`, 'unique');
+      }
+      this.saveGame();
+    } else {
+      this.onToast('Trade cancelled.');
+    }
+  }
+
+  private completeTrade() {
+    if (!this.activeTrade) return;
+    const t = this.activeTrade;
+    // Remove my offered items & currency
+    const offeredIds = new Set(t.myOffer.items.map((x) => x.id));
+    this.inventory = this.inventory.filter((it) => !offeredIds.has(it.id));
+    (['transmutation', 'alchemy', 'chaos'] as CurrencyType[]).forEach((c) => {
+      this.currency[c] = Math.max(0, this.currency[c] - (t.myOffer.currency[c] || 0));
+      this.currency[c] += t.theirOffer.currency[c] || 0;
+    });
+    // Receive their offered items
+    for (const it of t.theirOffer.items) this.inventory.push(it);
+    this.activeTrade = null;
+    this.tradeSuccessTimer = 1.0;
+    this.onTradeChange(null);
+    this.onTradeSuccess();
+    this.audio.playLoot('unique');
+    this.saveGame();
+    this.onStateChange();
+  }
+
+  // ================= PvP & Inventory Drop Penalty Helpers =================
+  private dropInventoryPercentage(pct: number, reason: string, persistToWorldDrops = false): WorldDropPayloadItem[] {
+    const droppedPayload: WorldDropPayloadItem[] = [];
+    // Unstackable items
+    const itemDropCount = Math.floor(this.inventory.length * pct);
+    for (let i = 0; i < itemDropCount && this.inventory.length > 0; i++) {
+      const idx = Math.floor(Math.random() * this.inventory.length);
+      const [item] = this.inventory.splice(idx, 1);
+      droppedPayload.push({ kind: 'item', item });
+      if (!persistToWorldDrops) {
+        this.groundLoot.push({
+          id: this.nextEntityId++, kind: 'item',
+          x: this.player.x + (Math.random() - 0.5) * 26, y: this.player.y + (Math.random() - 0.5) * 20,
+          z: 5, vz: 60, vx: 0, vy: 0, item, label: item.name,
+          color: item.rarity === 'unique' ? '#ef7f32' : item.rarity === 'rare' ? '#f5d76e' : '#e2e8f0',
+          beamColor: '#ef4444', life: 120, landedTimer: 0
+        });
+      }
+    }
+    // Stackable currency
+    (['transmutation', 'alchemy', 'chaos'] as CurrencyType[]).forEach((c) => {
+      const dropAmt = Math.floor((this.currency[c] || 0) * pct);
+      if (dropAmt > 0) {
+        this.currency[c] -= dropAmt;
+        droppedPayload.push({ kind: 'currency', currency: c, amount: dropAmt });
+        if (!persistToWorldDrops) {
+          this.groundLoot.push({
+            id: this.nextEntityId++, kind: 'currency',
+            x: this.player.x + (Math.random() - 0.5) * 26, y: this.player.y + (Math.random() - 0.5) * 20,
+            z: 5, vz: 60, vx: 0, vy: 0, currency: c, amount: dropAmt,
+            label: `${dropAmt}× ${CURRENCY_INFO[c].short}`, color: '#e0be7c', life: 120, landedTimer: 0
+          });
+        }
+      }
+    });
+    if (droppedPayload.length > 0) {
+      this.onToast(`Dropped ${Math.round(pct * 100)}% of inventory (${reason}).`, 'unique');
+    }
+    return droppedPayload;
+  }
+
+  private handleIncomingPvpHit(fromId: string, fromName: string, dmg: number, mutual: boolean) {
+    if (this.dead || this.pvpProtectTimer > 0) return;
+    if (this.net.allies.has(fromId)) return; // Allies can never hurt each other
+    const p = this.net.remotePlayers.get(fromId);
+    if (this.net.teamId && p?.teamId === this.net.teamId) return; // Teammates never hurt each other
+
+    this.inPvpCombatTimer = 15; // Mid-fight combat-log timer!
+    this.player.hp -= dmg;
+    this.player.hitFlash = 0.16;
+    this.spawnFloat(this.player.x, this.player.y - 20, `-${dmg} PvP`, '#ff4d6d', 1.1);
+    this.burstParticles(this.player.x, this.player.y - 6, '#ff3355', 6);
+    this.audio.playHit(true);
+
+    if (this.player.hp <= 0) {
+      this.player.hp = 0;
+      this.dead = true;
+      this.inPvpCombatTimer = 0;
+      const pct = mutual ? 0.15 : 0.10; // 10% one-way flag, 15% mutual flag!
+      this.dropInventoryPercentage(pct, mutual ? 'Mutual PvP Defeat' : `Slain by ${fromName}`);
+      this.net.broadcastDeathUnflag();
+      this.onDeath(Math.round(this.xp * 0.1));
+      this.xp = Math.max(0, Math.round(this.xp * 0.9));
+      this.saveGame();
+    }
+  }
+
+  canPickupLoot(l: GroundLoot): { ok: boolean; reason?: string } {
+    const now = Date.now();
+    if (!l.protectedUntil || now >= l.protectedUntil) return { ok: true };
+    const leftSec = Math.ceil((l.protectedUntil - now) / 1000);
+    if (l.isBossDrop) {
+      // Boss drops: shared across ALL members of the killing team! Foreign players blocked!
+      const isMyTeam =
+        l.ownerId === this.net.userId ||
+        (!!l.ownerTeamId && l.ownerTeamId === this.net.teamId);
+      if (isMyTeam) return { ok: true };
+      return { ok: false, reason: `Team Protected (${leftSec}s)` };
+    }
+    // Normal mob drops: teammates blocked for 10s; foreign players CAN take immediately!
+    const isTeammate =
+      l.ownerId !== this.net.userId &&
+      !!l.ownerTeamId &&
+      l.ownerTeamId === this.net.teamId;
+    if (isTeammate) {
+      return { ok: false, reason: `${l.ownerName}'s Loot (${leftSec}s)` };
+    }
+    return { ok: true };
+  }
+
+  xpNeededForLevel(lv: number): number {
+    return Math.round(80 + (lv - 1) * 55 + Math.pow(lv - 1, 1.45) * 20);
+  }
+
+  recomputeStats() {
+    const prevMaxHp = this.player.maxHp || 100;
+    const prevMaxMana = this.player.maxMana || 60;
+    const s: ComputedStats = {
+      maxHp: 100 + (this.level - 1) * 14, maxMana: 60 + (this.level - 1) * 6,
+      physDmg: 8 + (this.level - 1) * 2, fireDmg: 0, coldDmg: 0, lightDmg: 0,
+      attackSpeed: 0, critChance: 8, moveSpeed: 0, armor: 10, eleResist: 0,
+      lifeOnKill: 2, itemRarity: 0, manaRegen: 5, lifeRegen: 1.5, extraProj: 0,
+      aoeScale: 0, cooldownRed: 0, lifeLeech: 0, vaalChargeRate: 0
+    };
+    for (const item of Object.values(this.equipped)) {
+      if (!item) continue;
+      s[item.implicit.stat] += item.implicit.value;
+      for (const a of item.affixes) s[a.stat] += a.value;
+    }
+    for (const nid of this.allocatedPassives) {
+      const node = PASSIVE_MAP[nid];
+      if (!node) continue;
+      for (const [k, v] of Object.entries(node.stats)) {
+        if (typeof v === 'number') s[k as keyof ComputedStats] += v;
+      }
+    }
+    this.stats = s;
+    this.player.maxHp = Math.round(s.maxHp);
+    this.player.maxMana = Math.round(s.maxMana);
+    if (this.player.hp >= prevMaxHp) this.player.hp = this.player.maxHp;
+    else this.player.hp = Math.min(this.player.maxHp, this.player.hp + Math.max(0, this.player.maxHp - prevMaxHp));
+    if (this.player.mana >= prevMaxMana) this.player.mana = this.player.maxMana;
+    else this.player.mana = Math.min(this.player.maxMana, this.player.mana);
+  }
+
+  // Exact duplicate check for auto-magnet exclusion
+  isExactDuplicateInInventory(item: EquipmentItem): boolean {
+    const keyOf = (it: EquipmentItem) => {
+      const affs = [...it.affixes]
+        .map((a) => `${a.stat}:${a.value}`)
+        .sort()
+        .join('|');
+      return `${it.name}|${it.baseName}|${it.rarity}|${it.slot}|${it.implicit.stat}:${it.implicit.value}|${affs}`;
+    };
+    const target = keyOf(item);
+    return this.inventory.some((inv) => keyOf(inv) === target);
+  }
+
+  // ================= Void Breach Portal System =================
+  private rollNextVoidTimer(): number {
+    const choices = [600, 900, 1200]; // 10, 15, or 20 minutes
+    return choices[Math.floor(Math.random() * choices.length)];
+  }
+
+  triggerVoidBreach(forceCostChaos = false): boolean {
+    if (this.voidState.inVoidRealm) {
+      this.onToast('Already inside the Void Sanctum!', 'void');
+      return false;
+    }
+    if (this.voidState.activePortal) {
+      this.onToast('A Void Breach Portal is already active on the minimap!', 'void');
+      return false;
+    }
+    if (forceCostChaos) {
+      if (this.currency.chaos < 1) {
+        this.onToast('Requires 1 Chaos Orb to tear open a Void Breach.');
+        return false;
+      }
+      this.currency.chaos -= 1;
+    }
+    // Find random walkable tile within 160–340px of player
+    let px = this.player.x + 96;
+    let py = this.player.y;
+    for (let i = 0; i < 40; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const dist = 120 + Math.random() * 200;
+      const tx = Math.floor((this.player.x + Math.cos(a) * dist) / 16);
+      const ty = Math.floor((this.player.y + Math.sin(a) * dist) / 16);
+      if (isTileWalkable(this.world, tx, ty) && this.world.tiles[ty * this.world.width + tx] !== 'bridge') {
+        px = tx * 16 + 8;
+        py = ty * 16 + 8;
+        break;
+      }
+    }
+    const propId = this.nextEntityId++;
+    this.world.props.push({
+      id: propId,
+      type: 'void_breach_portal',
+      x: px,
+      y: py,
+      solid: false,
+      radius: 12,
+      variant: 0,
+      territory: getTerritoryAt(this.world, px, py),
+      glowColor: '#d94fff',
+      glowRadius: 88
+    });
+    this.voidState.activePortal = { x: px, y: py, remaining: 30, propId };
+    this.voidState.nextSpawnTimer = this.rollNextVoidTimer();
+    this.audio.playVoidRift();
+    this.addShake(0.32, 3.2);
+    this.burstParticles(px, py - 8, '#d957ff', 28);
+    this.onToast('⚡ VOID BREACH OPENED! Check the flashing purple icon on the Minimap! (30s)', 'void');
+    this.onStateChange();
+    return true;
+  }
+
+  enterVoidSanctum() {
+    if (!this.voidState.activePortal || this.voidState.inVoidRealm) return;
+    // Remove portal prop from overworld before snapshotting
+    this.world.props = this.world.props.filter((p) => p.id !== this.voidState.activePortal!.propId);
+    this.returnSnapshot = { world: this.world, x: this.player.x, y: this.player.y };
+    this.voidState.activePortal = null;
+    this.voidState.inVoidRealm = true;
+    this.voidState.voidReturnTimer = 0;
+
+    const mod = rollMapModifier('rare');
+    this.world = generateVoidSanctum(Date.now() % 999999, mod, this.level);
+    this.projectiles = [];
+    this.telegraphs = [];
+    this.lightningArcs = [];
+    this.groundLoot = [];
+    this.afterimages = [];
+    this.particles = [];
+    this.activeBoss = null;
+    this.placePlayerAtSpawn();
+    this.repositionSummonsNearPlayer();
+    this.audio.setScale('phrygian');
+    this.audio.playVoidRift();
+    this.pvpProtectTimer = 5.0;
+    this.net.joinMap('void_sanctum');
+    this.announceTerritory('void_sanctum_arena');
+    this.onToast('PULLED INTO THE CO-OP VOID SANCTUM! Defeat Azathul to return!', 'void');
+    this.onStateChange();
+  }
+
+  private returnFromVoidSanctum() {
+    if (!this.returnSnapshot) return;
+    const snap = this.returnSnapshot;
+    this.returnSnapshot = null;
+    this.voidState.inVoidRealm = false;
+    this.voidState.voidReturnTimer = 0;
+    this.world = snap.world;
+    this.player.x = snap.x;
+    this.player.y = snap.y;
+    this.pvpProtectTimer = 5.0;
+    this.projectiles = [];
+    this.telegraphs = [];
+    this.lightningArcs = [];
+    this.groundLoot = [];
+    this.afterimages = [];
+    this.activeBoss = null;
+    this.repositionSummonsNearPlayer();
+    this.camX = this.player.x - this.logicalW / 2;
+    this.camY = this.player.y - this.logicalH / 2;
+    this.audio.setScale(MAPS[this.world.id].musicScale);
+    this.audio.playVoidRift();
+    this.net.joinMap(this.world.id);
+    this.loadMapWorldDrops(this.world.id);
+    this.burstParticles(this.player.x, this.player.y - 8, '#c96bff', 24);
+    this.announceTerritory(getTerritoryAt(this.world, this.player.x, this.player.y));
+    this.onToast('Returned safely from the Void Sanctum!', 'unique');
+    this.saveGame();
+    this.onStateChange();
+  }
+
+  private repositionSummonsNearPlayer() {
+    this.summonUnits.forEach((u, i) => {
+      const a = (i / Math.max(1, this.summonUnits.length)) * Math.PI * 2;
+      u.x = this.player.x + Math.cos(a) * 20;
+      u.y = this.player.y + Math.sin(a) * 20;
+    });
+  }
+
+  travelToMap(mapId: MapId, modifier?: MapModifier, announce = true) {
+    if (this.voidState.inVoidRealm) {
+      this.onToast('Cannot leave the Void Sanctum until Azathul is defeated!', 'void');
+      return;
+    }
+    const mod = modifier ?? { ...NORMAL_MAP_MOD };
+    const seed = Math.floor(Math.random() * 999999) + MAPS[mapId].order * 10000;
+    this.world = generateWorld(mapId, seed, mod);
+    this.voidState.activePortal = null;
+    this.projectiles = [];
+    this.telegraphs = [];
+    this.lightningArcs = [];
+    this.groundLoot = [];
+    this.floatingTexts = [];
+    this.afterimages = [];
+    this.particles = [];
+    this.activeBoss = null;
+    this.placePlayerAtSpawn();
+    this.repositionSummonsNearPlayer();
+    this.player.hp = this.player.maxHp;
+    this.player.mana = this.player.maxMana;
+    this.dead = false;
+    this.pvpProtectTimer = 5.0; // 5s PvPvE protection entering any map!
+    this.seedAmbientParticles();
+    this.audio.setScale(MAPS[mapId].musicScale);
+    this.audio.setBossMusic(null);
+    this.net.joinMap(mapId);
+    this.loadMapWorldDrops(mapId);
+    const tid = getTerritoryAt(this.world, this.player.x, this.player.y);
+    this.lastTerritory = tid;
+    this.recordTerritoryDiscovery(tid);
+    if (announce) {
+      this.announceTerritory(tid);
+      this.onToast(`Entered ${MAPS[mapId].name} (${mod.name})`, mod.rarity === 'rare' ? 'rare' : undefined);
+    }
+    this.saveGame();
+    this.onStateChange();
+  }
+
+  rollNextModifier(rarity: 'normal' | 'magic' | 'rare'): MapModifier {
+    return rollMapModifier(rarity);
+  }
+
+  placePlayerAtSpawn() {
+    this.player.x = this.world.spawnX;
+    this.player.y = this.world.spawnY;
+    this.camX = this.player.x - this.logicalW / 2;
+    this.camY = this.player.y - this.logicalH / 2;
+    this.revealFog();
+  }
+
+  respawnAtWaystone() {
+    this.dead = false;
+    this.placePlayerAtSpawn();
+    this.repositionSummonsNearPlayer();
+    this.player.hp = this.player.maxHp;
+    this.player.mana = this.player.maxMana;
+    this.player.iFrames = 1.6;
+    this.pvpProtectTimer = 5.0;
+    this.flasks.forEach((f) => (f.charges = f.max));
+    this.onToast(this.voidState.inVoidRealm ? 'Revived at Sanctum Entry — defeat Azathul!' : 'Revived at Waystone', 'level');
+  }
+
+  private recordTerritoryDiscovery(tid: TerritoryId) {
+    if (!this.discoveredTerritories.has(tid)) {
+      this.discoveredTerritories.add(tid);
+      this.advanceQuest('discover_territories', undefined, this.discoveredTerritories.size);
+    }
+  }
+
+  private advanceQuest(kind: (typeof QUESTS)[number]['kind'], mapId?: MapId, absoluteVal?: number) {
+    for (const q of QUESTS) {
+      const st = this.quests[q.id];
+      if (!st || st.claimed || q.kind !== kind) continue;
+      if (q.mapId && q.mapId !== mapId) continue;
+      const wasDone = st.progress >= q.target;
+      if (absoluteVal !== undefined) st.progress = Math.min(q.target, Math.max(st.progress, absoluteVal));
+      else st.progress = Math.min(q.target, st.progress + 1);
+      if (!wasDone && st.progress >= q.target) {
+        this.audio.playLevelUp();
+        this.onToast(`Quest Complete: ${q.title}! Press [J] to claim!`, 'level');
+      }
+    }
+  }
+
+  claimQuest(id: string) {
+    const q = QUESTS.find((x) => x.id === id);
+    const st = this.quests[id];
+    if (!q || !st || st.claimed || st.progress < q.target) return;
+    st.claimed = true;
+    this.gainXp(q.xpReward);
+    if (q.passivePoints) this.unspentPassives += q.passivePoints;
+    if (q.currencyRewards) {
+      for (const [k, v] of Object.entries(q.currencyRewards)) {
+        if (v) this.currency[k as CurrencyType] += v;
+      }
+    }
+    if (q.itemReward) {
+      this.inventory.push(generateItem(Math.max(this.level, 1), q.itemReward.rarity, q.itemReward.slot));
+    }
+    this.audio.playLoot('unique');
+    this.onToast(`Claimed: ${q.title} (${q.rewardText})`, 'unique');
+    this.saveGame();
+    this.onStateChange();
+  }
+
+  private announceTerritory(tid: TerritoryId) {
+    const tDef = TERRITORIES[tid];
+    const mDef = MAPS[tDef.mapId];
+    const lvText =
+      tDef.levelRange[0] === tDef.levelRange[1]
+        ? `LV. ${tDef.levelRange[0]} BOSS`
+        : `LV. ${tDef.levelRange[0]}–${tDef.levelRange[1]}`;
+    this.onTerritoryEnter(tDef.name, `${mDef.name.toUpperCase()} • ${lvText}`);
+  }
+
+  private bindEvents() {
+    window.addEventListener('resize', this.handleResize);
+    window.addEventListener('beforeunload', () => {
+      if (this.net.online && this.inPvpCombatTimer > 0 && !this.dead && this.accessToken) {
+        // Combat-log penalty: die on spot & drop 5% random inventory into persistent world_drops!
+        const dropped = this.dropInventoryPercentage(0.05, 'Combat Log Penalty', true);
+        sendCombatLogDrop(
+          this.accessToken,
+          this.world.id,
+          this.player.x,
+          this.player.y,
+          this.net.username,
+          dropped,
+          this.buildSaveObject()
+        );
+      }
+      this.net.broadcastLeave();
+    });
+    window.addEventListener('keydown', (e) => {
+      const k = e.key.toLowerCase();
+      if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
+      this.keys.add(k);
+      if (!this.started || this.dead || this.paused) return;
+
+      if (k === '1') this.useFlask(0);
+      else if (k === '2') this.useFlask(1);
+      else if (k === '3') this.useFlask(2);
+      else if (k === '4') this.castSummonSlot(0);
+      else if (k === '5') this.castSummonSlot(1);
+      else if (k === '6') this.castSummonSlot(2);
+      else if (k === '7') this.castSummonSlot(3);
+      else if (k === 'shift' || k === ' ') this.castSkill('whirling_dash');
+      else if (k === 'q') this.castSkill('arc_shot');
+      else if (k === 'e') this.castSkill('rain_of_arrows');
+      else if (k === 'r') this.castSkill('vaal_tempest');
+      else if (k === 'f') this.interactNearest();
+    });
+    window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
+    this.canvas.addEventListener('mousemove', (e) => {
+      const rect = this.canvas.getBoundingClientRect();
+      this.mouse.sx = ((e.clientX - rect.left) / rect.width) * this.logicalW;
+      this.mouse.sy = ((e.clientY - rect.top) / rect.height) * this.logicalH;
+    });
+    this.canvas.addEventListener(
+      'wheel',
+      (e) => {
+        if (this.paused) return;
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 0.14 : -0.14;
+        this.targetZoom = Math.max(0.65, Math.min(2.0, +(this.targetZoom + delta).toFixed(2)));
+        this.zoomDisplayTimer = 1.6;
+      },
+      { passive: false }
+    );
+    this.canvas.addEventListener('mousedown', (e) => {
+      this.audio.unlock();
+      if (!this.started || this.dead || this.paused) return;
+      if (e.button === 0) {
+        if (this.hoveredLoot && Math.hypot(this.hoveredLoot.x - this.player.x, this.hoveredLoot.y - this.player.y) < 120) {
+          this.pickupLoot(this.hoveredLoot);
+          return;
+        }
+        this.mouse.downL = true;
+      }
+      if (e.button === 2) {
+        // Check if right-clicking a remote player to open Social/PvP/Trade context menu!
+        const hitPeer = this.getRemotePlayerAtWorld(this.mouse.wx, this.mouse.wy);
+        if (hitPeer) {
+          this.onRemotePlayerContext(hitPeer, e.clientX, e.clientY);
+          return;
+        }
+        this.mouse.downR = true;
+        this.castSkill('arc_shot');
+      }
+    });
+    window.addEventListener('mouseup', (e) => {
+      if (e.button === 0) this.mouse.downL = false;
+      if (e.button === 2) this.mouse.downR = false;
+    });
+    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  getRemotePlayerAtWorld(wx: number, wy: number): RemotePlayer | null {
+    for (const p of this.net.remotePlayers.values()) {
+      if (Math.hypot(p.x - wx, p.y - 10 - wy) <= 16) return p;
+    }
+    return null;
+  }
+
+  handleResize = () => {
+    this.cssW = Math.max(320, window.innerWidth);
+    this.cssH = Math.max(240, window.innerHeight);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    this.overlayCanvas.width = Math.round(this.cssW * dpr);
+    this.overlayCanvas.height = Math.round(this.cssH * dpr);
+    this.overlayCanvas.style.width = `${this.cssW}px`;
+    this.overlayCanvas.style.height = `${this.cssH}px`;
+    this.octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.applyLogicalSize();
+  };
+
+  private applyLogicalSize() {
+    const aspect = Math.max(1.2, Math.min(2.35, this.cssW / Math.max(1, this.cssH)));
+    const nextH = Math.round(this.baseLogicalH / this.currentZoom);
+    const nextW = Math.round(nextH * aspect);
+    if (this.canvas.width !== nextW || this.canvas.height !== nextH) {
+      this.logicalH = nextH;
+      this.logicalW = nextW;
+      this.canvas.width = nextW;
+      this.canvas.height = nextH;
+      this.ctx.imageSmoothingEnabled = false;
+    }
+  }
+
+  // ================= RPG Actions =================
+  equipItem(itemId: string) {
+    const idx = this.inventory.findIndex((i) => i.id === itemId);
+    if (idx === -1) return;
+    const item = this.inventory[idx];
+    const prev = this.equipped[item.slot];
+    this.inventory.splice(idx, 1);
+    if (prev) this.inventory.push(prev);
+    this.equipped[item.slot] = item;
+    this.recomputeStats();
+    this.audio.playClick();
+    this.saveGame();
+    this.onStateChange();
+  }
+
+  unequipSlot(slot: EquipSlot) {
+    const item = this.equipped[slot];
+    if (!item) return;
+    delete this.equipped[slot];
+    this.inventory.push(item);
+    this.recomputeStats();
+    this.audio.playClick();
+    this.saveGame();
+    this.onStateChange();
+  }
+
+  salvageItem(itemId: string) {
+    const idx = this.inventory.findIndex((i) => i.id === itemId);
+    if (idx === -1) return;
+    const [item] = this.inventory.splice(idx, 1);
+    if (item.rarity === 'unique' || item.rarity === 'rare') {
+      this.currency.chaos += 1;
+      this.onToast(`Salvaged ${item.name} → +1 Chaos Orb`, 'rare');
+    } else {
+      this.currency.transmutation += 1;
+      this.onToast(`Salvaged ${item.name} → +1 Transmute`);
+    }
+    this.audio.playLoot('currency');
+    this.saveGame();
+    this.onStateChange();
+  }
+
+  salvageAllNormals() {
+    let count = 0;
+    this.inventory = this.inventory.filter((it) => {
+      if (it.rarity === 'normal') { count += 1; return false; }
+      return true;
+    });
+    if (count > 0) {
+      this.currency.transmutation += count;
+      this.audio.playLoot('currency');
+      this.onToast(`Salvaged ${count} Normal items → +${count} Transmute`);
+      this.saveGame();
+      this.onStateChange();
+    } else {
+      this.onToast('No Normal items in backpack.');
+    }
+  }
+
+  useCurrencyOnItem(curr: CurrencyType, itemId: string): { ok: boolean; msg: string } {
+    if (this.currency[curr] <= 0) return { ok: false, msg: 'None remaining.' };
+    const item = this.inventory.find((i) => i.id === itemId) ?? Object.values(this.equipped).find((i) => i?.id === itemId);
+    if (!item) return { ok: false, msg: 'Item not found.' };
+    const res = applyCurrencyToItem(item, curr);
+    if (res.ok) {
+      this.currency[curr] -= 1;
+      this.recomputeStats();
+      this.audio.playLoot(curr === 'chaos' ? 'unique' : 'rare');
+      this.onToast(res.msg, curr === 'chaos' ? 'rare' : undefined);
+      this.saveGame();
+      this.onStateChange();
+    }
+    return res;
+  }
+
+  allocatePassive(id: string): boolean {
+    if (this.unspentPassives <= 0 || !canAllocateNode(id, this.allocatedPassives)) return false;
+    this.allocatedPassives.add(id);
+    this.unspentPassives -= 1;
+    this.recomputeStats();
+    this.audio.playLevelUp();
+    this.onToast(`Allocated ${PASSIVE_MAP[id].name}`, 'level');
+    this.saveGame();
+    this.onStateChange();
+    return true;
+  }
+
+  respecPassives() {
+    if (this.allocatedPassives.size <= 1) return;
+    const refunded = this.allocatedPassives.size - 1;
+    this.allocatedPassives = new Set(['origin']);
+    this.unspentPassives += refunded;
+    this.recomputeStats();
+    this.audio.playClick();
+    this.onToast(`Refunded ${refunded} passive points`);
+    this.saveGame();
+    this.onStateChange();
+  }
+
+  socketGem(skillId: SkillId, gemId: SupportGemId): boolean {
+    const slot = this.skillSlots[skillId];
+    const def = SKILLS[skillId];
+    const gem = SUPPORT_GEMS[gemId];
+    if (!gem.appliesTo.includes(skillId)) { this.onToast(`${gem.name} cannot support ${def.name}`); return false; }
+    if (slot.gems.length >= def.maxSockets) { this.onToast(`${def.name} sockets are full`); return false; }
+    if (slot.gems.includes(gemId)) { this.onToast(`${gem.shortTag} already linked`); return false; }
+    const idx = this.gemStash.indexOf(gemId);
+    if (idx === -1) return false;
+    this.gemStash.splice(idx, 1);
+    slot.gems.push(gemId);
+    this.audio.playLoot('gem');
+    this.onToast(`Linked ${gem.shortTag} → ${def.name}`);
+    this.saveGame();
+    this.onStateChange();
+    return true;
+  }
+
+  unsocketGem(skillId: SkillId, gemId: SupportGemId) {
+    const slot = this.skillSlots[skillId];
+    const idx = slot.gems.indexOf(gemId);
+    if (idx === -1) return;
+    slot.gems.splice(idx, 1);
+    this.gemStash.push(gemId);
+    this.audio.playClick();
+    this.saveGame();
+    this.onStateChange();
+  }
+
+  // ================= Summoning Skills =================
+  equipSummon(id: SummonSkillId, slotIndex?: number) {
+    if (!this.summonLevels[id]) return;
+    // Remove if already in another slot
+    for (let i = 0; i < 4; i++) if (this.equippedSummons[i] === id) this.equippedSummons[i] = null;
+    const idx = slotIndex ?? this.equippedSummons.findIndex((s) => s === null);
+    this.equippedSummons[idx >= 0 ? idx : 0] = id;
+    this.audio.playClick();
+    this.saveGame();
+    this.onStateChange();
+  }
+
+  castSummonSlot(slotIdx: number) {
+    const sid = this.equippedSummons[slotIdx];
+    if (!sid) {
+      this.onToast(`Slot ${slotIdx + 4} empty — Press [U] to equip a Summon Skill`);
+      return;
+    }
+    this.castSummon(sid);
+  }
+
+  castSummon(id: SummonSkillId) {
+    if (this.dead || !this.started) return;
+    const lv = this.summonLevels[id];
+    if (!lv) return;
+    const def = SUMMON_SKILLS[id];
+    if (this.summonCooldowns[id] > 0) return;
+    if (this.player.mana < def.manaCost) {
+      this.onToast(`Not enough Mana (${def.manaCost} MP)`);
+      return;
+    }
+    this.player.mana -= def.manaCost;
+    this.summonCooldowns[id] = def.cooldown * Math.max(0.55, 1 - this.stats.cooldownRed / 100);
+
+    // Replace existing minions of this exact summon skill
+    this.summonUnits = this.summonUnits.filter((u) => u.skillId !== id);
+    const st = getSummonStats(id, lv);
+    for (let i = 0; i < st.count; i++) {
+      const a = (i / st.count) * Math.PI * 2;
+      this.summonUnits.push({
+        id: this.nextEntityId++,
+        skillId: id,
+        level: lv,
+        x: this.player.x + Math.cos(a) * 24,
+        y: this.player.y + Math.sin(a) * 24,
+        vx: 0,
+        vy: 0,
+        hp: st.maxHp,
+        maxHp: st.maxHp,
+        damage: st.damage,
+        speed: def.speed,
+        attackRange: def.attackRange,
+        attackCooldown: def.attackCooldown,
+        attackTimer: 0.15,
+        specialTimer: 1.5,
+        facing: 1,
+        anim: Math.random() * 5,
+        hitFlash: 0,
+        orbitAngle: a
+      });
+    }
+    this.audio.playSummon();
+    this.burstParticles(this.player.x, this.player.y - 6, def.color, 20);
+    this.onToast(`Summoned ${st.count}× ${def.name} (Lv.${lv})!`, 'summon');
+  }
+
+  private grantSummonSkill(id: SummonSkillId) {
+    const def = SUMMON_SKILLS[id];
+    const prev = this.summonLevels[id] ?? 0;
+    const next = prev + 1;
+    this.summonLevels[id] = next;
+    this.advanceQuest('obtain_summon');
+
+    if (prev === 0) {
+      const empty = this.equippedSummons.findIndex((s) => s === null);
+      if (empty >= 0) this.equippedSummons[empty] = id;
+      this.onToast(`NEW SUMMON SKILL: ${def.name} (Lv.1)! [Key ${empty >= 0 ? empty + 4 : 'U'}]`, 'summon');
+    } else {
+      const st = getSummonStats(id, next);
+      this.onToast(`${def.name} LEVELED UP → Lv.${next} (${st.count} units)!`, 'summon');
+    }
+    this.audio.playLoot('summon');
+    this.saveGame();
+    this.onStateChange();
+  }
+
+  useFlask(idx: number) {
+    const f = this.flasks[idx];
+    if (!f || f.charges <= 0) return;
+    if (idx === 0) {
+      if (this.player.hp >= this.player.maxHp) return;
+      const heal = Math.round(this.player.maxHp * 0.45);
+      this.player.hp = Math.min(this.player.maxHp, this.player.hp + heal);
+      this.spawnFloat(this.player.x, this.player.y - 20, `+${heal}`, '#6eff8f', 1.1);
+    } else if (idx === 1) {
+      if (this.player.mana >= this.player.maxMana) return;
+      const gain = Math.round(this.player.maxMana * 0.65);
+      this.player.mana = Math.min(this.player.maxMana, this.player.mana + gain);
+      this.spawnFloat(this.player.x, this.player.y - 20, `+${gain} MP`, '#66b8ff', 1);
+    } else {
+      this.addBuff('quicksilver', 'Quicksilver', 4.5, '#ffd966');
+    }
+    f.charges -= 1;
+    this.audio.playFlask();
+    this.burstParticles(this.player.x, this.player.y - 6, idx === 0 ? '#5ef27c' : idx === 1 ? '#61b8ff' : '#ffe47d', 8);
+  }
+
+  private addBuff(id: ActiveBuff['id'], label: string, duration: number, color: string) {
+    const existing = this.buffs.find((b) => b.id === id);
+    if (existing) existing.remaining = Math.max(existing.remaining, duration);
+    else this.buffs.push({ id, label, remaining: duration, color });
+  }
+
+  private hasBuff(id: ActiveBuff['id']): boolean {
+    return this.buffs.some((b) => b.id === id);
+  }
+
+  private rollPlayerDamage(mult = 1): { damage: number; crit: boolean; fire: number; cold: boolean; light: number } {
+    const base = this.stats.physDmg + this.stats.fireDmg + this.stats.coldDmg + this.stats.lightDmg;
+    const spread = 0.88 + Math.random() * 0.24;
+    const crit = Math.random() * 100 < this.stats.critChance;
+    const dmg = Math.max(1, Math.round(base * mult * spread * (crit ? 1.75 : 1)));
+    return { damage: dmg, crit, fire: this.stats.fireDmg, cold: this.stats.coldDmg > 0, light: this.stats.lightDmg };
+  }
+
+  castSkill(skillId: SkillId) {
+    if (this.dead || !this.started) return;
+    const slot = this.skillSlots[skillId];
+    const def = SKILLS[skillId];
+    if (slot.cooldown > 0) return;
+
+    const gems = slot.gems;
+    let manaMult = 1;
+    for (const g of gems) manaMult *= SUPPORT_GEMS[g].manaMult;
+    const manaCost = Math.round(def.manaCost * manaMult);
+
+    if (def.isVaal) {
+      if (this.vaalSouls < (def.vaalCost ?? 100)) {
+        this.onToast(`Need ${def.vaalCost ?? 100} Vaal Souls (${Math.floor(this.vaalSouls)}/100)`);
+        return;
+      }
+      this.vaalSouls = 0;
+    } else if (this.player.mana < manaCost) return;
+    else this.player.mana -= manaCost;
+
+    const haste = gems.includes('faster_attacks') ? 0.78 : 1;
+    const cdr = Math.max(0.55, 1 - this.stats.cooldownRed / 100);
+    const aspd = Math.max(0.45, 1 / (1 + this.stats.attackSpeed / 100 + (this.hasBuff('haste') ? 0.25 : 0)));
+    slot.cooldown = (skillId === 'split_arrow' ? def.baseCooldown * aspd : def.baseCooldown * cdr) * haste;
+
+    const dx = this.mouse.wx - this.player.x;
+    const dy = this.mouse.wy - (this.player.y - 6);
+    const angle = Math.atan2(dy, dx);
+    if (Math.abs(dx) > Math.abs(dy)) this.player.facing = dx < 0 ? 1 : 2;
+    else this.player.facing = dy < 0 ? 3 : 0;
+
+    const addFire = gems.includes('added_fire') ? 1 : 0;
+    const addCold = gems.includes('hypothermia');
+    const lifeLeech = gems.includes('life_leech') ? 0.05 : this.stats.lifeLeech / 100;
+    const conc = gems.includes('conc_area') ? 1.4 : 1;
+    const extraProj = (gems.includes('gmp') ? 2 : 0) + Math.floor(this.stats.extraProj);
+
+    if (skillId === 'split_arrow') {
+      this.player.attackRecoil = 0.12;
+      const count = 1 + extraProj;
+      const spreadStep = count > 1 ? 0.14 : 0;
+      for (let i = 0; i < count; i++) {
+        const a = angle + (i - (count - 1) / 2) * spreadStep;
+        const r = this.rollPlayerDamage(1 + (addFire ? 0.35 : 0));
+        this.projectiles.push({
+          id: this.nextEntityId++, fromPlayer: true, kind: addFire ? 'fire_arrow' : 'arrow',
+          x: this.player.x + Math.cos(a) * 8, y: this.player.y - 6 + Math.sin(a) * 8,
+          vx: Math.cos(a) * 245, vy: Math.sin(a) * 245,
+          damage: r.damage, crit: r.crit, life: 0.72, maxLife: 0.72, radius: 4,
+          color: addFire ? '#ff9944' : addCold || r.cold ? '#88ddff' : '#fff0b3',
+          hitIds: new Set(), forkLeft: gems.includes('fork') ? 1 : 0, chainLeft: gems.includes('chain') ? 2 : 0,
+          addFire: addFire + (r.fire > 0 ? 0.5 : 0), addCold: addCold || r.cold, lifeLeech, pierce: 0
+        });
+      }
+      this.audio.playBow();
+    } else if (skillId === 'arc_shot') {
+      const jumps = 3 + (gems.includes('chain') ? 2 : 0);
+      const hitSet = new Set<number>();
+      let ox = this.player.x, oy = this.player.y - 8, hitAny = false;
+      for (let j = 0; j < jumps; j++) {
+        let best: Enemy | null = null, bestD = 165;
+        for (const e of this.world.enemies) {
+          if (e.dead || hitSet.has(e.id)) continue;
+          const d = Math.hypot(e.x - ox, e.y - oy);
+          if (d < bestD) { bestD = d; best = e; }
+        }
+        if (!best) {
+          if (j === 0) this.spawnLightningArc(ox, oy, ox + Math.cos(angle) * 90, oy + Math.sin(angle) * 90, '#78dbff');
+          break;
+        }
+        hitAny = true; hitSet.add(best.id);
+        this.spawnLightningArc(ox, oy, best.x, best.y - 6, addFire ? '#ffaa55' : addCold ? '#9eeeff' : '#78dbff');
+        const r = this.rollPlayerDamage(1.35 * conc + (addFire ? 0.35 : 0));
+        this.damageEnemy(best, r.damage, r.crit, addFire > 0, addCold, lifeLeech, true);
+        ox = best.x; oy = best.y - 6;
+      }
+      this.audio.playArc();
+      if (hitAny) this.addShake(0.08, 1.5);
+    } else if (skillId === 'whirling_dash') {
+      let mx = this.touchMoveVec.x, my = this.touchMoveVec.y;
+      if (this.keys.has('w') || this.keys.has('arrowup')) my -= 1;
+      if (this.keys.has('s') || this.keys.has('arrowdown')) my += 1;
+      if (this.keys.has('a') || this.keys.has('arrowleft')) mx -= 1;
+      if (this.keys.has('d') || this.keys.has('arrowright')) mx += 1;
+      const dAng = mx !== 0 || my !== 0 ? Math.atan2(my, mx) : angle;
+      this.player.dashTimer = 0.2;
+      this.player.dashVx = Math.cos(dAng) * 285;
+      this.player.dashVy = Math.sin(dAng) * 285;
+      this.player.iFrames = 0.32;
+      this.audio.playDash();
+      const shockR = 42 * (1 + this.stats.aoeScale / 100);
+      for (const e of this.world.enemies) {
+        if (e.dead) continue;
+        if (Math.hypot(e.x - this.player.x, e.y - this.player.y) <= shockR) {
+          const r = this.rollPlayerDamage(0.95 * conc);
+          this.damageEnemy(e, r.damage, r.crit, false, addCold, lifeLeech, false);
+        }
+      }
+      this.burstParticles(this.player.x, this.player.y - 4, '#a3e4ff', 10);
+    } else if (skillId === 'rain_of_arrows') {
+      const tx = this.player.x + Math.cos(angle) * Math.min(130, Math.hypot(dx, dy));
+      const ty = this.player.y + Math.sin(angle) * Math.min(130, Math.hypot(dx, dy));
+      const rad = (44 + (gems.includes('conc_area') ? 14 : 0)) * (1 + this.stats.aoeScale / 100);
+      const r = this.rollPlayerDamage(1.85 * conc + (addFire ? 0.45 : 0));
+      this.telegraphs.push({
+        id: this.nextEntityId++, kind: 'rain_arrows', x: tx, y: ty, radius: rad,
+        timer: 0, duration: 0.42, color: addFire ? '#ff8b3d' : '#f5d76e', damage: r.damage, fromPlayer: true
+      });
+      this.audio.playRain();
+    } else if (skillId === 'vaal_tempest') {
+      this.tempestTimer = 5.2; this.tempestFireTimer = 0;
+      this.addBuff('tempest', 'Vaal Tempest', 5.2, '#ff8e42');
+      this.addShake(0.22, 3); this.audio.playVaal();
+      this.burstParticles(this.player.x, this.player.y - 8, '#ffb85c', 22);
+      this.onToast('VAAL TEMPEST UNLEASHED!', 'unique');
+    }
+  }
+
+  private spawnLightningArc(x0: number, y0: number, x1: number, y1: number, color: string) {
+    const pts: { x: number; y: number }[] = [{ x: x0, y: y0 }];
+    for (let i = 1; i < 5; i++) {
+      const t = i / 5;
+      pts.push({ x: x0 + (x1 - x0) * t + (Math.random() - 0.5) * 12, y: y0 + (y1 - y0) * t + (Math.random() - 0.5) * 12 });
+    }
+    pts.push({ x: x1, y: y1 });
+    this.lightningArcs.push({ points: pts, color, life: 0.16, maxLife: 0.16 });
+  }
+
+  private interactNearest() {
+    let bestLoot: GroundLoot | null = null, bestLD = 42;
+    for (const l of this.groundLoot) {
+      const d = Math.hypot(l.x - this.player.x, l.y - this.player.y);
+      if (d < bestLD) { bestLD = d; bestLoot = l; }
+    }
+    if (bestLoot) { this.pickupLoot(bestLoot); return; }
+
+    for (const p of this.world.props) {
+      const d = Math.hypot(p.x - this.player.x, p.y - this.player.y);
+      if (d > 38) continue;
+      if (p.type === 'void_breach_portal') { this.enterVoidSanctum(); return; }
+      if (p.type === 'map_portal') { this.onOpenPortalModal(); return; }
+      if (p.type === 'chest' && !p.used) {
+        p.used = true;
+        this.audio.playLoot('rare');
+        this.burstParticles(p.x, p.y - 6, '#ffe066', 14);
+        this.dropLootAt(p.x, p.y, this.level + (MAPS[this.world.id].levelRange[0] - 1) * 0.5, 2, true);
+        return;
+      }
+      if (p.type.startsWith('shrine_') && !p.used) {
+        p.used = true;
+        this.audio.playLevelUp();
+        if (p.type === 'shrine_regen') { this.addBuff('regen', 'Rejuvenation', 14, '#5ef27c'); this.player.hp = this.player.maxHp; this.onToast('Shrine of Life: Full heal + Regen!', 'level'); }
+        else if (p.type === 'shrine_haste') { this.addBuff('haste', 'Haste Shrine', 14, '#66b8ff'); this.onToast('Shrine of Haste: +25% Speed!', 'level'); }
+        else { this.addBuff('fortune', 'Fortune Shrine', 18, '#ffd966'); this.onToast('Shrine of Fortune: +60% Item Rarity!', 'rare'); }
+        this.burstParticles(p.x, p.y - 10, p.glowColor ?? '#fff', 18);
+        return;
+      }
+    }
+  }
+
+  private pickupLoot(l: GroundLoot) {
+    const idx = this.groundLoot.indexOf(l);
+    if (idx === -1) return;
+    const elig = this.canPickupLoot(l);
+    if (!elig.ok) {
+      this.onToast(elig.reason || 'Loot protected.');
+      return;
+    }
+    if (l.worldDropId && this.net.online) {
+      // Atomic claim in Supabase so two players can't duplicate a combat-log drop
+      const wid = l.worldDropId;
+      this.groundLoot = this.groundLoot.filter((x) => x.worldDropId !== wid);
+      claimWorldDrop(wid, this.net.userId).then((won) => {
+        if (won) {
+          if (l.kind === 'item' && l.item) this.inventory.push(l.item);
+          if (l.kind === 'currency' && l.currency) this.currency[l.currency] += l.amount ?? 1;
+          this.onToast(`Picked up ${l.label}`, 'rare');
+          this.saveGame();
+        } else {
+          this.onToast('Another player already grabbed that drop.');
+        }
+      });
+      return;
+    }
+    if (l.kind === 'summon_skill' && l.summonId) {
+      this.groundLoot.splice(idx, 1);
+      this.grantSummonSkill(l.summonId);
+      return;
+    }
+    if (l.kind === 'item' && l.item) {
+      // Unlimited inventory!
+      this.inventory.push(l.item);
+      this.groundLoot.splice(idx, 1);
+      this.audio.playClick();
+      this.spawnFloat(this.player.x, this.player.y - 24, `+ ${l.item.name}`, l.color, 0.9);
+    } else if (l.kind === 'currency' && l.currency) {
+      this.currency[l.currency] += l.amount ?? 1;
+      this.groundLoot.splice(idx, 1);
+      this.audio.playLoot('currency');
+      this.spawnFloat(l.x, l.y - 10, `+${l.amount ?? 1} ${CURRENCY_INFO[l.currency].short}`, '#f0cf86', 0.9);
+    } else if (l.kind === 'gem' && l.gemId) {
+      this.gemStash.push(l.gemId);
+      this.groundLoot.splice(idx, 1);
+      this.audio.playLoot('gem');
+      this.onToast(`Found Gem: ${SUPPORT_GEMS[l.gemId].name}`);
+    } else if (l.kind === 'hp_globe') {
+      const heal = Math.round(this.player.maxHp * 0.25);
+      this.player.hp = Math.min(this.player.maxHp, this.player.hp + heal);
+      this.groundLoot.splice(idx, 1);
+      this.spawnFloat(this.player.x, this.player.y - 18, `+${heal}`, '#6eff8f', 0.9);
+    } else if (l.kind === 'mana_globe') {
+      const gain = Math.round(this.player.maxMana * 0.35);
+      this.player.mana = Math.min(this.player.maxMana, this.player.mana + gain);
+      this.groundLoot.splice(idx, 1);
+    }
+    this.saveGame();
+    this.onStateChange();
+  }
+
+  private dropSummonTomeAt(x: number, y: number) {
+    const sid = SUMMON_ORDER[Math.floor(Math.random() * SUMMON_ORDER.length)];
+    const def = SUMMON_SKILLS[sid];
+    const a = Math.random() * Math.PI * 2;
+    this.groundLoot.push({
+      id: this.nextEntityId++, kind: 'summon_skill',
+      x, y, z: 6, vz: 84, vx: Math.cos(a) * 28, vy: Math.sin(a) * 28,
+      summonId: sid, label: `Tome: ${def.name}`, color: def.color, beamColor: def.color,
+      life: 90, landedTimer: 0
+    });
+    this.audio.playLoot('summon');
+  }
+
+  private dropLootAt(x: number, y: number, lv: number, count = 1, guaranteedRare = false, isBossDrop = false) {
+    const itemLv = Math.max(1, Math.round(lv));
+    const rarityBonus = (this.stats.itemRarity + (this.hasBuff('fortune') ? 60 : 0)) / 100;
+    const mapR = this.world.modifier.rarityMult;
+    const droppedItemsForTeam: EquipmentItem[] = [];
+    const protectMs = isBossDrop ? 20000 : 10000;
+
+    for (let i = 0; i < count; i++) {
+      const roll = Math.random();
+      let item: EquipmentItem;
+      if (guaranteedRare && i === 0) item = generateItem(itemLv, Math.random() < 0.2 * mapR ? 'unique' : 'rare');
+      else if (roll < 0.055 * (1 + rarityBonus * 0.5) * mapR) item = generateItem(itemLv, 'unique');
+      else if (roll < 0.25 * (1 + rarityBonus * 0.5) * mapR) item = generateItem(itemLv, 'rare');
+      else if (roll < 0.65) item = generateItem(itemLv, 'magic');
+      else item = generateItem(itemLv, 'normal');
+
+      droppedItemsForTeam.push(item);
+      const a = Math.random() * Math.PI * 2;
+      const color =
+        item.rarity === 'unique' ? '#ef7f32' : item.rarity === 'rare' ? '#f5d76e' : item.rarity === 'magic' ? '#7ca4ff' : '#e2e8f0';
+      const beam = item.rarity === 'unique' ? '#ff7b29' : item.rarity === 'rare' ? '#ffe066' : undefined;
+      this.groundLoot.push({
+        id: this.nextEntityId++, kind: 'item',
+        x, y, z: 4, vz: 68 + Math.random() * 26,
+        vx: Math.cos(a) * (24 + Math.random() * 18), vy: Math.sin(a) * (24 + Math.random() * 18),
+        item, label: item.name, color, beamColor: beam, life: 75, landedTimer: 0,
+        ownerId: this.net.userId, ownerTeamId: this.net.teamId, ownerName: this.net.username,
+        isBossDrop, protectedUntil: Date.now() + protectMs
+      });
+      this.audio.playLoot(item.rarity);
+    }
+
+    if (isBossDrop && this.net.online && this.net.teamId && droppedItemsForTeam.length > 0) {
+      this.net.broadcastBossDrop(x, y, itemLv, droppedItemsForTeam);
+    }
+
+    if (guaranteedRare || Math.random() < 0.36 * mapR) {
+      const cr = Math.random();
+      const curr: CurrencyType = cr < 0.18 ? 'chaos' : cr < 0.46 ? 'alchemy' : 'transmutation';
+      const a = Math.random() * Math.PI * 2;
+      this.groundLoot.push({
+        id: this.nextEntityId++, kind: 'currency',
+        x, y, z: 4, vz: 62, vx: Math.cos(a) * 26, vy: Math.sin(a) * 26,
+        currency: curr, amount: 1, label: CURRENCY_INFO[curr].short,
+        color: '#e0be7c', beamColor: curr === 'chaos' ? '#e8c468' : undefined, life: 75, landedTimer: 0
+      });
+    }
+
+    if (Math.random() < (guaranteedRare ? 0.42 : 0.08)) {
+      const gemId = ALL_SUPPORT_GEM_IDS[Math.floor(Math.random() * ALL_SUPPORT_GEM_IDS.length)];
+      const a = Math.random() * Math.PI * 2;
+      this.groundLoot.push({
+        id: this.nextEntityId++, kind: 'gem',
+        x, y, z: 4, vz: 72, vx: Math.cos(a) * 28, vy: Math.sin(a) * 28,
+        gemId, label: `${SUPPORT_GEMS[gemId].shortTag} Gem`, color: '#48d1b5', beamColor: '#48d1b5', life: 75, landedTimer: 0
+      });
+    }
+  }
+
+  private damageEnemy(
+    e: Enemy,
+    dmg: number,
+    crit: boolean,
+    ignite: boolean,
+    chill: boolean,
+    lifeLeech: number,
+    shock: boolean,
+    poison = false,
+    sourceSummon?: SummonUnit
+  ) {
+    if (e.dead) return;
+    const mod = e.shockTimer > 0 ? 1.2 : 1;
+    const finalDmg = Math.max(1, Math.round(dmg * mod));
+    e.hp -= finalDmg;
+    e.hitFlash = 0.12;
+    if (ignite) { e.igniteTimer = 3; e.igniteDps = Math.max(e.igniteDps, finalDmg * 0.28); }
+    if (chill) e.chillTimer = 2.6;
+    if (shock) e.shockTimer = 2.2;
+    if (poison) { e.poisonTimer = 3.5; e.poisonDps = Math.max(e.poisonDps ?? 0, finalDmg * 0.25); }
+    if (lifeLeech > 0) {
+      if (sourceSummon) {
+        sourceSummon.hp = Math.min(sourceSummon.maxHp, sourceSummon.hp + finalDmg * lifeLeech);
+        this.burstParticles(sourceSummon.x, sourceSummon.y - 6, '#ff4d6d', 2);
+      } else {
+        this.player.hp = Math.min(this.player.maxHp, this.player.hp + finalDmg * lifeLeech);
+      }
+    }
+    this.spawnFloat(
+      e.x + (Math.random() - 0.5) * 10, e.y - e.radius - 10,
+      crit ? `${finalDmg}!` : `${finalDmg}`,
+      crit ? '#ffdf5e' : sourceSummon ? SUMMON_SKILLS[sourceSummon.skillId].accentColor : '#ffffff',
+      crit ? 1.25 : 0.9
+    );
+    this.burstParticles(e.x, e.y - 6, crit ? '#ffe066' : ignite ? '#ff8833' : chill ? '#8be8ff' : '#d6e3f0', crit ? 6 : 3);
+    this.audio.playHit(crit);
+    if (e.hp <= 0) this.killEnemy(e);
+  }
+
+  private killEnemy(e: Enemy) {
+    e.dead = true;
+    this.kills += 1;
+    const isElite = e.rarity === 'elite_boss';
+    const isMini = e.rarity === 'miniboss';
+
+    const xpGain = Math.round(
+      (22 + e.level * 12) *
+        (isElite ? 16 : isMini ? 7 : e.rarity === 'rare' ? 3.5 : e.rarity === 'magic' ? 1.8 : 1) *
+        this.world.modifier.xpMult
+    );
+    this.gainXp(xpGain);
+
+    // Quest progress
+    this.advanceQuest('kill_map', this.world.id);
+    if (isMini) this.advanceQuest('kill_miniboss', this.world.id);
+    if (isElite) {
+      if (this.world.id === 'void_sanctum') this.advanceQuest('void_boss', 'void_sanctum');
+      else this.advanceQuest('kill_elite', this.world.id);
+    }
+
+    this.player.hp = Math.min(this.player.maxHp, this.player.hp + this.stats.lifeOnKill);
+    const soulGain = (isElite ? 45 : isMini ? 24 : e.rarity === 'rare' ? 16 : 6) * (1 + this.stats.vaalChargeRate / 100);
+    this.vaalSouls = Math.min(100, this.vaalSouls + soulGain);
+    if (Math.random() < (e.rarity === 'normal' ? 0.3 : 0.72)) {
+      const f = this.flasks[Math.floor(Math.random() * this.flasks.length)];
+      f.charges = Math.min(f.max, f.charges + 1);
+    }
+
+    // Summoning Skill Drop Chance: 10% from normal bosses (miniboss), 20% from elite bosses!
+    if (isMini && Math.random() < 0.1) this.dropSummonTomeAt(e.x, e.y);
+    if (isElite && Math.random() < 0.2) this.dropSummonTomeAt(e.x, e.y);
+
+    if (isElite) {
+      this.world.bossDefeated = true;
+      this.activeBoss = null;
+      this.dropLootAt(e.x, e.y, e.level + 2, this.world.id === 'void_sanctum' ? 6 : 5, true, true);
+      this.addShake(0.35, 4);
+      this.burstParticles(e.x, e.y - 10, '#ffd452', 32);
+      this.audio.playLevelUp();
+
+      if (this.world.id === 'void_sanctum') {
+        this.currency.chaos += 3;
+        this.voidState.voidReturnTimer = 4.2;
+        this.onToast('AZATHUL DEFEATED! Returning to your realm in 4s...', 'void');
+      } else {
+        this.defeatedBosses.add(this.world.id);
+        const orderIdx = MAP_ORDER.indexOf(this.world.id);
+        const nextMap = MAP_ORDER[orderIdx + 1];
+        if (nextMap && MAPS[nextMap].saga === MAPS[this.world.id].saga && !this.unlockedMaps.has(nextMap)) {
+          this.unlockedMaps.add(nextMap);
+          this.onToast(`ATLAS UNLOCKED: ${MAPS[nextMap].name}!`, 'unique');
+        }
+        this.world.props.push({
+          id: this.nextEntityId++, type: 'map_portal', x: e.x, y: e.y - 26,
+          solid: true, radius: 10, variant: 0, territory: e.territory, glowColor: '#5fd4ff', glowRadius: 72
+        });
+        if (this.world.id === 'frostveil_reach') this.onVictory();
+        else this.onToast(`${e.name} SLAIN! Portal opened!`, 'unique');
+      }
+      this.saveGame();
+      this.onStateChange();
+    } else if (isMini) {
+      this.dropLootAt(e.x, e.y, e.level + 1, 3, true, true);
+      this.addShake(0.22, 2.5);
+      this.audio.playLoot('rare');
+      this.onToast(`Defeated Boss: ${e.name}!`, 'rare');
+    } else if (e.rarity === 'rare') {
+      this.dropLootAt(e.x, e.y, e.level, 2, true);
+    } else if (e.rarity === 'magic') {
+      if (Math.random() < 0.72) this.dropLootAt(e.x, e.y, e.level, 1);
+    } else if (Math.random() < 0.36) {
+      this.dropLootAt(e.x, e.y, e.level, 1);
+    }
+
+    if (Math.random() < 0.24) {
+      this.groundLoot.push({
+        id: this.nextEntityId++, kind: Math.random() < 0.65 ? 'hp_globe' : 'mana_globe',
+        x: e.x, y: e.y, z: 4, vz: 50, vx: (Math.random() - 0.5) * 20, vy: (Math.random() - 0.5) * 20,
+        label: '', color: '#5ef27c', life: 22, landedTimer: 0
+      });
+    }
+    this.burstParticles(e.x, e.y - 4, isMini || e.rarity === 'rare' ? '#f5d76e' : '#a8e09e', 10);
+  }
+
+  private gainXp(amount: number) {
+    this.xp += amount;
+    let needed = this.xpNeededForLevel(this.level);
+    while (this.xp >= needed) {
+      this.xp -= needed;
+      this.level += 1;
+      this.unspentPassives += 1;
+      this.recomputeStats();
+      this.player.hp = this.player.maxHp;
+      this.player.mana = this.player.maxMana;
+      this.audio.playLevelUp();
+      this.burstParticles(this.player.x, this.player.y - 8, '#ffe678', 22);
+      this.spawnFloat(this.player.x, this.player.y - 26, `LEVEL ${this.level}!`, '#ffe678', 1.35);
+      this.onToast(`Reached Level ${this.level}! +1 Passive Point`, 'level');
+      needed = this.xpNeededForLevel(this.level);
+      this.saveGame();
+      this.onStateChange();
+    }
+  }
+
+  private damagePlayer(raw: number) {
+    if (this.player.iFrames > 0 || this.pvpProtectTimer > 0 || this.dead) return;
+    const armorMit = this.stats.armor / (this.stats.armor + 110);
+    const resMit = Math.min(0.65, this.stats.eleResist / 100);
+    const mitigated = Math.max(1, Math.round(raw * (1 - armorMit * 0.65 - resMit * 0.25)));
+    this.player.hp -= mitigated;
+    this.player.hitFlash = 0.16;
+    this.player.iFrames = 0.42;
+    this.addShake(0.12, 2.2);
+    this.spawnFloat(this.player.x, this.player.y - 20, `-${mitigated}`, '#ff6666', 1.05);
+    this.burstParticles(this.player.x, this.player.y - 6, '#e04242', 8);
+    if (this.player.hp <= 0) {
+      this.player.hp = 0; this.dead = true;
+      const lost = Math.round(this.xp * 0.1);
+      this.xp = Math.max(0, this.xp - lost);
+      this.onDeath(lost);
+      this.saveGame();
+    }
+  }
+
+  private addShake(dur: number, mag: number) {
+    this.shakeTime = Math.max(this.shakeTime, dur);
+    this.shakeMag = Math.max(this.shakeMag, mag);
+  }
+
+  private spawnFloat(x: number, y: number, text: string, color: string, scale = 1) {
+    this.floatingTexts.push({ x, y, vy: -26, text, color, life: 0.92, maxLife: 0.92, scale });
+  }
+
+  private burstParticles(x: number, y: number, color: string, count: number) {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 22 + Math.random() * 58;
+      this.particles.push({
+        x, y, vx: Math.cos(a) * spd, vy: Math.sin(a) * spd - 14,
+        size: Math.random() < 0.4 ? 2 : 1, color,
+        life: 0.28 + Math.random() * 0.3, maxLife: 0.58, gravity: 75, glow: true
+      });
+    }
+  }
+
+  private seedAmbientParticles() {
+    for (let i = 0; i < 40; i++) {
+      this.spawnAmbientParticle(this.camX + Math.random() * this.logicalW, this.camY + Math.random() * this.logicalH);
+    }
+  }
+
+  private spawnAmbientParticle(x: number, y: number) {
+    const tDef = TERRITORIES[getTerritoryAt(this.world, x, y)];
+    if (tDef.ambientType === 'none') return;
+    let vx = (Math.random() - 0.5) * 14;
+    let vy = (Math.random() - 0.5) * 10;
+    if (tDef.ambientType === 'ember') vy = -14 - Math.random() * 14;
+    if (tDef.ambientType === 'snow') { vx = -10 + Math.random() * 6; vy = 16 + Math.random() * 12; }
+    if (tDef.ambientType === 'void_mote') vy = -6 - Math.random() * 8;
+    this.particles.push({
+      x, y, vx, vy, size: tDef.ambientType === 'snow' ? 1 : Math.random() < 0.4 ? 2 : 1,
+      color: tDef.ambientColor, life: 2.2 + Math.random() * 2.5, maxLife: 4.7, glow: tDef.ambientType !== 'snow', ambient: true
+    });
+  }
+
+  private resolveSolidMove(x: number, y: number, dx: number, dy: number, radius: number): { x: number; y: number } {
+    const canStand = (nx: number, ny: number) => {
+      const ts = this.world.tileSize;
+      for (const [sx, sy] of [
+        [nx - radius, ny - radius * 0.4], [nx + radius, ny - radius * 0.4],
+        [nx - radius, ny + radius * 0.5], [nx + radius, ny + radius * 0.5]
+      ]) {
+        if (!isTileWalkable(this.world, Math.floor(sx / ts), Math.floor(sy / ts))) return false;
+      }
+      for (const p of this.world.props) {
+        if (!p.solid) continue;
+        if (Math.hypot(p.x - nx, p.y - ny) < p.radius + radius * 0.7) return false;
+      }
+      return true;
+    };
+    let rx = x, ry = y;
+    if (canStand(x + dx, y)) rx = x + dx;
+    if (canStand(rx, y + dy)) ry = y + dy;
+    return { x: rx, y: ry };
+  }
+
+  private revealFog() {
+    const ts = this.world.tileSize;
+    const ptx = Math.floor(this.player.x / ts), pty = Math.floor(this.player.y / ts);
+    for (let dy = -10; dy <= 10; dy++) {
+      for (let dx = -10; dx <= 10; dx++) {
+        if (dx * dx + dy * dy > 100) continue;
+        const tx = ptx + dx, ty = pty + dy;
+        if (tx >= 0 && ty >= 0 && tx < this.world.width && ty < this.world.height) {
+          this.world.explored[ty * this.world.width + tx] = 1;
+        }
+      }
+    }
+  }
+
+  // ================= Loop =================
+  private loop = (ts: number) => {
+    const dt = Math.min(0.05, (ts - this.lastTs) / 1000);
+    this.lastTs = ts;
+    this.time += dt;
+
+    // Smooth scrollwheel zoom interpolation even when viewing world
+    if (Math.abs(this.targetZoom - this.currentZoom) > 0.002) {
+      this.currentZoom += (this.targetZoom - this.currentZoom) * Math.min(1, dt * 12);
+      this.applyLogicalSize();
+    }
+    if (this.zoomDisplayTimer > 0) this.zoomDisplayTimer = Math.max(0, this.zoomDisplayTimer - dt);
+
+    if (!this.paused) this.update(dt);
+    this.render();
+
+    this.hudEmitTimer += dt;
+    if (this.hudEmitTimer >= 0.08) {
+      this.hudEmitTimer = 0;
+      this.emitHud();
+    }
+    this.rafId = requestAnimationFrame(this.loop);
+  };
+
+  private update(dt: number) {
+    // Camera smoothly centered
+    const targetCamX = this.player.x - this.logicalW / 2;
+    const targetCamY = this.player.y - this.logicalH / 2;
+    this.camX += (targetCamX - this.camX) * Math.min(1, dt * 8.5);
+    this.camY += (targetCamY - this.camY) * Math.min(1, dt * 8.5);
+    this.camX = Math.max(0, Math.min(Math.max(0, this.world.width * 16 - this.logicalW), this.camX));
+    this.camY = Math.max(0, Math.min(Math.max(0, this.world.height * 16 - this.logicalH), this.camY));
+    this.mouse.wx = this.mouse.sx + this.camX;
+    this.mouse.wy = this.mouse.sy + this.camY;
+
+    if (this.shakeTime > 0) this.shakeTime = Math.max(0, this.shakeTime - dt);
+
+    // Ambient particles & drifting tree leaves
+    this.ambientTimer += dt;
+    if (this.ambientTimer > 0.14) {
+      this.ambientTimer = 0;
+      this.spawnAmbientParticle(this.camX + Math.random() * this.logicalW, this.camY + Math.random() * this.logicalH);
+    }
+    this.leafTimer += dt;
+    if (this.leafTimer > 0.55) {
+      this.leafTimer = 0;
+      const visTrees = this.world.props.filter(
+        (p) => (p.type === 'oak' || p.type === 'conifer' || p.type === 'frost_pine') &&
+               p.x > this.camX && p.x < this.camX + this.logicalW && p.y > this.camY && p.y < this.camY + this.logicalH
+      );
+      if (visTrees.length > 0) {
+        const tree = visTrees[Math.floor(Math.random() * visTrees.length)];
+        const col = tree.type === 'oak' ? '#8ea847' : tree.type === 'frost_pine' ? '#dff2ff' : '#3d6e55';
+        this.particles.push({
+          x: tree.x + (Math.random() - 0.5) * 16, y: tree.y - 20 + Math.random() * 8,
+          vx: 10 + Math.random() * 8, vy: 8 + Math.random() * 6, size: 2, color: col,
+          life: 2.2, maxLife: 2.2, leaf: true, rot: Math.random() * 6, rotSpd: (Math.random() - 0.5) * 5
+        });
+      }
+    }
+
+    // Alive neutral pets (breathing, hopping, pecking, grazing)
+    for (const c of this.world.critters) {
+      c.breathPhase += dt * (c.kind === 'cow' ? 2.2 : 4.2);
+      if (c.hopZ > 0 || c.hopVz > 0) {
+        c.hopVz -= 130 * dt; c.hopZ += c.hopVz * dt;
+        if (c.hopZ <= 0) { c.hopZ = 0; c.hopVz = 0; }
+      }
+      c.timer -= dt;
+      if (c.timer <= 0) {
+        c.timer = 1.4 + Math.random() * 2.6;
+        const r = Math.random();
+        if (r < 0.35) { c.state = 'idle'; c.vx = 0; c.vy = 0; }
+        else if (r < 0.62 && (c.kind === 'cow' || c.kind === 'chicken')) {
+          c.state = c.kind === 'cow' ? 'graze' : 'peck'; c.vx = 0; c.vy = 0;
+        } else {
+          const a = Math.random() * Math.PI * 2;
+          const spd = c.kind === 'cow' ? 9 : c.kind === 'rabbit' ? 26 : 16;
+          c.vx = Math.cos(a) * spd; c.vy = Math.sin(a) * spd;
+          c.facing = c.vx < 0 ? -1 : 1;
+          c.state = c.kind === 'rabbit' ? 'hop' : 'walk';
+          if (c.kind === 'rabbit') c.hopVz = 38;
+        }
+      }
+      if (c.state === 'walk' || c.state === 'hop') {
+        const res = this.resolveSolidMove(c.x, c.y, c.vx * dt, c.vy * dt, 4);
+        c.x = res.x; c.y = res.y;
+        c.anim += dt * 7;
+        if (c.kind === 'rabbit' && c.hopZ === 0 && Math.random() < 0.05) c.hopVz = 32;
+      }
+    }
+
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.life -= dt;
+      if (p.life <= 0) { this.particles.splice(i, 1); continue; }
+      p.x += p.vx * dt + (p.leaf ? Math.sin(this.time * 4 + p.rot!) * 8 * dt : 0);
+      p.y += p.vy * dt;
+      if (p.gravity) p.vy += p.gravity * dt;
+      if (p.rot !== undefined && p.rotSpd !== undefined) p.rot += p.rotSpd * dt;
+    }
+
+    if (!this.started || this.dead) return;
+
+    // Void Breach Portal countdown & automatic return
+    if (this.voidState.inVoidRealm) {
+      if (this.voidState.voidReturnTimer > 0) {
+        this.voidState.voidReturnTimer -= dt;
+        if (this.voidState.voidReturnTimer <= 0) {
+          this.returnFromVoidSanctum();
+          return;
+        }
+      }
+    } else if (this.voidState.activePortal) {
+      this.voidState.activePortal.remaining -= dt;
+      const dist = Math.hypot(this.player.x - this.voidState.activePortal.x, this.player.y - this.voidState.activePortal.y);
+      if (dist < 22) {
+        this.enterVoidSanctum();
+        return;
+      }
+      if (this.voidState.activePortal.remaining <= 0) {
+        const pid = this.voidState.activePortal.propId;
+        this.world.props = this.world.props.filter((p) => p.id !== pid);
+        this.voidState.activePortal = null;
+        this.onToast('The Void Breach Portal sealed itself.', 'void');
+      }
+    } else {
+      this.voidState.nextSpawnTimer -= dt;
+      if (this.voidState.nextSpawnTimer <= 0) {
+        this.triggerVoidBreach(false);
+      }
+    }
+
+    // Cooldowns, regen & live status timers (trade ban ONLY ticks down while playing!)
+    this.pvpProtectTimer = Math.max(0, this.pvpProtectTimer - dt);
+    this.inPvpCombatTimer = Math.max(0, this.inPvpCombatTimer - dt);
+    this.tradeSuccessTimer = Math.max(0, this.tradeSuccessTimer - dt);
+    if (this.tradeBanRemainingSec > 0) {
+      const prev = Math.ceil(this.tradeBanRemainingSec);
+      this.tradeBanRemainingSec = Math.max(0, this.tradeBanRemainingSec - dt);
+      if (this.tradeBanRemainingSec === 0 && prev > 0) {
+        this.tradeCancelCount = 0;
+        this.onToast('Trade timeout expired — trading unlocked!', 'level');
+        this.saveGame();
+      }
+    }
+    // Periodic cloud save so trade ban progress persists reliably
+    if (this.net.online) {
+      this.cloudSaveTimer += dt;
+      if (this.cloudSaveTimer >= 15) { this.cloudSaveTimer = 0; this.saveGame(); }
+    }
+    // Social request 15s timers
+    let reqChanged = false;
+    for (let i = this.pendingRequests.length - 1; i >= 0; i--) {
+      this.pendingRequests[i].remaining -= dt;
+      if (this.pendingRequests[i].remaining <= 0) {
+        this.pendingRequests.splice(i, 1);
+        reqChanged = true;
+      }
+    }
+    if (reqChanged) this.onRequestsChange([...this.pendingRequests]);
+    // Trade 3s countdown
+    if (this.activeTrade && this.activeTrade.status === 'countdown' && this.activeTrade.countdown !== null) {
+      this.activeTrade.countdown -= dt;
+      if (this.activeTrade.countdown <= 0) this.completeTrade();
+      else this.onTradeChange({ ...this.activeTrade });
+    }
+    // Interpolate remote players & broadcast own position
+    this.net.updateRemoteInterpolation(dt);
+    this.net.broadcastPos({
+      x: this.player.x, y: this.player.y, facing: this.player.facing,
+      moving: Math.hypot(this.player.vx, this.player.vy) > 5,
+      hp: Math.round(this.player.hp), maxHp: this.player.maxHp, level: this.level,
+      pvpProtected: this.pvpProtectTimer > 0, alive: !this.dead
+    });
+
+    for (const s of SKILL_ORDER) this.skillSlots[s].cooldown = Math.max(0, this.skillSlots[s].cooldown - dt);
+    for (const sid of SUMMON_ORDER) this.summonCooldowns[sid] = Math.max(0, this.summonCooldowns[sid] - dt);
+    for (let i = this.buffs.length - 1; i >= 0; i--) {
+      this.buffs[i].remaining -= dt;
+      if (this.buffs[i].remaining <= 0) this.buffs.splice(i, 1);
+    }
+    this.player.iFrames = Math.max(0, this.player.iFrames - dt);
+    this.player.hitFlash = Math.max(0, this.player.hitFlash - dt);
+    this.player.attackRecoil = Math.max(0, this.player.attackRecoil - dt);
+
+    const regenMult = this.hasBuff('regen') ? 4.5 : 1;
+    this.player.hp = Math.min(this.player.maxHp, this.player.hp + this.stats.lifeRegen * regenMult * dt);
+    this.player.mana = Math.min(this.player.maxMana, this.player.mana + this.stats.manaRegen * dt);
+
+    // Player movement with dust & smooth directional facing
+    if (this.player.dashTimer > 0) {
+      this.player.dashTimer -= dt;
+      const res = this.resolveSolidMove(this.player.x, this.player.y, this.player.dashVx * dt, this.player.dashVy * dt, 5);
+      this.player.x = res.x; this.player.y = res.y;
+      this.afterimages.push({ x: this.player.x, y: this.player.y, facing: this.player.facing, life: 0.18, maxLife: 0.18 });
+    } else {
+      let mx = this.touchMoveVec.x, my = this.touchMoveVec.y;
+      if (this.keys.has('w') || this.keys.has('arrowup')) my -= 1;
+      if (this.keys.has('s') || this.keys.has('arrowdown')) my += 1;
+      if (this.keys.has('a') || this.keys.has('arrowleft')) mx -= 1;
+      if (this.keys.has('d') || this.keys.has('arrowright')) mx += 1;
+      if (mx !== 0 || my !== 0) {
+        const len = Math.hypot(mx, my); mx /= len; my /= len;
+        const speed = 84 * (1 + this.stats.moveSpeed / 100 + (this.hasBuff('quicksilver') ? 0.38 : 0) + (this.hasBuff('haste') ? 0.25 : 0));
+        this.player.vx = mx * speed; this.player.vy = my * speed;
+        const res = this.resolveSolidMove(this.player.x, this.player.y, this.player.vx * dt, this.player.vy * dt, 5);
+        this.player.x = res.x; this.player.y = res.y;
+        this.player.anim += dt * 11;
+        if (Math.abs(mx) > Math.abs(my)) this.player.facing = mx < 0 ? 1 : 2;
+        else this.player.facing = my < 0 ? 3 : 0;
+        this.player.stepDustTimer -= dt;
+        if (this.player.stepDustTimer <= 0) {
+          this.player.stepDustTimer = 0.22;
+          this.particles.push({ x: this.player.x + (Math.random() - 0.5) * 6, y: this.player.y, vx: -mx * 10, vy: -4, size: 2, color: 'rgba(210,198,175,0.65)', life: 0.35, maxLife: 0.35 });
+        }
+        this.revealFog();
+      } else {
+        this.player.vx = 0; this.player.vy = 0; this.player.anim = 0;
+      }
+    }
+
+    const curTid = getTerritoryAt(this.world, this.player.x, this.player.y);
+    if (curTid !== this.lastTerritory) {
+      this.lastTerritory = curTid;
+      this.recordTerritoryDiscovery(curTid);
+      this.announceTerritory(curTid);
+    }
+
+    if (this.mouse.downL) this.castSkill('split_arrow');
+    if (this.mouse.downR) this.castSkill('arc_shot');
+
+    // Vaal Tempest
+    if (this.tempestTimer > 0) {
+      this.tempestTimer -= dt;
+      this.tempestFireTimer -= dt;
+      if (this.tempestFireTimer <= 0) {
+        this.tempestFireTimer = 0.14;
+        let target: Enemy | null = null, bestD = 190;
+        for (const e of this.world.enemies) {
+          if (e.dead) continue;
+          const d = Math.hypot(e.x - this.player.x, e.y - this.player.y);
+          if (d < bestD) { bestD = d; target = e; }
+        }
+        const a = target ? Math.atan2(target.y - this.player.y, target.x - this.player.x) : this.time * 9;
+        const r = this.rollPlayerDamage(1.05);
+        this.projectiles.push({
+          id: this.nextEntityId++, fromPlayer: true, kind: 'spirit_arrow',
+          x: this.player.x + Math.cos(this.time * 12) * 14, y: this.player.y - 6 + Math.sin(this.time * 12) * 14,
+          vx: Math.cos(a) * 260, vy: Math.sin(a) * 260,
+          damage: r.damage, crit: r.crit, life: 0.72, maxLife: 0.72, radius: 4,
+          color: '#ffaa4c', hitIds: new Set(), forkLeft: 0, chainLeft: 1, addFire: 0.6, addCold: false, lifeLeech: 0.03, pierce: 0
+        });
+      }
+    }
+
+    // Autonomous Summon Units AI (attacks ANY nearby enemy even if NOT in aggro mode!)
+    this.updateSummons(dt);
+
+    // Projectiles
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const pr = this.projectiles[i];
+      pr.life -= dt;
+      if (pr.life <= 0) { this.projectiles.splice(i, 1); continue; }
+      pr.x += pr.vx * dt; pr.y += pr.vy * dt;
+      const ttile = this.world.tiles[Math.floor(pr.y / 16) * this.world.width + Math.floor(pr.x / 16)];
+      if (ttile === 'cliff') { this.burstParticles(pr.x, pr.y, pr.color, 3); this.projectiles.splice(i, 1); continue; }
+
+      if (pr.fromPlayer) {
+        let hitDone = false;
+        for (const e of this.world.enemies) {
+          if (e.dead || pr.hitIds.has(e.id)) continue;
+          if (Math.hypot(e.x - pr.x, e.y - 6 - pr.y) <= e.radius + pr.radius) {
+            pr.hitIds.add(e.id);
+            const srcSummon = pr.fromSummon ? this.summonUnits.find((u) => u.skillId === pr.summonId) : undefined;
+            this.damageEnemy(e, pr.damage, pr.crit, pr.addFire > 0, pr.addCold, pr.lifeLeech, !!pr.addShock, !!pr.addPoison, srcSummon);
+            if (pr.splashRadius) {
+              this.burstParticles(pr.x, pr.y, pr.color, 8);
+              for (const o of this.world.enemies) {
+                if (o.dead || o.id === e.id) continue;
+                if (Math.hypot(o.x - pr.x, o.y - pr.y) <= pr.splashRadius) {
+                  this.damageEnemy(o, Math.round(pr.damage * 0.6), false, pr.addFire > 0, pr.addCold, 0, false);
+                }
+              }
+            }
+            if (pr.forkLeft > 0) {
+              const baseA = Math.atan2(pr.vy, pr.vx);
+              for (const off of [-0.45, 0.45]) {
+                this.projectiles.push({
+                  ...pr, id: this.nextEntityId++, vx: Math.cos(baseA + off) * 230, vy: Math.sin(baseA + off) * 230,
+                  life: 0.45, maxLife: 0.45, forkLeft: 0, chainLeft: 0, hitIds: new Set([e.id]), damage: Math.round(pr.damage * 0.78)
+                });
+              }
+              hitDone = true; break;
+            }
+            if (pr.chainLeft > 0) {
+              let next: Enemy | null = null, bd = 125;
+              for (const o of this.world.enemies) {
+                if (o.dead || pr.hitIds.has(o.id)) continue;
+                const d = Math.hypot(o.x - e.x, o.y - e.y);
+                if (d < bd) { bd = d; next = o; }
+              }
+              if (next) {
+                const na = Math.atan2(next.y - 6 - pr.y, next.x - pr.x);
+                pr.vx = Math.cos(na) * 255; pr.vy = Math.sin(na) * 255; pr.chainLeft -= 1; pr.life = 0.48;
+                break;
+              }
+            }
+            hitDone = true; break;
+          }
+        }
+        // PvP projectile hit test against FLAGGED enemy players only!
+        if (!hitDone && !pr.fromSummon && this.net.online) {
+          for (const rp of this.net.remotePlayers.values()) {
+            if (!rp.alive || rp.pvpProtected) continue;
+            if (!this.net.isEnemyTarget(rp.id)) continue; // 0 damage unless flagged!
+            if (Math.hypot(rp.x - pr.x, rp.y - 6 - pr.y) <= 10 + pr.radius) {
+              this.inPvpCombatTimer = 15;
+              this.net.broadcastPvpHit(rp.id, Math.round(pr.damage * 0.55));
+              rp.hitFlash = 0.14;
+              this.burstParticles(rp.x, rp.y - 6, '#ff4d6d', 6);
+              this.audio.playHit(pr.crit);
+              hitDone = true; break;
+            }
+          }
+        }
+        if (hitDone) this.projectiles.splice(i, 1);
+      } else {
+        // Enemy projectile can hit player OR nearby Ironforge Automata/summons
+        let hit = false;
+        for (const u of this.summonUnits) {
+          if (u.dead) continue;
+          if (Math.hypot(u.x - pr.x, u.y - 6 - pr.y) <= 8 + pr.radius) {
+            const dr = u.skillId === 'ironforge_automata' ? 0.65 : 1;
+            u.hp -= pr.damage * dr; u.hitFlash = 0.1;
+            if (u.hp <= 0) u.dead = true;
+            hit = true; break;
+          }
+        }
+        if (!hit && Math.hypot(this.player.x - pr.x, this.player.y - 6 - pr.y) <= 6 + pr.radius) {
+          this.damagePlayer(pr.damage); hit = true;
+        }
+        if (hit) this.projectiles.splice(i, 1);
+      }
+    }
+
+    // Telegraphs
+    for (let i = this.telegraphs.length - 1; i >= 0; i--) {
+      const tg = this.telegraphs[i];
+      tg.timer += dt;
+      if (tg.timer >= tg.duration) {
+        if (tg.kind === 'rain_arrows') {
+          this.burstParticles(tg.x, tg.y, tg.color, 18); this.addShake(0.12, 2); this.audio.playHit(true);
+          for (const e of this.world.enemies) {
+            if (!e.dead && Math.hypot(e.x - tg.x, e.y - tg.y) <= tg.radius) {
+              this.damageEnemy(e, tg.damage, Math.random() < 0.25, tg.color === '#ff8b3d', false, 0, false);
+            }
+          }
+        } else if (tg.kind === 'boss_nova' || tg.kind === 'meteor') {
+          this.burstParticles(tg.x, tg.y, tg.color, 20); this.addShake(0.16, 2.8);
+          if (Math.hypot(this.player.x - tg.x, this.player.y - tg.y) <= tg.radius) this.damagePlayer(tg.damage);
+        }
+        this.telegraphs.splice(i, 1);
+      }
+    }
+
+    for (let i = this.lightningArcs.length - 1; i >= 0; i--) {
+      this.lightningArcs[i].life -= dt;
+      if (this.lightningArcs[i].life <= 0) this.lightningArcs.splice(i, 1);
+    }
+    for (let i = this.afterimages.length - 1; i >= 0; i--) {
+      this.afterimages[i].life -= dt;
+      if (this.afterimages[i].life <= 0) this.afterimages.splice(i, 1);
+    }
+    for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
+      const ft = this.floatingTexts[i];
+      ft.life -= dt; ft.y += ft.vy * dt; ft.vy *= 0.94;
+      if (ft.life <= 0) this.floatingTexts.splice(i, 1);
+    }
+
+    // Ground Loot physics + Auto-Magnet Pull (skips exact duplicates already in inventory!)
+    this.hoveredLoot = null;
+    let bestHoverD = 18;
+    for (let i = this.groundLoot.length - 1; i >= 0; i--) {
+      const l = this.groundLoot[i];
+      l.life -= dt;
+      if (l.life <= 0) { this.groundLoot.splice(i, 1); continue; }
+      if (l.z > 0 || l.vz > 0) {
+        l.vz -= 240 * dt; l.z += l.vz * dt; l.x += l.vx * dt; l.y += l.vy * dt;
+        if (l.z <= 0) { l.z = 0; l.vz = 0; l.vx = 0; l.vy = 0; }
+      } else {
+        l.landedTimer = (l.landedTimer ?? 0) + dt;
+        if (l.kind === 'item' && l.item) l.isDuplicate = this.isExactDuplicateInInventory(l.item);
+        const elig = this.canPickupLoot(l);
+        const pd = Math.hypot(l.x - this.player.x, l.y - this.player.y);
+        const canMagnet = l.landedTimer > 0.35 && !l.isDuplicate && elig.ok && !l.worldDropId;
+        if (canMagnet && pd < 240) {
+          l.magnetActive = true;
+          const ang = Math.atan2(this.player.y - l.y, this.player.x - l.x);
+          const pullSpd = 210 + (1 - Math.min(1, pd / 240)) * 180;
+          l.x += Math.cos(ang) * pullSpd * dt;
+          l.y += Math.sin(ang) * pullSpd * dt;
+          if (pd < 18) { this.pickupLoot(l); continue; }
+        } else if (l.kind === 'hp_globe' || l.kind === 'mana_globe') {
+          if (pd < 22) { this.pickupLoot(l); continue; }
+        }
+      }
+      if (l.kind !== 'hp_globe' && l.kind !== 'mana_globe') {
+        const md = Math.hypot(l.x - this.mouse.wx, l.y - 6 - this.mouse.wy);
+        if (md < bestHoverD) { bestHoverD = md; this.hoveredLoot = l; }
+      }
+    }
+
+    // Update Enemies
+    this.activeBoss = null;
+    for (const e of this.world.enemies) {
+      if (e.dead) continue;
+      e.animTimer += dt * 4;
+      e.hitFlash = Math.max(0, e.hitFlash - dt);
+      e.chillTimer = Math.max(0, e.chillTimer - dt);
+      e.shockTimer = Math.max(0, e.shockTimer - dt);
+      if (e.igniteTimer > 0) {
+        e.igniteTimer -= dt; e.hp -= e.igniteDps * dt;
+        if (Math.random() < 0.14) this.burstParticles(e.x, e.y - 8, '#ff7e30', 1);
+        if (e.hp <= 0) { this.killEnemy(e); continue; }
+      }
+      if (e.poisonTimer && e.poisonTimer > 0) {
+        e.poisonTimer -= dt; e.hp -= (e.poisonDps ?? 0) * dt;
+        if (Math.random() < 0.1) this.burstParticles(e.x, e.y - 6, '#50e888', 1);
+        if (e.hp <= 0) { this.killEnemy(e); continue; }
+      }
+
+      const d = Math.hypot(this.player.x - e.x, this.player.y - e.y);
+      if (d > 420) continue;
+      if ((e.rarity === 'elite_boss' || e.rarity === 'miniboss') && d < 250) {
+        if (!this.activeBoss || e.rarity === 'elite_boss') this.activeBoss = e;
+      }
+
+      const spd = e.speed * (e.chillTimer > 0 ? 0.65 : 1);
+      e.attackTimer = Math.max(0, e.attackTimer - dt);
+
+      if (d < e.aggroRange) {
+        const ang = Math.atan2(this.player.y - e.y, this.player.x - e.x);
+        e.facing = Math.cos(ang) < 0 ? -1 : 1;
+
+        if (e.behavior === 'ranged' || e.behavior === 'caster') {
+          if (d < 62) {
+            const res = this.resolveSolidMove(e.x, e.y, -Math.cos(ang) * spd * 0.8 * dt, -Math.sin(ang) * spd * 0.8 * dt, e.radius * 0.6);
+            e.x = res.x; e.y = res.y;
+          } else if (d > e.attackRange) {
+            const res = this.resolveSolidMove(e.x, e.y, Math.cos(ang) * spd * dt, Math.sin(ang) * spd * dt, e.radius * 0.6);
+            e.x = res.x; e.y = res.y;
+          }
+          if (d <= e.attackRange + 25 && e.attackTimer <= 0) {
+            e.attackTimer = e.attackCooldown;
+            this.projectiles.push({
+              id: this.nextEntityId++, fromPlayer: false, kind: 'enemy_bolt',
+              x: e.x, y: e.y - 6, vx: Math.cos(ang) * 125, vy: Math.sin(ang) * 125,
+              damage: e.damage, crit: false, life: 1.9, maxLife: 1.9, radius: 3,
+              color: e.behavior === 'caster' ? '#a878ff' : '#ffae66',
+              hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0
+            });
+          }
+        } else if (e.behavior === 'boss') {
+          if (d > e.attackRange + 14) {
+            const res = this.resolveSolidMove(e.x, e.y, Math.cos(ang) * spd * dt, Math.sin(ang) * spd * dt, e.radius * 0.6);
+            e.x = res.x; e.y = res.y;
+          } else if (e.attackTimer <= 0) {
+            e.attackTimer = e.attackCooldown; this.damagePlayer(e.damage);
+          }
+          e.bossPhaseTimer = (e.bossPhaseTimer ?? 3.5) - dt;
+          if (e.bossPhaseTimer <= 0) {
+            e.bossPhaseTimer = e.rarity === 'miniboss' ? 4.4 : 3.2;
+            e.bossPattern = ((e.bossPattern ?? 0) + 1) % 3;
+            this.audio.playBossRoar();
+            const bCol = e.archetype === 'boss_ignis' ? '#ff6a26' : e.archetype === 'boss_malakor' || e.archetype === 'boss_azathul' ? '#d978ff' : '#7ae868';
+            if (e.bossPattern === 0) {
+              const cnt = e.rarity === 'miniboss' ? 6 : 10;
+              for (let k = 0; k < cnt; k++) {
+                const a = (k / cnt) * Math.PI * 2 + this.time;
+                this.projectiles.push({
+                  id: this.nextEntityId++, fromPlayer: false, kind: 'spore',
+                  x: e.x, y: e.y - 8, vx: Math.cos(a) * 95, vy: Math.sin(a) * 95,
+                  damage: Math.round(e.damage * 0.85), crit: false, life: 2.2, maxLife: 2.2, radius: 4, color: bCol,
+                  hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0
+                });
+              }
+            } else if (e.bossPattern === 1) {
+              this.telegraphs.push({
+                id: this.nextEntityId++, kind: 'boss_nova', x: this.player.x, y: this.player.y,
+                radius: e.rarity === 'miniboss' ? 32 : 42, timer: 0, duration: 0.95, color: bCol, damage: Math.round(e.damage * 1.35), fromPlayer: false
+              });
+            } else {
+              const mCount = e.rarity === 'miniboss' ? 2 : 3;
+              for (let m = 0; m < mCount; m++) {
+                this.telegraphs.push({
+                  id: this.nextEntityId++, kind: 'meteor',
+                  x: this.player.x + (Math.random() - 0.5) * 90, y: this.player.y + (Math.random() - 0.5) * 90,
+                  radius: 28, timer: 0, duration: 0.85 + m * 0.2, color: bCol, damage: Math.round(e.damage * 1.25), fromPlayer: false
+                });
+              }
+            }
+          }
+        } else {
+          const hopBoost = e.behavior === 'hop' ? (Math.sin(e.animTimer * 1.6) > 0.35 ? 1.45 : 0.45) : 1;
+          if (d > e.attackRange - 2) {
+            const res = this.resolveSolidMove(e.x, e.y, Math.cos(ang) * spd * hopBoost * dt, Math.sin(ang) * spd * hopBoost * dt, e.radius * 0.55);
+            e.x = res.x; e.y = res.y;
+          } else if (e.attackTimer <= 0) {
+            e.attackTimer = e.attackCooldown; this.damagePlayer(e.damage);
+          }
+        }
+      } else {
+        e.aiStateTimer -= dt;
+        if (e.aiStateTimer <= 0) {
+          e.aiStateTimer = 2 + Math.random() * 2.5;
+          const distHome = Math.hypot(e.homeX - e.x, e.homeY - e.y);
+          const a = distHome > 48 ? Math.atan2(e.homeY - e.y, e.homeX - e.x) : Math.random() * Math.PI * 2;
+          e.vx = Math.cos(a) * spd * 0.3; e.vy = Math.sin(a) * spd * 0.3;
+        }
+        const res = this.resolveSolidMove(e.x, e.y, e.vx * dt, e.vy * dt, e.radius * 0.55);
+        e.x = res.x; e.y = res.y;
+      }
+    }
+
+    // Interact prompt
+    // Dynamic Boss Fight Music per map type!
+    this.audio.setBossMusic(this.activeBoss ? MAPS[this.world.id].bossMusic : null);
+
+    this.nearestPrompt = null;
+    for (const l of this.groundLoot) {
+      if (l.kind !== 'hp_globe' && l.kind !== 'mana_globe' && Math.hypot(l.x - this.player.x, l.y - this.player.y) < 38) {
+        this.nearestPrompt = `[F] Pick up ${l.label}${l.isDuplicate ? ' (Exact Duplicate)' : ''}`;
+        break;
+      }
+    }
+    if (!this.nearestPrompt) {
+      for (const p of this.world.props) {
+        if (Math.hypot(p.x - this.player.x, p.y - this.player.y) > 38) continue;
+        if (p.type === 'void_breach_portal') this.nearestPrompt = '[F] Enter Void Breach Portal!';
+        else if (p.type === 'map_portal') this.nearestPrompt = '[F] Open Atlas Map Device';
+        else if (p.type === 'chest' && !p.used) this.nearestPrompt = '[F] Open Treasure Chest';
+        else if (p.type.startsWith('shrine_') && !p.used) this.nearestPrompt = '[F] Activate Shrine';
+        if (this.nearestPrompt) break;
+      }
+    }
+  }
+
+  private updateSummons(dt: number) {
+    let seraphHealing = false;
+    for (let i = this.summonUnits.length - 1; i >= 0; i--) {
+      const u = this.summonUnits[i];
+      if (u.dead) { this.summonUnits.splice(i, 1); continue; }
+      const def = SUMMON_SKILLS[u.skillId];
+      u.anim += dt * 7;
+      u.hitFlash = Math.max(0, u.hitFlash - dt);
+      u.attackTimer = Math.max(0, u.attackTimer - dt);
+      u.specialTimer = Math.max(0, u.specialTimer - dt);
+
+      // Solar Seraphim passive heal aura to player & allies
+      if (u.skillId === 'solar_seraphim' && Math.hypot(u.x - this.player.x, u.y - this.player.y) < 130) {
+        this.player.hp = Math.min(this.player.maxHp, this.player.hp + this.player.maxHp * 0.04 * dt);
+        seraphHealing = true;
+      }
+
+      // Autonomous threat acquisition: attacks ANY enemy within 180px of player OR 140px of unit!
+      let target: Enemy | null = null;
+      let bestD = Infinity;
+      for (const e of this.world.enemies) {
+        if (e.dead) continue;
+        const dp = Math.hypot(e.x - this.player.x, e.y - this.player.y);
+        const du = Math.hypot(e.x - u.x, e.y - u.y);
+        if (dp < 185 || du < 140) {
+          if (du < bestD) { bestD = du; target = e; }
+        }
+      }
+
+      if (target) {
+        const ang = Math.atan2(target.y - u.y, target.x - u.x);
+        u.facing = Math.cos(ang) < 0 ? -1 : 1;
+
+        // Void Stalker blink strike behind target!
+        if (u.skillId === 'void_stalkers' && bestD > 36 && bestD < 150 && u.specialTimer <= 0) {
+          u.specialTimer = 4.2;
+          this.burstParticles(u.x, u.y - 6, '#c77dff', 8);
+          u.x = target.x + Math.cos(ang) * 16;
+          u.y = target.y + Math.sin(ang) * 16;
+          this.burstParticles(u.x, u.y - 6, '#f0b8ff', 8);
+          bestD = Math.hypot(target.x - u.x, target.y - u.y);
+        }
+
+        if (bestD > u.attackRange) {
+          u.x += Math.cos(ang) * u.speed * dt;
+          u.y += Math.sin(ang) * u.speed * dt;
+        } else if (u.attackTimer <= 0) {
+          u.attackTimer = u.attackCooldown;
+          if (def.ranged) {
+            if (u.skillId === 'storm_djinn') {
+              // 3-target chain lightning + shock
+              const hitSet = new Set<number>();
+              let ox = u.x, oy = u.y - 8;
+              for (let j = 0; j < 3; j++) {
+                let next: Enemy | null = null, bd = 135;
+                for (const e of this.world.enemies) {
+                  if (e.dead || hitSet.has(e.id)) continue;
+                  const d = Math.hypot(e.x - ox, e.y - oy);
+                  if (d < bd) { bd = d; next = e; }
+                }
+                if (!next) break;
+                hitSet.add(next.id);
+                this.spawnLightningArc(ox, oy, next.x, next.y - 6, '#4de8ff');
+                this.damageEnemy(next, u.damage, false, false, false, 0, true, false, u);
+                ox = next.x; oy = next.y - 6;
+              }
+            } else {
+              this.projectiles.push({
+                id: this.nextEntityId++, fromPlayer: true, fromSummon: true, summonId: u.skillId,
+                kind: u.skillId === 'pyre_drakelings' ? 'fireball' : u.skillId === 'sylvan_dryads' ? 'thorn_dart' : 'light_bolt',
+                x: u.x, y: u.y - 8, vx: Math.cos(ang) * 200, vy: Math.sin(ang) * 200,
+                damage: u.damage, crit: false, life: 0.9, maxLife: 0.9, radius: 4, color: def.color,
+                hitIds: new Set(), forkLeft: 0, chainLeft: 0,
+                addFire: u.skillId === 'pyre_drakelings' ? 1 : 0,
+                addCold: false,
+                addPoison: u.skillId === 'sylvan_dryads',
+                splashRadius: u.skillId === 'pyre_drakelings' ? 30 : undefined,
+                lifeLeech: 0, pierce: 0
+              });
+            }
+          } else {
+            // Melee attacks with unique racial effects
+            const isCrit = u.skillId === 'void_stalkers' && Math.random() < 0.35;
+            const dmg = isCrit ? Math.round(u.damage * 1.8) : u.damage;
+            const lifesteal = u.skillId === 'necrosouls' ? 0.25 : 0; // Exact 25% Vampire Lifesteal!
+            this.damageEnemy(target, dmg, isCrit, false, u.skillId === 'frostbound_valkyries', lifesteal, false, false, u);
+            if (u.skillId === 'ironforge_automata') {
+              this.burstParticles(target.x, target.y - 4, '#5ec9e6', 8);
+              for (const o of this.world.enemies) {
+                if (!o.dead && o.id !== target.id && Math.hypot(o.x - target.x, o.y - target.y) <= 32) {
+                  this.damageEnemy(o, Math.round(dmg * 0.55), false, false, false, 0, false, false, u);
+                }
+              }
+            } else if (u.skillId === 'frostbound_valkyries') {
+              this.burstParticles(target.x, target.y - 4, '#8ee0ff', 7);
+              for (const o of this.world.enemies) {
+                if (!o.dead && o.id !== target.id && Math.hypot(o.x - target.x, o.y - target.y) <= 30) {
+                  this.damageEnemy(o, Math.round(dmg * 0.5), false, false, true, 0, false, false, u);
+                }
+              }
+            }
+          }
+        }
+      } else {
+        // Orbit faithfully around the player
+        u.orbitAngle += dt * 0.85;
+        const tx = this.player.x + Math.cos(u.orbitAngle) * 28;
+        const ty = this.player.y + Math.sin(u.orbitAngle) * 22;
+        const d = Math.hypot(tx - u.x, ty - u.y);
+        if (d > 6) {
+          const a = Math.atan2(ty - u.y, tx - u.x);
+          u.x += Math.cos(a) * Math.min(d, u.speed * dt);
+          u.y += Math.sin(a) * Math.min(d, u.speed * dt);
+          u.facing = Math.cos(a) < 0 ? -1 : 1;
+        }
+        if (d > 220) { u.x = tx; u.y = ty; }
+      }
+    }
+    if (seraphHealing) this.addBuff('seraph_grace', 'Seraph Grace', 0.4, '#f5d26a');
+  }
+
+  // ================= Dual-Pass Render (Pixel World + Native HD Text Overlay) =================
+  private render() {
+    const ctx = this.ctx;
+    const octx = this.octx;
+    ctx.imageSmoothingEnabled = false;
+    octx.clearRect(0, 0, this.cssW, this.cssH);
+
+    const sx = this.shakeTime > 0 ? Math.round((Math.random() - 0.5) * this.shakeMag * 2) : 0;
+    const sy = this.shakeTime > 0 ? Math.round((Math.random() - 0.5) * this.shakeMag * 2) : 0;
+    const cx = Math.floor(this.camX) + sx;
+    const cy = Math.floor(this.camY) + sy;
+
+    const toScreenX = (wx: number) => ((wx - cx) / this.logicalW) * this.cssW;
+    const toScreenY = (wy: number) => ((wy - cy) / this.logicalH) * this.cssH;
+
+    // 1. Blit static terrain
+    ctx.drawImage(this.world.terrainCanvas, cx, cy, this.logicalW, this.logicalH, 0, 0, this.logicalW, this.logicalH);
+
+    // 2. Animated water/lava/void ripples
+    const mapDef = MAPS[this.world.id];
+    const startTx = Math.max(0, Math.floor(cx / 16));
+    const endTx = Math.min(this.world.width - 1, Math.ceil((cx + this.logicalW) / 16));
+    const startTy = Math.max(0, Math.floor(cy / 16));
+    const endTy = Math.min(this.world.height - 1, Math.ceil((cy + this.logicalH) / 16));
+    for (let ty = startTy; ty <= endTy; ty++) {
+      for (let tx = startTx; tx <= endTx; tx++) {
+        if (this.world.tiles[ty * this.world.width + tx] === 'water') {
+          const rx = tx * 16 - cx, ry = ty * 16 - cy;
+          const wave = Math.sin(this.time * 3.5 + ty * 0.9 + tx * 0.5);
+          ctx.fillStyle = mapDef.waterMid;
+          ctx.fillRect(rx + 2, ry + 3 + Math.round(wave * 2), 6, 1);
+          ctx.fillRect(rx + 8, ry + 10 - Math.round(wave * 2), 5, 1);
+          if (wave > 0.65) { ctx.fillStyle = mapDef.waterFoam; ctx.fillRect(rx + 5, ry + 6, 4, 1); }
+        }
+      }
+    }
+
+    // 3. Telegraphs
+    for (const tg of this.telegraphs) {
+      const tx = Math.round(tg.x - cx), ty = Math.round(tg.y - cy);
+      const pct = Math.min(1, tg.timer / tg.duration);
+      ctx.save();
+      ctx.strokeStyle = tg.color; ctx.lineWidth = 1.5; ctx.globalAlpha = 0.85;
+      ctx.beginPath(); ctx.ellipse(tx, ty, tg.radius, tg.radius * 0.72, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = tg.color; ctx.globalAlpha = 0.2 + pct * 0.22;
+      ctx.beginPath(); ctx.ellipse(tx, ty, tg.radius * pct, tg.radius * 0.72 * pct, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+
+    // 4. Y-sorted entities with swaying trees, breathing pets & alive player!
+    const drawList: { y: number; draw: () => void }[] = [];
+
+    for (const p of this.world.props) {
+      if (p.x < cx - 40 || p.x > cx + this.logicalW + 40 || p.y < cy - 50 || p.y > cy + this.logicalH + 50) continue;
+      drawList.push({
+        y: p.y,
+        draw: () => {
+          const spr = p.type === 'chest' && p.used
+            ? this.sprites.chestOpen
+            : (this.sprites.props[p.type]?.[p.variant % (this.sprites.props[p.type]?.length || 1)] ?? this.sprites.props.rock[0]);
+          const isTree = p.type === 'conifer' || p.type === 'oak' || p.type === 'charred_pine' || p.type === 'frost_pine' || p.type === 'dead_tree';
+          if (isTree) {
+            const sway = Math.sin(this.time * 1.9 + p.x * 0.03 + p.y * 0.02) * 0.048;
+            ctx.save();
+            ctx.translate(Math.round(p.x - cx), Math.round(p.y - cy + 2));
+            ctx.transform(1, 0, sway, 1, 0, 0);
+            ctx.drawImage(spr, -Math.round(spr.width / 2), -spr.height + 2);
+            ctx.restore();
+          } else {
+            const dx = Math.round(p.x - cx - spr.width / 2);
+            const dy = Math.round(p.y - cy - spr.height + 4);
+            if (p.type.startsWith('shrine_') && p.used) { ctx.save(); ctx.globalAlpha = 0.45; ctx.drawImage(spr, dx, dy); ctx.restore(); }
+            else ctx.drawImage(spr, dx, dy);
+          }
+        }
+      });
+    }
+
+    for (const c of this.world.critters) {
+      if (c.x < cx - 24 || c.x > cx + this.logicalW + 24 || c.y < cy - 24 || c.y > cy + this.logicalH + 24) continue;
+      drawList.push({
+        y: c.y,
+        draw: () => {
+          const frame = c.state === 'walk' || c.state === 'hop' ? Math.floor(c.anim) % 2 : 0;
+          const spr = this.sprites.critters[c.kind][frame];
+          const breath = 1 + Math.sin(c.breathPhase) * 0.045;
+          const peckDip = c.state === 'peck' || c.state === 'graze' ? Math.sin(this.time * 7 + c.id) * 1.2 : 0;
+          ctx.save();
+          ctx.translate(Math.round(c.x - cx), Math.round(c.y - cy - c.hopZ));
+          ctx.scale(c.facing < 0 ? -1 : 1, breath);
+          ctx.drawImage(spr, -Math.round(spr.width / 2), -spr.height + 2 + peckDip);
+          ctx.restore();
+        }
+      });
+    }
+
+    // Loot sprites & beams
+    for (const l of this.groundLoot) {
+      if (l.x < cx - 30 || l.x > cx + this.logicalW + 30 || l.y < cy - 30 || l.y > cy + this.logicalH + 30) continue;
+      drawList.push({
+        y: l.y - 1,
+        draw: () => {
+          const lx = Math.round(l.x - cx), ly = Math.round(l.y - cy - l.z);
+          if (l.beamColor) {
+            ctx.save(); ctx.fillStyle = l.beamColor;
+            ctx.globalAlpha = 0.28 + Math.sin(this.time * 6) * 0.1; ctx.fillRect(lx - 2, ly - 58, 4, 58);
+            ctx.globalAlpha = 0.55; ctx.fillRect(lx - 1, ly - 58, 2, 58); ctx.restore();
+          }
+          if (l.kind === 'hp_globe') { ctx.fillStyle = '#e04248'; ctx.fillRect(lx - 2, ly - 4, 4, 4); }
+          else if (l.kind === 'mana_globe') { ctx.fillStyle = '#3c8ce8'; ctx.fillRect(lx - 2, ly - 4, 4, 4); }
+          else if (l.kind === 'summon_skill') ctx.drawImage(this.sprites.icons.summon_tome, lx - 6, ly - 10, 12, 12);
+          else if (l.kind === 'currency' && l.currency) ctx.drawImage(this.sprites.icons[CURRENCY_INFO[l.currency].iconKey], lx - 6, ly - 10, 12, 12);
+          else if (l.kind === 'gem') ctx.drawImage(this.sprites.icons.gem_support, lx - 6, ly - 10, 12, 12);
+          else if (l.item) ctx.drawImage(this.sprites.icons[l.item.iconKey], lx - 6, ly - 10, 12, 12);
+        }
+      });
+    }
+
+    // Autonomous Summon Units
+    for (const u of this.summonUnits) {
+      if (u.dead) continue;
+      drawList.push({
+        y: u.y,
+        draw: () => {
+          const spr = this.sprites.summons[u.skillId][Math.floor(u.anim) % 2];
+          const hover = u.skillId === 'solar_seraphim' || u.skillId === 'pyre_drakelings' || u.skillId === 'storm_djinn' ? Math.sin(this.time * 5 + u.id) * 2.5 : 0;
+          ctx.save();
+          if (u.hitFlash > 0) ctx.filter = 'brightness(2.2)';
+          ctx.translate(Math.round(u.x - cx), Math.round(u.y - cy - hover));
+          if (u.facing < 0) ctx.scale(-1, 1);
+          ctx.drawImage(spr, -Math.round(spr.width / 2), -spr.height + 3);
+          ctx.restore();
+        }
+      });
+    }
+
+    // Enemies
+    for (const e of this.world.enemies) {
+      if (e.dead || e.x < cx - 42 || e.x > cx + this.logicalW + 42 || e.y < cy - 52 || e.y > cy + this.logicalH + 42) continue;
+      drawList.push({
+        y: e.y,
+        draw: () => {
+          const spr = this.sprites.enemies[e.archetype][Math.floor(e.animTimer) % 2];
+          const scale = e.rarity === 'miniboss' ? 1.28 : 1;
+          const dx = Math.round(e.x - cx), dy = Math.round(e.y - cy);
+          ctx.save();
+          if (e.hitFlash > 0) ctx.filter = 'brightness(2.5)';
+          else if (e.chillTimer > 0) ctx.filter = 'hue-rotate(150deg) saturate(1.4)';
+          if (e.rarity === 'rare' || e.rarity === 'miniboss' || e.rarity === 'elite_boss') {
+            ctx.strokeStyle = e.rarity === 'elite_boss' ? 'rgba(255,95,120,0.75)' : e.rarity === 'miniboss' ? 'rgba(255,175,65,0.75)' : 'rgba(245,215,110,0.55)';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath(); ctx.ellipse(dx, dy, e.radius + 3, (e.radius + 3) * 0.55, 0, 0, Math.PI * 2); ctx.stroke();
+          }
+          ctx.translate(dx, dy);
+          ctx.scale((e.facing < 0 ? -1 : 1) * scale, scale);
+          ctx.drawImage(spr, -Math.round(spr.width / 2), -spr.height + 3);
+          ctx.restore();
+        }
+      });
+    }
+
+    // Remote Multiplayer Players (outlines: flashing red warning, bold red enemy, unique team color, cyan PvPvE shield)
+    for (const rp of this.net.remotePlayers.values()) {
+      if (!rp.alive || rp.x < cx - 40 || rp.x > cx + this.logicalW + 40 || rp.y < cy - 40 || rp.y > cy + this.logicalH + 40) continue;
+      drawList.push({
+        y: rp.y,
+        draw: () => {
+          const walkFrame = rp.moving ? Math.floor(rp.anim) % 4 : 0;
+          const spr = this.sprites.hero[rp.facing][walkFrame];
+          const dx = Math.round(rp.x - cx);
+          const dy = Math.round(rp.y - cy);
+          const flaggedByMe = this.net.flaggedByMe.has(rp.id);
+          const flaggedMe = this.net.flaggedMe.has(rp.id);
+          const isAlly = this.net.allies.has(rp.id);
+
+          ctx.save();
+          // Distinct bold outline / aura beneath player
+          let outlineCol: string | null = null;
+          let lw = 2;
+          if (flaggedMe && Math.sin(this.time * 16) > 0) {
+            outlineCol = '#ff2244'; lw = 2.6; // Flashing red warning!
+          } else if (flaggedByMe) {
+            outlineCol = '#e61c34'; lw = 2.5; // Bold solid red!
+          } else if (rp.teamColor) {
+            outlineCol = rp.teamColor; lw = 2.2; // Unique team color!
+          } else if (isAlly) {
+            outlineCol = '#4ade80'; lw = 2.0; // Session Ally green!
+          }
+          if (outlineCol) {
+            ctx.strokeStyle = outlineCol;
+            ctx.lineWidth = lw;
+            ctx.beginPath();
+            ctx.ellipse(dx, dy - 7, 10, 12, 0, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          if (rp.pvpProtected) {
+            ctx.strokeStyle = 'rgba(90, 230, 255, 0.85)';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.arc(dx, dy - 9, 14, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          if (rp.hitFlash > 0) ctx.filter = 'brightness(2.3)';
+          ctx.drawImage(spr, dx - Math.round(spr.width / 2), dy - spr.height + 3);
+          ctx.restore();
+        }
+      });
+    }
+
+    // Alive Hero (breathing scale + directional lean + 4-frame stride + bow recoil + team/shield outline!)
+    drawList.push({
+      y: this.player.y,
+      draw: () => {
+        for (const a of this.afterimages) {
+          const spr = this.sprites.hero[a.facing][0];
+          ctx.save(); ctx.globalAlpha = (a.life / a.maxLife) * 0.45;
+          ctx.drawImage(spr, Math.round(a.x - cx - spr.width / 2), Math.round(a.y - cy - spr.height + 3));
+          ctx.restore();
+        }
+        const moving = Math.hypot(this.player.vx, this.player.vy) > 5;
+        const walkFrame = moving ? Math.floor(this.player.anim) % 4 : 0;
+        const spr = this.sprites.hero[this.player.facing][walkFrame];
+        const breathY = moving ? 1 : 1 + Math.sin(this.time * 3.4) * 0.032;
+        const lean = moving ? Math.max(-0.08, Math.min(0.08, this.player.vx / 1100)) : 0;
+        const recoil = this.player.attackRecoil > 0 ? 1.07 : 1;
+        const dx = Math.round(this.player.x - cx), dy = Math.round(this.player.y - cy + 2);
+        ctx.save();
+        if (this.net.teamColor) {
+          ctx.strokeStyle = this.net.teamColor;
+          ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.ellipse(dx, dy - 9, 10, 12, 0, 0, Math.PI * 2); ctx.stroke();
+        }
+        if (this.pvpProtectTimer > 0) {
+          ctx.strokeStyle = 'rgba(90, 230, 255, 0.85)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(dx, dy - 10, 14, 0, Math.PI * 2); ctx.stroke();
+        }
+        if (this.player.hitFlash > 0) ctx.filter = 'brightness(2.4)';
+        ctx.translate(dx, dy);
+        ctx.transform(recoil, 0, lean, breathY, 0, 0);
+        ctx.drawImage(spr, -Math.round(spr.width / 2), -spr.height + 1);
+        ctx.restore();
+
+        if (this.tempestTimer > 0) {
+          ctx.save(); ctx.strokeStyle = '#ffaa44'; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.ellipse(Math.round(this.player.x - cx), Math.round(this.player.y - cy - 3), 18, 11, 0, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+        }
+      }
+    });
+
+    drawList.sort((a, b) => a.y - b.y);
+    for (const item of drawList) item.draw();
+
+    // 5. Projectiles & Lightning Arcs
+    for (const pr of this.projectiles) {
+      const px = Math.round(pr.x - cx), py = Math.round(pr.y - cy);
+      ctx.save();
+      if (pr.fromPlayer && (pr.kind === 'arrow' || pr.kind === 'fire_arrow' || pr.kind === 'spirit_arrow')) {
+        const a = Math.atan2(pr.vy, pr.vx);
+        ctx.translate(px, py); ctx.rotate(a);
+        ctx.fillStyle = '#121216'; ctx.fillRect(-5, -1, 10, 3);
+        ctx.fillStyle = pr.color; ctx.fillRect(-4, 0, 8, 1);
+        ctx.fillStyle = '#fff'; ctx.fillRect(2, -1, 2, 3);
+      } else {
+        ctx.fillStyle = '#121216'; ctx.fillRect(px - 3, py - 3, 6, 6);
+        ctx.fillStyle = pr.color; ctx.fillRect(px - 2, py - 2, 4, 4);
+        ctx.fillStyle = '#fff'; ctx.fillRect(px - 1, py - 1, 2, 2);
+      }
+      ctx.restore();
+    }
+    for (const arc of this.lightningArcs) {
+      ctx.save(); ctx.strokeStyle = arc.color; ctx.lineWidth = 2; ctx.globalAlpha = arc.life / arc.maxLife;
+      ctx.beginPath();
+      arc.points.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x - cx, pt.y - cy) : ctx.lineTo(pt.x - cx, pt.y - cy)));
+      ctx.stroke(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.stroke(); ctx.restore();
+    }
+
+    // 6. Particles (including tumbling leaves)
+    for (const p of this.particles) {
+      const px = Math.round(p.x - cx), py = Math.round(p.y - cy);
+      ctx.save(); ctx.globalAlpha = Math.max(0, Math.min(1, p.life / p.maxLife));
+      ctx.fillStyle = p.color;
+      if (p.leaf) {
+        ctx.translate(px, py); ctx.rotate(p.rot ?? 0);
+        ctx.fillRect(-1, -1, 3, 2);
+      } else {
+        ctx.fillRect(px, py, p.size, p.size);
+      }
+      ctx.restore();
+    }
+
+    // 7. Soft additive glows
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const p of this.world.props) {
+      if (!p.glowColor || !p.glowRadius) continue;
+      if (p.type.startsWith('shrine_') && p.used) continue;
+      if (p.x < cx - 90 || p.x > cx + this.logicalW + 90 || p.y < cy - 90 || p.y > cy + this.logicalH + 90) continue;
+      const gx = p.x - cx, gy = p.y - cy - 10;
+      const r = p.glowRadius * (1 + Math.sin(this.time * (p.type === 'void_breach_portal' ? 7 : 4) + p.id) * 0.1);
+      const grad = ctx.createRadialGradient(gx, gy, 2, gx, gy, r);
+      grad.addColorStop(0, p.glowColor + '66');
+      grad.addColorStop(0.5, p.glowColor + '22');
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(gx, gy, r, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.restore();
+
+    const curT = TERRITORIES[getTerritoryAt(this.world, this.player.x, this.player.y)];
+    if (curT.tintOverlay) { ctx.fillStyle = curT.tintOverlay; ctx.fillRect(0, 0, this.logicalW, this.logicalH); }
+
+    // 8. NATIVE HD OVERLAY PASS — Razor-sharp Inter/Cinzel typography!
+    octx.textAlign = 'center';
+    octx.textBaseline = 'middle';
+
+    // Void Breach Portal floating countdown
+    if (this.voidState.activePortal) {
+      const vp = this.voidState.activePortal;
+      const sxp = toScreenX(vp.x), syp = toScreenY(vp.y - 34);
+      octx.font = '700 12px Inter, system-ui, sans-serif';
+      octx.fillStyle = 'rgba(18, 6, 30, 0.88)';
+      octx.strokeStyle = '#e06bff';
+      octx.lineWidth = 1.5;
+      const txt = `VOID BREACH • ${Math.ceil(vp.remaining)}s`;
+      const tw = octx.measureText(txt).width + 18;
+      octx.beginPath(); octx.roundRect(sxp - tw / 2, syp - 11, tw, 22, 6); octx.fill(); octx.stroke();
+      octx.fillStyle = '#f4b3ff';
+      octx.fillText(txt, sxp, syp);
+    }
+
+    // Summon HP bars & clean race tags
+    for (const u of this.summonUnits) {
+      if (u.dead || u.x < cx - 30 || u.x > cx + this.logicalW + 30) continue;
+      const ux = toScreenX(u.x), uy = toScreenY(u.y - 24);
+      const col = SUMMON_SKILLS[u.skillId].color;
+      octx.fillStyle = 'rgba(10,12,18,0.85)';
+      octx.fillRect(ux - 16, uy - 2, 32, 4);
+      octx.fillStyle = col;
+      octx.fillRect(ux - 15, uy - 1, Math.max(1, (u.hp / u.maxHp) * 30), 2);
+    }
+
+    // Enemy Levels, Names & Boss Bars (razor sharp!)
+    for (const e of this.world.enemies) {
+      if (e.dead || e.rarity === 'elite_boss') continue;
+      if (e.x < cx - 40 || e.x > cx + this.logicalW + 40 || e.y < cy - 50 || e.y > cy + this.logicalH + 40) continue;
+      const ex = toScreenX(e.x), ey = toScreenY(e.y - e.radius - (e.rarity === 'miniboss' ? 24 : 15));
+      octx.font = e.rarity === 'miniboss' ? '700 11px Inter, system-ui, sans-serif' : '600 10px Inter, system-ui, sans-serif';
+      const label = e.rarity === 'miniboss' ? `★ ${e.name} (Lv.${e.level})` : `Lv.${e.level}`;
+      octx.fillStyle = 'rgba(0,0,0,0.8)';
+      octx.fillText(label, ex + 1, ey + 1);
+      octx.fillStyle = e.rarity === 'miniboss' ? '#ffae42' : e.rarity === 'rare' ? '#f5d76e' : e.rarity === 'magic' ? '#82b0ff' : '#f1f5f9';
+      octx.fillText(label, ex, ey);
+      if (e.hp < e.maxHp || e.rarity !== 'normal') {
+        const bw = e.rarity === 'miniboss' ? 62 : e.rarity === 'rare' ? 46 : 34;
+        octx.fillStyle = 'rgba(12,12,16,0.9)';
+        octx.fillRect(ex - bw / 2 - 1, ey + 7, bw + 2, 5);
+        octx.fillStyle = e.rarity === 'miniboss' ? '#ff8b2e' : e.rarity === 'rare' ? '#f5c742' : '#e04248';
+        octx.fillRect(ex - bw / 2, ey + 8, Math.max(1, (e.hp / e.maxHp) * bw), 3);
+      }
+    }
+
+    // Crisp Loot Nameplates with vertical de-overlap, [DUPLICATE] & Team Protection countdowns!
+    const labelRects: { x: number; y: number; w: number; h: number }[] = [];
+    const visLoot = this.groundLoot
+      .filter((l) => l.label && l.kind !== 'hp_globe' && l.kind !== 'mana_globe')
+      .filter((l) => l.x >= cx - 40 && l.x <= cx + this.logicalW + 40 && l.y >= cy - 30 && l.y <= cy + this.logicalH + 30)
+      .sort((a, b) => a.y - b.y);
+    octx.font = '600 11px Inter, system-ui, sans-serif';
+    for (const l of visLoot) {
+      const elig = this.canPickupLoot(l);
+      const text = !elig.ok && elig.reason
+        ? `${l.label} • ${elig.reason}`
+        : l.isDuplicate
+        ? `${l.label} (Exact Duplicate)`
+        : l.label;
+      const tw = octx.measureText(text).width + 16;
+      const th = 20;
+      let rx = Math.round(toScreenX(l.x) - tw / 2);
+      let ry = Math.round(toScreenY(l.y - l.z - 16) - th / 2);
+      rx = Math.max(6, Math.min(this.cssW - tw - 6, rx));
+      for (let g = 0; g < 10; g++) {
+        const hit = labelRects.find((r) => !(rx + tw + 4 < r.x || rx > r.x + r.w + 4 || ry + th + 2 < r.y || ry > r.y + r.h + 2));
+        if (!hit) break;
+        ry = hit.y - th - 3;
+      }
+      labelRects.push({ x: rx, y: ry, w: tw, h: th });
+      const hovered = this.hoveredLoot === l;
+      octx.fillStyle = hovered ? 'rgba(34, 28, 20, 0.96)' : 'rgba(11, 14, 22, 0.88)';
+      octx.strokeStyle = hovered ? '#ffffff' : l.color;
+      octx.lineWidth = hovered ? 1.8 : 1.1;
+      octx.beginPath(); octx.roundRect(rx, ry, tw, th, 4); octx.fill(); octx.stroke();
+      octx.fillStyle = l.color;
+      octx.fillText(text, rx + tw / 2, ry + th / 2 + 0.5);
+    }
+
+    // Remote Player HD Nameplates (with enemy/ally/team badges!)
+    octx.font = '700 11px Inter, system-ui, sans-serif';
+    for (const rp of this.net.remotePlayers.values()) {
+      if (!rp.alive || rp.x < cx - 36 || rp.x > cx + this.logicalW + 36) continue;
+      const rx = toScreenX(rp.x), ry = toScreenY(rp.y - 30);
+      const flaggedMe = this.net.flaggedMe.has(rp.id);
+      const flaggedByMe = this.net.flaggedByMe.has(rp.id);
+      const isAlly = this.net.allies.has(rp.id);
+      const isFriend = this.net.friends.has(rp.id);
+      const tag = flaggedMe ? '⚠ ENEMY' : flaggedByMe ? '⚔ FLAGGED' : isAlly ? '🛡 ALLY' : isFriend ? '★' : '';
+      const nameTxt = `${tag ? tag + ' ' : ''}${rp.username} (Lv.${rp.level})`;
+      octx.fillStyle = 'rgba(0,0,0,0.85)';
+      octx.fillText(nameTxt, rx + 1, ry + 1);
+      octx.fillStyle = flaggedMe || flaggedByMe ? '#ff5c77' : isAlly ? '#4ade80' : rp.teamColor || '#f1f5f9';
+      octx.fillText(nameTxt, rx, ry);
+      // HP bar
+      octx.fillStyle = 'rgba(10,12,18,0.85)';
+      octx.fillRect(rx - 20, ry + 8, 40, 4);
+      octx.fillStyle = flaggedByMe || flaggedMe ? '#ef4444' : '#38bdf8';
+      octx.fillRect(rx - 19, ry + 9, Math.max(1, (rp.hp / Math.max(1, rp.maxHp)) * 38), 2);
+    }
+
+    // Crisp Floating Damage / Heal Numbers
+    for (const ft of this.floatingTexts) {
+      const fx = toScreenX(ft.x), fy = toScreenY(ft.y);
+      octx.save();
+      octx.globalAlpha = Math.min(1, (ft.life / ft.maxLife) * 1.6);
+      octx.font = `700 ${Math.round(13 * ft.scale)}px Inter, system-ui, sans-serif`;
+      octx.fillStyle = 'rgba(0,0,0,0.85)';
+      octx.fillText(ft.text, fx + 1, fy + 1);
+      octx.fillStyle = ft.color;
+      octx.fillText(ft.text, fx, fy);
+      octx.restore();
+    }
+
+    this.renderMinimap();
+  }
+
+  private renderMinimap() {
+    const mc = this.mctx;
+    const w = this.minimapCanvas.width, h = this.minimapCanvas.height;
+    mc.imageSmoothingEnabled = false;
+    mc.drawImage(this.world.minimapCanvas, 0, 0, w, h);
+    const sx = w / this.world.width, sy = h / this.world.height;
+
+    for (const p of this.world.props) {
+      if (p.type === 'map_portal') {
+        mc.fillStyle = '#5fd4ff';
+        mc.fillRect((p.x / 16) * sx - 2.5, (p.y / 16) * sy - 2.5, 5, 5);
+      } else if (p.type.startsWith('shrine_') && !p.used) {
+        mc.fillStyle = '#6eff9a';
+        mc.fillRect((p.x / 16) * sx - 1.5, (p.y / 16) * sy - 1.5, 3, 3);
+      }
+    }
+
+    // Mini-boss diamonds (orange) & Elite Boss skull (red/gold)
+    for (const e of this.world.enemies) {
+      if (e.dead) continue;
+      const ex = (e.x / 16) * sx, ey = (e.y / 16) * sy;
+      if (e.rarity === 'miniboss') {
+        mc.fillStyle = '#ff9c38';
+        mc.beginPath(); mc.moveTo(ex, ey - 3.5); mc.lineTo(ex + 3.5, ey); mc.lineTo(ex, ey + 3.5); mc.lineTo(ex - 3.5, ey); mc.closePath(); mc.fill();
+      } else if (e.rarity === 'elite_boss') {
+        mc.fillStyle = '#ff3850';
+        mc.fillRect(ex - 3.5, ey - 3.5, 7, 7);
+        mc.fillStyle = '#ffe28a';
+        mc.fillRect(ex - 1.5, ey - 1.5, 3, 3);
+      }
+    }
+
+    // ACTIVELY FLASHING VOID BREACH PORTAL ICON until it despawns!
+    if (this.voidState.activePortal) {
+      const vx = (this.voidState.activePortal.x / 16) * sx;
+      const vy = (this.voidState.activePortal.y / 16) * sy;
+      const pulse = (this.time * 4) % 1;
+      mc.save();
+      mc.strokeStyle = Math.sin(this.time * 14) > 0 ? '#ff6bff' : '#ffffff';
+      mc.lineWidth = 2;
+      mc.beginPath();
+      mc.arc(vx, vy, 4 + pulse * 13, 0, Math.PI * 2);
+      mc.stroke();
+      mc.fillStyle = Math.sin(this.time * 14) > 0 ? '#e042ff' : '#ffffff';
+      mc.beginPath();
+      mc.arc(vx, vy, 4.5, 0, Math.PI * 2);
+      mc.fill();
+      mc.restore();
+    }
+
+    // Player marker
+    const px = (this.player.x / 16) * sx, py = (this.player.y / 16) * sy;
+    mc.fillStyle = '#0c0f16'; mc.beginPath(); mc.arc(px, py, 3.8, 0, Math.PI * 2); mc.fill();
+    mc.fillStyle = '#ff595e'; mc.beginPath(); mc.arc(px, py, 2.4, 0, Math.PI * 2); mc.fill();
+  }
+
+  private emitHud() {
+    const tid = getTerritoryAt(this.world, this.player.x, this.player.y);
+    const tDef = TERRITORIES[tid];
+    const mDef = MAPS[this.world.id];
+    const lvStr = tDef.levelRange[0] === tDef.levelRange[1] ? `Lv.${tDef.levelRange[0]}` : `Lv.${tDef.levelRange[0]}-${tDef.levelRange[1]}`;
+
+    const claimable = QUESTS.filter((q) => {
+      const st = this.quests[q.id];
+      return st && !st.claimed && st.progress >= q.target;
+    }).length;
+
+    const activeQuests = QUESTS.filter((q) => {
+      const st = this.quests[q.id];
+      return st && !st.claimed;
+    })
+      .slice(0, 3)
+      .map((q) => ({
+        id: q.id, title: q.title,
+        progress: this.quests[q.id].progress, target: q.target,
+        complete: this.quests[q.id].progress >= q.target
+      }));
+
+    // Live Right-Side Status Icons (hover refreshes countdown every frame!)
+    const statusIcons: StatusIconInfo[] = [];
+    if (this.pvpProtectTimer > 0) {
+      statusIcons.push({
+        id: 'pvp_shield', icon: '🛡', label: `${Math.ceil(this.pvpProtectTimer)}s`,
+        remainingSec: this.pvpProtectTimer, color: '#38bdf8',
+        tooltipTitle: 'PvPvE Spawn Protection',
+        tooltipBody: `Immune to all player & monster damage for ${this.pvpProtectTimer.toFixed(1)}s.`
+      });
+    }
+    if (this.tradeBanRemainingSec > 0) {
+      const isBan = this.tradeBanRemainingSec > 60;
+      statusIcons.push({
+        id: 'trade_ban', icon: '🚫', label: this.formatSec(this.tradeBanRemainingSec),
+        remainingSec: this.tradeBanRemainingSec, color: '#ef4444',
+        tooltipTitle: isBan ? 'Trade Banned (30m Penalty)' : 'Trade Timeout',
+        tooltipBody: `Trading disabled for ${this.formatSec(this.tradeBanRemainingSec)}. Timer only counts down while actively playing.`
+      });
+    }
+    if (this.inPvpCombatTimer > 0) {
+      statusIcons.push({
+        id: 'pvp_combat', icon: '⚔', label: `${Math.ceil(this.inPvpCombatTimer)}s`,
+        remainingSec: this.inPvpCombatTimer, color: '#f97316',
+        tooltipTitle: 'In PvP Combat',
+        tooltipBody: `Logging out now drops 5% of your inventory on the ground! (${Math.ceil(this.inPvpCombatTimer)}s left)`
+      });
+    }
+    for (const b of this.buffs) {
+      statusIcons.push({
+        id: b.id, icon: '✦', label: `${Math.ceil(b.remaining)}s`,
+        remainingSec: b.remaining, color: b.color,
+        tooltipTitle: b.label,
+        tooltipBody: `Active buff remaining: ${b.remaining.toFixed(1)}s.`
+      });
+    }
+
+    this.onHudUpdate({
+      hp: Math.round(this.player.hp), maxHp: this.player.maxHp,
+      mana: Math.round(this.player.mana), maxMana: this.player.maxMana,
+      level: this.level, xp: this.xp, xpNeeded: this.xpNeededForLevel(this.level),
+      unspentPassives: this.unspentPassives, vaalSouls: Math.floor(this.vaalSouls),
+      territoryName: tDef.name, territoryColor: tDef.accentColor, territoryLv: lvStr,
+      mapName: mDef.name,
+      buffs: this.buffs.map((b) => ({ ...b })),
+      flasks: this.flasks.map((f) => ({ charges: f.charges, max: f.max })),
+      skills: SKILL_ORDER.map((id) => ({
+        id, cd: this.skillSlots[id].cooldown, maxCd: SKILLS[id].baseCooldown,
+        gems: [...this.skillSlots[id].gems], vaalReady: id === 'vaal_tempest' ? this.vaalSouls >= 100 : false
+      })),
+      summonSlots: this.equippedSummons.map((id) => ({
+        id, level: id ? this.summonLevels[id] ?? 0 : 0,
+        cd: id ? this.summonCooldowns[id] : 0,
+        activeCount: id ? this.summonUnits.filter((u) => u.skillId === id && !u.dead).length : 0
+      })),
+      boss: this.activeBoss
+        ? {
+            name: this.activeBoss.name, level: this.activeBoss.level,
+            hp: Math.max(0, Math.round(this.activeBoss.hp)), maxHp: this.activeBoss.maxHp,
+            isElite: this.activeBoss.rarity === 'elite_boss'
+          }
+        : null,
+      interactPrompt: this.nearestPrompt,
+      muted: this.audio.isMuted(),
+      zoomPct: Math.round(this.currentZoom * 100),
+      voidAlert: {
+        active: !!this.voidState.activePortal,
+        remaining: this.voidState.activePortal ? Math.max(0, this.voidState.activePortal.remaining) : 0,
+        inVoid: this.voidState.inVoidRealm,
+        returnTimer: Math.max(0, this.voidState.voidReturnTimer),
+        nextSpawnSec: Math.max(0, Math.round(this.voidState.nextSpawnTimer))
+      },
+      claimableQuests: claimable,
+      ownedSummonCount: Object.keys(this.summonLevels).length,
+      activeQuests,
+      statusIcons,
+      username: this.net.username,
+      online: this.net.online,
+      remoteCount: this.net.remotePlayers.size,
+      teamColor: this.net.teamColor,
+      teamSize: this.net.getTeamMembers().length
+    });
+  }
+
+  destroy() {
+    cancelAnimationFrame(this.rafId);
+  }
+}

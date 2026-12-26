@@ -1,0 +1,594 @@
+export type MapId = string;
+export type TerritoryId = string;
+
+export type MapSaga = 'exile' | 'tl1' | 'tl2' | 'tl3' | 'minecraft' | 'void';
+
+export type BossMusicTheme =
+  | 'woodland'
+  | 'volcanic'
+  | 'glacial'
+  | 'clockwork'
+  | 'void'
+  | 'heroic';
+
+export type TileType =
+  | 'ground'
+  | 'road'
+  | 'water'
+  | 'bridge'
+  | 'cliff'
+  | 'ruin_floor'
+  | 'void_crack';
+
+export type PropType =
+  | 'conifer'
+  | 'oak'
+  | 'dead_tree'
+  | 'charred_pine'
+  | 'frost_pine'
+  | 'crystal_spire'
+  | 'void_monolith'
+  | 'lantern_post'
+  | 'brazier'
+  | 'fallen_log'
+  | 'stump'
+  | 'rock'
+  | 'bush'
+  | 'flowers'
+  | 'gravestone'
+  | 'bone_pile'
+  | 'cattail'
+  | 'shrine_regen'
+  | 'shrine_haste'
+  | 'shrine_fortune'
+  | 'chest'
+  | 'waypoint'
+  | 'map_portal'
+  | 'void_breach_portal';
+
+export type ItemRarity = 'normal' | 'magic' | 'rare' | 'unique';
+export type EquipSlot = 'weapon' | 'armor' | 'helm' | 'boots' | 'ring' | 'amulet';
+
+export type StatKey =
+  | 'maxHp' | 'maxMana' | 'physDmg' | 'fireDmg' | 'coldDmg' | 'lightDmg'
+  | 'attackSpeed' | 'critChance' | 'moveSpeed' | 'armor' | 'eleResist'
+  | 'lifeOnKill' | 'itemRarity' | 'manaRegen' | 'lifeRegen' | 'extraProj'
+  | 'aoeScale' | 'cooldownRed' | 'lifeLeech' | 'vaalChargeRate';
+
+export interface ItemAffix {
+  stat: StatKey;
+  value: number;
+  label: string;
+}
+
+export interface EquipmentItem {
+  id: string;
+  name: string;
+  baseName: string;
+  slot: EquipSlot;
+  rarity: ItemRarity;
+  level: number;
+  iconKey: string;
+  implicit: ItemAffix;
+  affixes: ItemAffix[];
+  flavor?: string;
+}
+
+export type CurrencyType = 'transmutation' | 'alchemy' | 'chaos';
+
+export type SupportGemId =
+  | 'gmp' | 'fork' | 'chain' | 'added_fire'
+  | 'hypothermia' | 'life_leech' | 'faster_attacks' | 'conc_area';
+
+export interface SupportGemDef {
+  id: SupportGemId;
+  name: string;
+  shortTag: string;
+  color: string;
+  description: string;
+  manaMult: number;
+  appliesTo: SkillId[];
+}
+
+export type SkillId =
+  | 'split_arrow' | 'arc_shot' | 'whirling_dash' | 'rain_of_arrows' | 'vaal_tempest';
+
+export interface SkillDef {
+  id: SkillId;
+  name: string;
+  keyLabel: string;
+  manaCost: number;
+  baseCooldown: number;
+  maxSockets: number;
+  description: string;
+  isVaal?: boolean;
+  vaalCost?: number;
+}
+
+export interface SkillSlotState {
+  id: SkillId;
+  cooldown: number;
+  gems: SupportGemId[];
+}
+
+export type SummonSkillId =
+  | 'necrosouls' | 'solar_seraphim' | 'ironforge_automata' | 'sylvan_dryads'
+  | 'frostbound_valkyries' | 'pyre_drakelings' | 'void_stalkers' | 'storm_djinn';
+
+export interface SummonSkillDef {
+  id: SummonSkillId;
+  name: string;
+  race: string;
+  style: string;
+  color: string;
+  accentColor: string;
+  baseHp: number;
+  baseDmg: number;
+  baseCount: number;
+  speed: number;
+  attackRange: number;
+  attackCooldown: number;
+  manaCost: number;
+  cooldown: number;
+  ranged: boolean;
+  description: string;
+  traitLabel: string;
+}
+
+export interface SummonUnit {
+  id: number;
+  skillId: SummonSkillId;
+  level: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  hp: number;
+  maxHp: number;
+  damage: number;
+  speed: number;
+  attackRange: number;
+  attackCooldown: number;
+  attackTimer: number;
+  specialTimer: number;
+  facing: number;
+  anim: number;
+  hitFlash: number;
+  orbitAngle: number;
+  dead?: boolean;
+}
+
+export type PassiveWing = 'origin' | 'deadeye' | 'juggernaut' | 'elementalist';
+
+export interface PassiveNode {
+  id: string;
+  name: string;
+  wing: PassiveWing;
+  x: number;
+  y: number;
+  isKeystone?: boolean;
+  isStart?: boolean;
+  stats: Partial<Record<StatKey, number>>;
+  description: string;
+  connections: string[];
+}
+
+export type EnemyArchetype =
+  | 'slime_green' | 'slime_ice' | 'slime_void'
+  | 'boar' | 'wolf' | 'wolf_frost' | 'ash_hound'
+  | 'bandit_archer' | 'river_lurker' | 'treant'
+  | 'skeleton' | 'bone_acolyte' | 'cinder_imp'
+  | 'magma_golem' | 'pyromancer' | 'ashen_wraith'
+  | 'frost_revenant' | 'arcane_sentinel' | 'void_stalker' | 'chaos_weaver'
+  | 'boss_brambleheart' | 'boss_ignis' | 'boss_malakor' | 'boss_azathul';
+
+export type EnemyRarity = 'normal' | 'magic' | 'rare' | 'miniboss' | 'elite_boss';
+
+export interface Enemy {
+  id: number;
+  archetype: EnemyArchetype;
+  name: string;
+  level: number;
+  rarity: EnemyRarity;
+  mods: string[];
+  territory: TerritoryId;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  homeX: number;
+  homeY: number;
+  hp: number;
+  maxHp: number;
+  damage: number;
+  speed: number;
+  radius: number;
+  aggroRange: number;
+  attackRange: number;
+  attackCooldown: number;
+  attackTimer: number;
+  behavior: 'hop' | 'melee' | 'charge' | 'ranged' | 'caster' | 'boss';
+  animTimer: number;
+  hitFlash: number;
+  chillTimer: number;
+  igniteTimer: number;
+  igniteDps: number;
+  shockTimer: number;
+  poisonTimer?: number;
+  poisonDps?: number;
+  facing: number;
+  bossPhaseTimer?: number;
+  bossPattern?: number;
+  aiStateTimer: number;
+  dead?: boolean;
+}
+
+export interface WorldProp {
+  id: number;
+  type: PropType;
+  x: number;
+  y: number;
+  solid: boolean;
+  radius: number;
+  variant: number;
+  territory: TerritoryId;
+  used?: boolean;
+  glowColor?: string;
+  glowRadius?: number;
+  expiresAt?: number;
+}
+
+export type CritterKind = 'chicken' | 'cow' | 'raven' | 'rabbit';
+
+export interface Critter {
+  id: number;
+  kind: CritterKind;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  timer: number;
+  facing: number;
+  anim: number;
+  state: 'idle' | 'walk' | 'graze' | 'peck' | 'hop';
+  breathPhase: number;
+  hopZ: number;
+  hopVz: number;
+}
+
+export interface Projectile {
+  id: number;
+  fromPlayer: boolean;
+  ownerPlayerId?: string;
+  fromSummon?: boolean;
+  summonId?: SummonSkillId;
+  kind:
+    | 'arrow' | 'fire_arrow' | 'spirit_arrow' | 'enemy_bolt' | 'spore'
+    | 'fireball' | 'void_orb' | 'frost_shard' | 'light_bolt' | 'thorn_dart' | 'storm_bolt';
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  damage: number;
+  crit: boolean;
+  life: number;
+  maxLife: number;
+  radius: number;
+  color: string;
+  hitIds: Set<number>;
+  forkLeft: number;
+  chainLeft: number;
+  addFire: number;
+  addCold: boolean;
+  addPoison?: boolean;
+  addShock?: boolean;
+  splashRadius?: number;
+  lifeLeech: number;
+  pierce: number;
+}
+
+export interface Telegraph {
+  id: number;
+  kind: 'rain_arrows' | 'boss_nova' | 'meteor' | 'void_beam' | 'shrine_ring';
+  x: number;
+  y: number;
+  radius: number;
+  timer: number;
+  duration: number;
+  color: string;
+  damage: number;
+  fromPlayer: boolean;
+  triggered?: boolean;
+  angle?: number;
+}
+
+export interface LightningArc {
+  points: { x: number; y: number }[];
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
+export interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+  life: number;
+  maxLife: number;
+  gravity?: number;
+  glow?: boolean;
+  ambient?: boolean;
+  leaf?: boolean;
+  rot?: number;
+  rotSpd?: number;
+}
+
+export interface FloatingText {
+  x: number;
+  y: number;
+  vy: number;
+  text: string;
+  color: string;
+  life: number;
+  maxLife: number;
+  scale: number;
+}
+
+export interface GroundLoot {
+  id: number;
+  kind: 'item' | 'currency' | 'gem' | 'hp_globe' | 'mana_globe' | 'summon_skill';
+  x: number;
+  y: number;
+  z: number;
+  vz: number;
+  vx: number;
+  vy: number;
+  item?: EquipmentItem;
+  currency?: CurrencyType;
+  amount?: number;
+  gemId?: SupportGemId;
+  summonId?: SummonSkillId;
+  label: string;
+  color: string;
+  beamColor?: string;
+  life: number;
+  landedTimer?: number;
+  magnetActive?: boolean;
+  isDuplicate?: boolean;
+  // Multiplayer Loot Protection fields
+  ownerId?: string;
+  ownerTeamId?: string | null;
+  ownerName?: string;
+  isBossDrop?: boolean;
+  protectedUntil?: number; // epoch ms
+  worldDropId?: string; // persistent Supabase world_drops UUID (combat-log drop)
+}
+
+export interface Afterimage {
+  x: number;
+  y: number;
+  facing: number;
+  life: number;
+  maxLife: number;
+}
+
+export interface ActiveBuff {
+  id: 'regen' | 'haste' | 'fortune' | 'quicksilver' | 'tempest' | 'seraph_grace';
+  label: string;
+  remaining: number;
+  color: string;
+}
+
+export interface QuestDef {
+  id: string;
+  title: string;
+  description: string;
+  mapId?: MapId;
+  kind: 'kill_map' | 'discover_territories' | 'kill_miniboss' | 'kill_elite' | 'void_boss' | 'obtain_summon';
+  target: number;
+  rewardText: string;
+  xpReward: number;
+  passivePoints?: number;
+  currencyRewards?: Partial<Record<CurrencyType, number>>;
+  itemReward?: { rarity: ItemRarity; slot?: EquipSlot };
+}
+
+export interface QuestProgressState {
+  progress: number;
+  claimed: boolean;
+}
+
+export interface TerritoryDef {
+  id: TerritoryId;
+  mapId: MapId;
+  name: string;
+  levelRange: [number, number];
+  isBossArea?: boolean;
+  accentColor: string;
+  minimapColor: string;
+  groundColors: [string, string, string, string];
+  roadColor: string;
+  roadEdge: string;
+  cliffTop: string;
+  cliffFace: string;
+  cliffDark: string;
+  ruinFloor?: string;
+  ambientType: 'firefly' | 'spore' | 'wisp' | 'ember' | 'snow' | 'void_mote' | 'none';
+  ambientColor: string;
+  tintOverlay?: string;
+  treeWeights: Partial<Record<PropType, number>>;
+  detailWeights: Partial<Record<PropType, number>>;
+  treeDensity: number;
+  detailDensity: number;
+  enemies: EnemyArchetype[];
+  critters?: CritterKind[];
+  anchor: { tx: number; ty: number };
+  miniBoss?: { archetype: EnemyArchetype; name: string; level: number };
+}
+
+export interface MapDef {
+  id: MapId;
+  name: string;
+  subtitle: string;
+  saga: MapSaga;
+  bossMusic: BossMusicTheme;
+  levelRange: [number, number];
+  riverStyle: 'water' | 'lava' | 'glacier';
+  bridgeStyle: 'wood' | 'iron' | 'frost_wood';
+  waterBase: string;
+  waterMid: string;
+  waterFoam: string;
+  waterBank: string;
+  bossArchetype: EnemyArchetype;
+  bossName: string;
+  bossLevel: number;
+  territories: TerritoryId[];
+  order: number;
+  musicScale: 'dorian' | 'phrygian' | 'lydian';
+  isVoidRealm?: boolean;
+}
+
+export interface MapModifier {
+  id: string;
+  name: string;
+  rarity: 'normal' | 'magic' | 'rare';
+  packSizeMult: number;
+  rarityMult: number;
+  monsterDmgMult: number;
+  monsterHpMult: number;
+  xpMult: number;
+  lines: string[];
+}
+
+export interface VoidPortalState {
+  nextSpawnTimer: number;
+  activePortal: {
+    x: number;
+    y: number;
+    remaining: number;
+    propId: number;
+  } | null;
+  inVoidRealm: boolean;
+  voidReturnTimer: number;
+}
+
+export interface WorldMap {
+  id: MapId;
+  seed: number;
+  modifier: MapModifier;
+  width: number;
+  height: number;
+  tileSize: number;
+  tiles: TileType[];
+  territories: TerritoryId[];
+  props: WorldProp[];
+  enemies: Enemy[];
+  critters: Critter[];
+  spawnX: number;
+  spawnY: number;
+  bossArenaX: number;
+  bossArenaY: number;
+  portalX: number;
+  portalY: number;
+  terrainCanvas: HTMLCanvasElement;
+  minimapCanvas: HTMLCanvasElement;
+  explored: Uint8Array;
+  bossDefeated: boolean;
+}
+
+export interface ComputedStats {
+  maxHp: number; maxMana: number; physDmg: number; fireDmg: number; coldDmg: number; lightDmg: number;
+  attackSpeed: number; critChance: number; moveSpeed: number; armor: number; eleResist: number;
+  lifeOnKill: number; itemRarity: number; manaRegen: number; lifeRegen: number; extraProj: number;
+  aoeScale: number; cooldownRed: number; lifeLeech: number; vaalChargeRate: number;
+}
+
+export interface SaveData {
+  level: number;
+  xp: number;
+  unspentPassives: number;
+  allocatedPassives: string[];
+  equipped: Partial<Record<EquipSlot, EquipmentItem>>;
+  inventory: EquipmentItem[];
+  currency: Record<CurrencyType, number>;
+  gemStash: SupportGemId[];
+  skillGems: Record<SkillId, SupportGemId[]>;
+  summonLevels: Partial<Record<SummonSkillId, number>>;
+  equippedSummons: (SummonSkillId | null)[];
+  quests: Record<string, QuestProgressState>;
+  discoveredTerritories: TerritoryId[];
+  unlockedMaps: MapId[];
+  defeatedBosses: MapId[];
+  currentMap: MapId;
+  kills: number;
+}
+
+// ============ Multiplayer, Social, PvP & Trading Types ============
+export interface RemotePlayer {
+  id: string;
+  username: string;
+  x: number;
+  y: number;
+  targetX: number;
+  targetY: number;
+  facing: number;
+  moving: boolean;
+  hp: number;
+  maxHp: number;
+  level: number;
+  teamId: string | null;
+  teamColor: string | null;
+  pvpProtected: boolean;
+  alive: boolean;
+  lastSeen: number;
+  anim: number;
+  hitFlash: number;
+}
+
+export type SocialRequestKind = 'friend' | 'team' | 'ally' | 'trade';
+
+export interface SocialRequest {
+  id: string;
+  kind: SocialRequestKind;
+  fromId: string;
+  fromName: string;
+  teamId?: string;
+  teamColor?: string;
+  remaining: number; // seconds (15s timeout)
+}
+
+export interface TradeOffer {
+  items: EquipmentItem[];
+  currency: Record<CurrencyType, number>;
+  agreed: boolean;
+}
+
+export interface TradeSession {
+  tradeId: string;
+  partnerId: string;
+  partnerName: string;
+  myOffer: TradeOffer;
+  theirOffer: TradeOffer;
+  countdown: number | null; // 3s countdown when both agree
+  status: 'open' | 'countdown' | 'done';
+}
+
+export interface StatusIconInfo {
+  id: string;
+  icon: string;
+  label: string;
+  remainingSec: number;
+  color: string;
+  tooltipTitle: string;
+  tooltipBody: string;
+}
+
+export interface WorldDropPayloadItem {
+  kind: 'item' | 'currency';
+  item?: EquipmentItem;
+  currency?: CurrencyType;
+  amount?: number;
+}

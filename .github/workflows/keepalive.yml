@@ -1,0 +1,15 @@
+name: Supabase Free-Tier Keepalive
+
+on:
+  schedule:
+    - cron: '0 4 */5 * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase REST API
+        run: |
+          curl -sf "https://muauaahwjhazumiarfkm.supabase.co/rest/v1/player_directory?select=id&limit=1" \
+            -H "apikey: sb_publishable_dALdfyZOiNG4-h_mM0xOcw_0G2Srdpw" > /dev/null

@@ -1,0 +1,262 @@
+import { BossMusicTheme } from './types';
+
+export class SoundEngine {
+  private ctx: AudioContext | null = null;
+  private noiseBuf: AudioBuffer | null = null;
+  private muted = false;
+  private ambientTimer: number | null = null;
+  private bossTimer: number | null = null;
+  private bossTheme: BossMusicTheme | null = null;
+  private bossStep = 0;
+  private scale: 'dorian' | 'phrygian' | 'lydian' = 'dorian';
+  private chordStep = 0;
+
+  isMuted(): boolean { return this.muted; }
+
+  unlock() {
+    if (!this.ctx) {
+      const AC =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AC) return;
+      this.ctx = new AC();
+      this.buildNoiseBuffer();
+    }
+    if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+    this.startAmbient();
+  }
+
+  private buildNoiseBuffer() {
+    if (!this.ctx) return;
+    const len = this.ctx.sampleRate * 1.2;
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    this.noiseBuf = buf;
+  }
+
+  toggleMute(): boolean {
+    this.muted = !this.muted;
+    return this.muted;
+  }
+
+  setScale(scale: 'dorian' | 'phrygian' | 'lydian') { this.scale = scale; }
+
+  // Distinct Boss-Themed Fight Music per map type!
+  setBossMusic(theme: BossMusicTheme | null) {
+    if (this.bossTheme === theme) return;
+    this.bossTheme = theme;
+    this.bossStep = 0;
+    if (this.bossTimer !== null) {
+      window.clearInterval(this.bossTimer);
+      this.bossTimer = null;
+    }
+    if (!theme) return;
+
+    const tracks: Record<BossMusicTheme, { bpmMs: number; bass: number[]; lead: number[]; wave: OscillatorType }> = {
+      woodland: {
+        bpmMs: 240,
+        bass: [110, 110, 130.8, 110, 98, 98, 110, 146.8],
+        lead: [440, 0, 523.2, 493.8, 440, 392, 440, 587.3],
+        wave: 'triangle'
+      },
+      volcanic: {
+        bpmMs: 205,
+        bass: [82.4, 82.4, 87.3, 82.4, 73.4, 82.4, 98, 87.3],
+        lead: [329.6, 349.2, 0, 329.6, 261.6, 293.6, 329.6, 0],
+        wave: 'sawtooth'
+      },
+      glacial: {
+        bpmMs: 230,
+        bass: [130.8, 130.8, 116.5, 116.5, 98, 110, 130.8, 146.8],
+        lead: [523.2, 659.2, 587.3, 523.2, 466.1, 523.2, 698.4, 0],
+        wave: 'triangle'
+      },
+      clockwork: {
+        bpmMs: 190,
+        bass: [110, 164.8, 110, 146.8, 110, 164.8, 130.8, 123.4],
+        lead: [440, 0, 659.2, 587.3, 523.2, 493.8, 440, 329.6],
+        wave: 'square'
+      },
+      void: {
+        bpmMs: 215,
+        bass: [73.4, 73.4, 77.7, 69.3, 73.4, 110, 103.8, 73.4],
+        lead: [293.6, 415.3, 0, 349.2, 311.1, 293.6, 466.1, 0],
+        wave: 'sawtooth'
+      },
+      heroic: {
+        bpmMs: 200,
+        bass: [146.8, 146.8, 174.6, 174.6, 130.8, 130.8, 110, 146.8],
+        lead: [587.3, 659.2, 698.4, 880, 698.4, 659.2, 587.3, 523.2],
+        wave: 'triangle'
+      }
+    };
+
+    const tr = tracks[theme];
+    this.bossTimer = window.setInterval(() => {
+      if (this.muted || !this.ctx || this.ctx.state !== 'running' || !this.bossTheme) return;
+      const i = this.bossStep % tr.bass.length;
+      const bf = tr.bass[i];
+      const lf = tr.lead[i];
+      this.tone(bf, bf * 0.96, 0.21, 'sawtooth', 0.042, 0, 420);
+      if (lf > 0) this.tone(lf, lf, 0.19, tr.wave, 0.026, 0, 1600);
+      if (this.bossStep % 2 === 0) {
+        this.noiseBurst(0.06, 'lowpass', 240, 80, 0.055, 1.0);
+        this.tone(95, 42, 0.12, 'sine', 0.06);
+      } else {
+        this.noiseBurst(0.04, 'highpass', 3200, 1800, 0.022, 1.8);
+      }
+      this.bossStep += 1;
+    }, tr.bpmMs);
+  }
+
+  private startAmbient() {
+    if (this.ambientTimer !== null) return;
+    this.ambientTimer = window.setInterval(() => {
+      if (this.muted || this.bossTheme || !this.ctx || this.ctx.state !== 'running') return;
+      const pools = {
+        dorian: [146.83, 174.61, 220.0, 261.63, 293.66, 329.63, 392.0],
+        phrygian: [130.81, 138.59, 164.81, 196.0, 220.0, 261.63],
+        lydian: [174.61, 220.0, 246.94, 293.66, 329.63, 392.0, 440.0]
+      };
+      const notes = pools[this.scale];
+      const f = notes[this.chordStep % notes.length];
+      this.chordStep += this.chordStep % 3 === 0 ? 2 : 1;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, now);
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(680, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.018, now + 0.7);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 3.0);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 3.1);
+    }, 2600);
+  }
+
+  private tone(freq: number, endFreq: number, dur: number, type: OscillatorType, vol = 0.08, delay = 0, filterFreq?: number) {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime + delay;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    if (endFreq !== freq) osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + dur);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(vol, now + Math.min(0.012, dur * 0.2));
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    if (filterFreq) {
+      const f = this.ctx.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.setValueAtTime(filterFreq, now);
+      osc.connect(f);
+      f.connect(gain);
+    } else osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+  }
+
+  private noiseBurst(dur: number, filterType: BiquadFilterType, startFreq: number, endFreq: number, vol = 0.07, q = 1.8, delay = 0) {
+    if (this.muted || !this.ctx || !this.noiseBuf || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime + delay;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.Q.setValueAtTime(q, now);
+    filter.frequency.setValueAtTime(startFreq, now);
+    if (endFreq !== startFreq) filter.frequency.exponentialRampToValueAtTime(Math.max(60, endFreq), now + dur);
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(vol, now + Math.min(0.008, dur * 0.15));
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.ctx.destination);
+    src.start(now);
+    src.stop(now + dur + 0.02);
+  }
+
+  playBow() {
+    const v = 0.94 + Math.random() * 0.12;
+    this.noiseBurst(0.065, 'bandpass', 2400 * v, 650, 0.075, 2.2);
+    this.tone(240 * v, 78, 0.11, 'triangle', 0.095, 0, 900);
+    this.tone(1180 * v, 420, 0.08, 'sine', 0.032, 0.005);
+  }
+  playHit(crit = false) {
+    const v = 0.92 + Math.random() * 0.16;
+    if (crit) {
+      this.noiseBurst(0.11, 'bandpass', 3200 * v, 900, 0.085, 1.5);
+      this.tone(185 * v, 48, 0.16, 'sine', 0.11);
+      this.tone(1320 * v, 580, 0.13, 'sawtooth', 0.04, 0, 2200);
+    } else {
+      this.noiseBurst(0.055, 'lowpass', 1400 * v, 320, 0.05, 1.0);
+      this.tone(150 * v, 55, 0.085, 'triangle', 0.075, 0, 500);
+    }
+  }
+  playArc() {
+    const v = 0.94 + Math.random() * 0.12;
+    this.noiseBurst(0.14, 'highpass', 3600, 1200, 0.065, 2.0);
+    this.tone(980 * v, 210, 0.17, 'sawtooth', 0.055, 0, 2800);
+    this.tone(120, 46, 0.15, 'sine', 0.075);
+  }
+  playDash() {
+    this.noiseBurst(0.22, 'bandpass', 420, 2200, 0.085, 2.4);
+    this.tone(420, 95, 0.19, 'sine', 0.065);
+  }
+  playRain() {
+    for (let i = 0; i < 4; i++) this.noiseBurst(0.11, 'bandpass', 2600 - i * 180, 620, 0.045, 2.8, i * 0.045);
+    this.tone(190, 52, 0.22, 'triangle', 0.085, 0.05);
+  }
+  playFlask() { this.tone(480, 680, 0.1, 'sine', 0.055); this.tone(680, 980, 0.12, 'sine', 0.045, 0.07); }
+  playClick() { this.tone(660, 480, 0.04, 'triangle', 0.032); }
+  playLoot(tier: 'normal' | 'magic' | 'rare' | 'unique' | 'currency' | 'gem' | 'summon') {
+    if (tier === 'summon') {
+      this.tone(293.66, 293.66, 0.65, 'triangle', 0.09);
+      this.tone(440, 440, 0.6, 'sine', 0.08, 0.08);
+      this.tone(659.25, 659.25, 0.65, 'sine', 0.08, 0.16);
+    } else if (tier === 'unique') {
+      this.tone(196, 196, 0.65, 'triangle', 0.1);
+      this.tone(587.33, 587.33, 0.55, 'sine', 0.08, 0.06);
+      this.tone(880, 880, 0.7, 'sine', 0.08, 0.14);
+    } else if (tier === 'rare') {
+      this.tone(523.25, 523.25, 0.28, 'triangle', 0.075);
+      this.tone(783.99, 783.99, 0.35, 'sine', 0.065, 0.06);
+    } else if (tier === 'currency' || tier === 'gem') {
+      this.tone(659.25, 659.25, 0.2, 'sine', 0.055);
+      this.tone(987.77, 987.77, 0.24, 'sine', 0.045, 0.05);
+    } else if (tier === 'magic') this.tone(520, 620, 0.11, 'sine', 0.04);
+  }
+  playLevelUp() {
+    this.tone(293.66, 293.66, 0.28, 'triangle', 0.085, 0);
+    this.tone(440, 440, 0.32, 'triangle', 0.085, 0.1);
+    this.tone(587.33, 587.33, 0.42, 'sine', 0.085, 0.2);
+    this.tone(880, 880, 0.55, 'sine', 0.085, 0.32);
+  }
+  playBossRoar() {
+    this.noiseBurst(0.5, 'lowpass', 580, 120, 0.095, 1.5);
+    this.tone(110, 42, 0.58, 'sawtooth', 0.095, 0, 420);
+  }
+  playVaal() {
+    this.noiseBurst(0.35, 'bandpass', 600, 3200, 0.07, 2.0);
+    this.tone(180, 740, 0.45, 'sawtooth', 0.075, 0, 2200);
+  }
+  playVoidRift() {
+    this.noiseBurst(0.75, 'bandpass', 1800, 180, 0.09, 3.2);
+    this.tone(92, 46, 0.9, 'sawtooth', 0.09, 0, 380);
+    this.tone(415.3, 277.18, 0.75, 'sine', 0.07, 0.12);
+  }
+  playSummon() {
+    this.noiseBurst(0.28, 'bandpass', 900, 2400, 0.045, 2.2);
+    this.tone(261.63, 392.0, 0.35, 'triangle', 0.065, 0);
+    this.tone(392.0, 587.33, 0.4, 'sine', 0.06, 0.08);
+  }
+}
