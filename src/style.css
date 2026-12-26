@@ -451,6 +451,21 @@ html, body {
 .qc-reward { font-size: 10.5px; color: #93c5fd; }
 
 .atlas-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.atlas-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.atlas-search-input {
+  flex: 1; min-width: 180px; padding: 6px 12px; border-radius: 999px;
+  border: 1px solid rgba(168, 134, 76, 0.55); background: rgba(8, 11, 19, 0.92);
+  color: #f8fafc; font-family: var(--font-ui); font-size: 11.5px; user-select: text;
+}
+.atlas-search-input:focus { outline: none; border-color: #f5d26a; }
+.atlas-pagination {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  margin-top: 10px; font-size: 11.5px; color: #cbd5e1;
+}
+.tree-match-badge {
+  padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 700;
+  background: rgba(136, 19, 55, 0.85); border: 1px solid #fb7185; color: #ffe4e6;
+}
 .atlas-card { background: var(--bg-slot); border: 1px solid var(--border-dim); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 5px; }
 .atlas-card.unlocked { border-color: var(--border-brass); }
 .atlas-card.current { border-color: var(--border-gold); }

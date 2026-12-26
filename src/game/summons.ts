@@ -174,12 +174,24 @@ export const SUMMON_ORDER: SummonSkillId[] = [
   'storm_djinn'
 ];
 
-export function getSummonStats(id: SummonSkillId, level: number) {
+export function getSummonStats(
+  id: SummonSkillId,
+  level: number,
+  playerLevel = 1,
+  mapLevel = 1,
+  playerBonusDmg = 0
+) {
   const def = SUMMON_SKILLS[id];
   const lv = Math.max(1, level);
-  const maxHp = Math.round(def.baseHp * (1 + (lv - 1) * 0.28));
-  const damage = Math.round(def.baseDmg * (1 + (lv - 1) * 0.25));
+  // Deep pet scaling with player level, current map level, and player weapon/tree damage!
+  const progLv = Math.max(1, playerLevel, Math.round(mapLevel * 0.75));
+  const hpProg = 1 + (progLv - 1) * 0.22 + Math.pow(Math.max(0, progLv - 10), 1.25) * 0.08;
+  const dmgProg = 1 + (progLv - 1) * 0.16 + Math.pow(Math.max(0, progLv - 10), 1.18) * 0.05;
+  const maxHp = Math.round(def.baseHp * (1 + (lv - 1) * 0.28) * hpProg);
+  const damage = Math.round((def.baseDmg * (1 + (lv - 1) * 0.25) + playerBonusDmg * 0.22) * dmgProg);
   // Exact scaling rule: starting level 5 +1, and +1 for each additional level
   const count = def.baseCount + (lv >= 5 ? lv - 4 : 0);
-  return { maxHp, damage, count, level: lv };
+  const speed = Math.round(def.speed * (1 + Math.min(0.3, (lv - 1) * 0.04)));
+  const attackCooldown = +(def.attackCooldown * Math.max(0.65, 1 - (lv - 1) * 0.035)).toFixed(2);
+  return { maxHp, damage, count, level: lv, speed, attackCooldown };
 }

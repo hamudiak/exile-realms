@@ -10,7 +10,7 @@ import {
   TerritoryId
 } from './types';
 
-export const MAX_MAPS = 30;
+export const MAX_MAPS = 180;
 
 export const SAGA_INFO: Record<MapSaga, { label: string; color: string }> = {
   exile: { label: 'Exile Realms', color: '#e0b96a' },
@@ -18,6 +18,11 @@ export const SAGA_INFO: Record<MapSaga, { label: string; color: string }> = {
   tl2: { label: 'Torchlight II', color: '#fb923c' },
   tl3: { label: 'Torchlight III', color: '#f472b6' },
   minecraft: { label: 'Minecraft', color: '#4ade80' },
+  atlas_shaper: { label: 'Atlas of Worlds', color: '#fbbf24' },
+  abyssal_depths: { label: 'Abyssal Delve', color: '#22d3ee' },
+  celestial_rift: { label: 'Celestial Astral', color: '#a78bfa' },
+  nether_dominion: { label: 'Infernal Dominion', color: '#fb7185' },
+  eternal_void: { label: 'Eternal Endgame', color: '#e879f9' },
   void: { label: 'Void Breach', color: '#c084fc' }
 };
 
@@ -417,10 +422,163 @@ const EXTRA_MAP_SPECS: MapSeedSpec[] = [
   }
 ];
 
+// ============ 150 ENDGAME ATLAS MAPS (30 per Saga, Lv.20 → Lv.105) ============
+interface EndgameThemeDef {
+  saga: MapSaga;
+  prefix: string;
+  label: string;
+  lvStart: number;
+  lvStep: number;
+  riverStyle: 'water' | 'lava' | 'glacier';
+  bridgeStyle: 'wood' | 'iron' | 'frost_wood';
+  water: [string, string, string, string];
+  ground: [string, string, string, string];
+  road: [string, string];
+  cliff: [string, string, string];
+  accent: string;
+  minimap: string;
+  ambient: TerritoryDef['ambientType'];
+  ambientColor: string;
+  tint?: string;
+  trees: Partial<Record<PropType, number>>;
+  details: Partial<Record<PropType, number>>;
+  enemies: EnemyArchetype[];
+  bosses: EnemyArchetype[];
+  bossMusic: BossMusicTheme;
+  musicScale: 'dorian' | 'phrygian' | 'lydian';
+  adj: string[];
+  noun: string[];
+  bossTitle: string[];
+}
+
+const ENDGAME_SAGA_THEMES: EndgameThemeDef[] = [
+  {
+    saga: 'atlas_shaper', prefix: 'shaper', label: 'Atlas of Worlds', lvStart: 20, lvStep: 1.5,
+    riverStyle: 'water', bridgeStyle: 'wood',
+    water: ['#1d3b5c', '#2e6396', '#b8e1ff', '#3a4a33'], ground: ['#546940', '#607848', '#465734', '#708752'],
+    road: ['#9e835c', '#69533a'], cliff: ['#635748', '#3d342a', '#241e18'], accent: '#fbbf24', minimap: '#5c7046',
+    ambient: 'firefly', ambientColor: '#fde68a', trees: { oak: 0.5, conifer: 0.35, crystal_spire: 0.15 },
+    details: { flowers: 0.35, rock: 0.35, bush: 0.3 },
+    enemies: ['bandit_archer', 'skeleton', 'arcane_sentinel', 'treant'],
+    bosses: ['boss_brambleheart', 'boss_malakor'], bossMusic: 'heroic', musicScale: 'dorian',
+    adj: ['Gilded', 'Sovereign', 'Cartographer’s', 'Sunlit', 'Ancient', 'Crowned'],
+    noun: ['Courtyard', 'Atoll', 'Citadel', 'Terrace', 'Orchard', 'Sanctuary', 'Promenade', 'Spire', 'Rampart', 'Causeway'],
+    bossTitle: ['Atlas Warden', 'Shaper’s Herald', 'High Justicar', 'Grand Cartographer', 'Golden Sovereign']
+  },
+  {
+    saga: 'abyssal_depths', prefix: 'abyss', label: 'Abyssal Delve', lvStart: 28, lvStep: 1.8,
+    riverStyle: 'glacier', bridgeStyle: 'frost_wood',
+    water: ['#0f2d3f', '#1c5d78', '#8cf0ff', '#233b4a'], ground: ['#233947', '#2b4759', '#1b2d38', '#35566b'],
+    road: ['#4f6d7d', '#2d414d'], cliff: ['#2f4959', '#1d2f3b', '#101b24'], accent: '#22d3ee', minimap: '#284554',
+    ambient: 'snow', ambientColor: '#67e8f9', tint: 'rgba(10, 26, 40, 0.14)',
+    trees: { crystal_spire: 0.65, frost_pine: 0.35 }, details: { rock: 0.55, gravestone: 0.25, bone_pile: 0.2 },
+    enemies: ['frost_revenant', 'river_lurker', 'slime_ice', 'wolf_frost'],
+    bosses: ['boss_malakor', 'boss_azathul'], bossMusic: 'glacial', musicScale: 'lydian',
+    adj: ['Sunken', 'Tidal', 'Glacial', 'Chilled', 'Fathomless', 'Sapphire'],
+    noun: ['Trench', 'Cavern', 'Grotto', 'Rift', 'Abyss', 'Delve', 'Fjord', 'Basin', 'Hollow', 'Chasm'],
+    bossTitle: ['Tide Sovereign', 'Depth Stalker', 'Glacier Monarch', 'Abyssal Leviathan', 'Rime Warden']
+  },
+  {
+    saga: 'celestial_rift', prefix: 'astral', label: 'Celestial Astral', lvStart: 36, lvStep: 2.0,
+    riverStyle: 'glacier', bridgeStyle: 'frost_wood',
+    water: ['#261d4a', '#4e3b8c', '#dfd4ff', '#453c66'], ground: ['#352d59', '#41376e', '#282245', '#524687'],
+    road: ['#786aa8', '#493f6e'], cliff: ['#4f4578', '#31294f', '#1c1730'], accent: '#a78bfa', minimap: '#433870',
+    ambient: 'wisp', ambientColor: '#c4b5fd', tint: 'rgba(20, 12, 46, 0.14)',
+    trees: { crystal_spire: 0.6, void_monolith: 0.4 }, details: { rock: 0.5, flowers: 0.25, gravestone: 0.25 },
+    enemies: ['arcane_sentinel', 'chaos_weaver', 'ashen_wraith', 'void_stalker'],
+    bosses: ['boss_malakor', 'boss_azathul'], bossMusic: 'clockwork', musicScale: 'lydian',
+    adj: ['Starlit', 'Nebula', 'Eclipse', 'Astral', 'Lunar', 'Cosmic'],
+    noun: ['Observatory', 'Nexus', 'Vault', 'Pinnacle', 'Reliquary', 'Crossing', 'Gallery', 'Horizon', 'Prism', 'Atrium'],
+    bossTitle: ['Star Weaver', 'Eclipse Archon', 'Astral Arbiter', 'Celestial Regent', 'Comet Keeper']
+  },
+  {
+    saga: 'nether_dominion', prefix: 'infernal', label: 'Infernal Dominion', lvStart: 44, lvStep: 2.1,
+    riverStyle: 'lava', bridgeStyle: 'iron',
+    water: ['#7a190a', '#cf3b17', '#ffbe55', '#3d221c'], ground: ['#422620', '#522f27', '#331c17', '#663a30'],
+    road: ['#7a483a', '#4a2920'], cliff: ['#522c24', '#331914', '#1c0d0a'], accent: '#fb7185', minimap: '#542d26',
+    ambient: 'ember', ambientColor: '#fb7185', tint: 'rgba(42, 10, 10, 0.14)',
+    trees: { charred_pine: 0.65, void_monolith: 0.35 }, details: { bone_pile: 0.45, rock: 0.4, gravestone: 0.15 },
+    enemies: ['magma_golem', 'pyromancer', 'cinder_imp', 'ash_hound'],
+    bosses: ['boss_ignis', 'boss_azathul'], bossMusic: 'volcanic', musicScale: 'phrygian',
+    adj: ['Molten', 'Cinder', 'Brimstone', 'Bloodforged', 'Ashen', 'Searing'],
+    noun: ['Foundry', 'Caldera', 'Bastion', 'Crucible', 'Keep', 'Gate', 'Bridge', 'Throne', 'Furnace', 'Pit'],
+    bossTitle: ['Forge Tyrant', 'Ash Emperor', 'Brimstone Lord', 'Cinder Executioner', 'Infernal Warlord']
+  },
+  {
+    saga: 'eternal_void', prefix: 'eternal', label: 'Eternal Endgame', lvStart: 52, lvStep: 2.3,
+    riverStyle: 'glacier', bridgeStyle: 'iron',
+    water: ['#160926', '#3c1466', '#e8a6ff', '#2d1c42'], ground: ['#211530', '#2b1b40', '#160d21', '#382452'],
+    road: ['#533c70', '#2e1f42'], cliff: ['#36244f', '#1e132e', '#0f0817'], accent: '#e879f9', minimap: '#321e4a',
+    ambient: 'void_mote', ambientColor: '#f0abfc', tint: 'rgba(28, 6, 48, 0.18)',
+    trees: { void_monolith: 0.75, crystal_spire: 0.25 }, details: { bone_pile: 0.4, rock: 0.35, gravestone: 0.25 },
+    enemies: ['void_stalker', 'chaos_weaver', 'slime_void', 'arcane_sentinel'],
+    bosses: ['boss_azathul', 'boss_malakor'], bossMusic: 'void', musicScale: 'phrygian',
+    adj: ['Eldritch', 'Oblivion', 'Infinite', 'Fractured', 'Timeless', 'Voidbound'],
+    noun: ['Threshold', 'Maw', 'Domain', 'Labyrinth', 'Sanctum', 'Dominion', 'Edge', 'Spiral', 'Monolith', 'Eclipse'],
+    bossTitle: ['Void Sovereign', 'Harbinger of End', 'Oblivion Seeker', 'Elder Unmaker', 'Rift Monarch']
+  }
+];
+
+function buildEndgame150Maps(): MapSeedSpec[] {
+  const out: MapSeedSpec[] = [];
+  for (const th of ENDGAME_SAGA_THEMES) {
+    for (let i = 0; i < 30; i++) {
+      const a = th.adj[Math.floor(i / 5) % th.adj.length];
+      const n = th.noun[i % th.noun.length];
+      const tierNum = i + 1;
+      const lv0 = Math.min(100, Math.round(th.lvStart + i * th.lvStep));
+      const lv1 = Math.min(105, lv0 + 4);
+      const bTitle = th.bossTitle[i % th.bossTitle.length];
+      const name = `${a} ${n} ${i >= 10 ? (i >= 20 ? 'III' : 'II') : 'I'}`.replace(/ I$/, '');
+      out.push({
+        id: `${th.prefix}_${String(tierNum).padStart(2, '0')}`,
+        name,
+        subtitle: `${th.label} • Tier ${tierNum}/30 — Lv.${lv0}–${lv1} scaled realm`,
+        saga: th.saga,
+        bossMusic: th.bossMusic,
+        levelRange: [lv0, lv1],
+        riverStyle: th.riverStyle,
+        bridgeStyle: th.bridgeStyle,
+        water: th.water,
+        ground: th.ground,
+        road: th.road,
+        cliff: th.cliff,
+        accent: th.accent,
+        minimap: th.minimap,
+        ambient: th.ambient,
+        ambientColor: th.ambientColor,
+        tint: th.tint,
+        trees: th.trees,
+        details: th.details,
+        enemies: th.enemies,
+        bossArch: th.bosses[i % th.bosses.length],
+        bossName: `${bTitle} of ${n}`,
+        musicScale: th.musicScale,
+        territoryNames: [
+          `${n} Entry`,
+          `${a} Approach`,
+          `${n} Heart`,
+          `Outer ${n}`,
+          `${bTitle} Arena`
+        ],
+        miniBossNames: [
+          `${a} Sentinel`,
+          `Riftborn ${n}`,
+          `${th.label.split(' ')[0]} Guard`,
+          `Dread ${bTitle}`
+        ]
+      });
+    }
+  }
+  return out;
+}
+
+const ALL_EXTRA_SPECS: MapSeedSpec[] = [...EXTRA_MAP_SPECS, ...buildEndgame150Maps()];
+
 export const EXTRA_MAPS: Record<MapId, MapDef> = {};
 export const EXTRA_TERRITORIES: Record<TerritoryId, TerritoryDef> = {};
 
-EXTRA_MAP_SPECS.forEach((spec, idx) => {
+ALL_EXTRA_SPECS.forEach((spec, idx) => {
   const built = buildMapFromSpec(spec, idx + 4);
   EXTRA_MAPS[spec.id] = built.map;
   for (const t of built.territories) {
@@ -433,7 +591,12 @@ export const DEFAULT_UNLOCKED_MAPS: MapId[] = [
   'tl1_ember_mines',
   'tl2_estherian_steppes',
   'tl3_goblin_frontier',
-  'mc_overworld_plains'
+  'mc_overworld_plains',
+  'shaper_01',
+  'abyss_01',
+  'astral_01',
+  'infernal_01',
+  'eternal_01'
 ];
 
 export const TEAM_COLORS = [

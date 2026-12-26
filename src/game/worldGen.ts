@@ -2,6 +2,7 @@ import { ENEMY_TEMPLATES, MAPS, NORMAL_MAP_MOD, RARE_ENEMY_MODS, TERRITORIES } f
 import {
   Critter,
   CritterKind,
+  DreadZone,
   Enemy,
   EnemyArchetype,
   EnemyRarity,
@@ -13,6 +14,9 @@ import {
   WorldMap,
   WorldProp
 } from './types';
+
+export const CHUNK_TILES = 32;
+const MAX_CACHED_CHUNKS = 20;
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -72,13 +76,27 @@ function makeEnemyEntity(
   overrideName?: string
 ): Enemy {
   const tpl = ENEMY_TEMPLATES[arch];
-  const lvScale = 1 + (lv - 1) * 0.22;
+  // Deep endgame scaling curve across Lv.1 -> Lv.105+ (on top of 3x Boss/Elite/Void buff!)
+  const lvHp = 1 + (lv - 1) * 0.22 + Math.pow(Math.max(0, lv - 15), 1.28) * 0.06;
+  const lvDmg = 1 + (lv - 1) * 0.14 + Math.pow(Math.max(0, lv - 15), 1.18) * 0.035;
   const rHp =
     rarity === 'elite_boss' ? 3.75 : rarity === 'miniboss' ? 12.6 : rarity === 'rare' ? 2.4 : rarity === 'magic' ? 1.5 : 1;
   const rDmg =
     rarity === 'elite_boss' ? 3.45 : rarity === 'miniboss' ? 4.95 : rarity === 'rare' ? 1.4 : rarity === 'magic' ? 1.2 : 1;
-  const maxHp = Math.round(tpl.hp * lvScale * rHp * modifier.monsterHpMult);
-  const damage = Math.round(tpl.damage * (1 + (lv - 1) * 0.14) * rDmg * modifier.monsterDmgMult);
+  const bossTierHp =
+    rarity === 'elite_boss'
+      ? 1 + Math.pow(Math.max(0, lv - 5), 1.32) * 0.075
+      : rarity === 'miniboss'
+      ? 1 + Math.pow(Math.max(0, lv - 5), 1.25) * 0.055
+      : 1;
+  const bossTierDmg =
+    rarity === 'elite_boss'
+      ? 1 + Math.pow(Math.max(0, lv - 5), 1.18) * 0.045
+      : rarity === 'miniboss'
+      ? 1 + Math.pow(Math.max(0, lv - 5), 1.15) * 0.035
+      : 1;
+  const maxHp = Math.round(tpl.hp * lvHp * rHp * bossTierHp * modifier.monsterHpMult);
+  const damage = Math.round(tpl.damage * lvDmg * rDmg * bossTierDmg * modifier.monsterDmgMult);
   const mods: string[] = [];
   if (rarity === 'rare' || rarity === 'miniboss') {
     const m1 = RARE_ENEMY_MODS[Math.floor(rng() * RARE_ENEMY_MODS.length)];
@@ -89,10 +107,11 @@ function makeEnemyEntity(
     mods.push('Augmented');
   }
   const isBossLike = rarity === 'elite_boss' || rarity === 'miniboss';
+  const dreadSpeed = mods.includes('Nightmare') || mods.includes('Stalker') ? 1.18 : 1;
   return {
     id,
     archetype: arch,
-    name: overrideName ?? (rarity === 'rare' ? `Frenzied ${tpl.name}` : rarity === 'magic' ? `Dire ${tpl.name}` : tpl.name),
+    name: overrideName ?? (rarity === 'rare' ? `${mods[0] === 'Nightmare' ? 'Dread' : 'Frenzied'} ${tpl.name}` : rarity === 'magic' ? `Dire ${tpl.name}` : tpl.name),
     level: lv,
     rarity,
     mods,
@@ -106,13 +125,13 @@ function makeEnemyEntity(
     hp: maxHp,
     maxHp,
     damage,
-    speed: tpl.speed * (mods.includes('Hasted') || mods.includes('Swift') ? 1.2 : 1),
+    speed: tpl.speed * (mods.includes('Hasted') || mods.includes('Swift') ? 1.2 : 1) * dreadSpeed,
     radius: rarity === 'miniboss' ? Math.max(11, tpl.radius + 3) : tpl.radius,
-    aggroRange: isBossLike ? Math.max(195, tpl.aggroRange) : tpl.aggroRange,
+    aggroRange: isBossLike ? Math.max(210, tpl.aggroRange) : mods.includes('Stalker') ? tpl.aggroRange + 45 : tpl.aggroRange,
     attackRange: tpl.attackRange,
     attackCooldown: tpl.attackCooldown,
     attackTimer: rng() * 0.5,
-    behavior: rarity === 'elite_boss' ? 'boss' : rarity === 'miniboss' ? 'boss' : tpl.behavior,
+    behavior: isBossLike ? 'boss' : tpl.behavior,
     animTimer: rng() * 6,
     hitFlash: 0,
     chillTimer: 0,
@@ -120,7 +139,7 @@ function makeEnemyEntity(
     igniteDps: 0,
     shockTimer: 0,
     facing: 1,
-    bossPhaseTimer: isBossLike ? (rarity === 'miniboss' ? 4.4 : 3.2) : undefined,
+    bossPhaseTimer: isBossLike ? (rarity === 'miniboss' ? 4.2 : 3.0) : undefined,
     bossPattern: 0,
     aiStateTimer: rng() * 2
   };
@@ -128,129 +147,67 @@ function makeEnemyEntity(
 
 function makeCritter(id: number, kind: CritterKind, x: number, y: number, rng: () => number): Critter {
   return {
-    id,
-    kind,
-    x,
-    y,
-    vx: 0,
-    vy: 0,
-    timer: 0.8 + rng() * 2.4,
-    facing: rng() < 0.5 ? -1 : 1,
-    anim: rng() * 8,
-    state: 'idle',
-    breathPhase: rng() * Math.PI * 2,
-    hopZ: 0,
-    hopVz: 0
+    id, kind, x, y, vx: 0, vy: 0, timer: 0.8 + rng() * 2.4,
+    facing: rng() < 0.5 ? -1 : 1, anim: rng() * 8, state: 'idle',
+    breathPhase: rng() * Math.PI * 2, hopZ: 0, hopVz: 0
   };
 }
 
-function bakeTerrain(
-  width: number,
-  height: number,
-  tileSize: number,
-  tiles: TileType[],
-  territories: TerritoryId[],
-  mapId: MapId,
-  seed: number
-): { terrainCanvas: HTMLCanvasElement; minimapCanvas: HTMLCanvasElement } {
-  const mapDef = MAPS[mapId];
+function bakeTerrainChunk(world: WorldMap, cx: number, cy: number): HTMLCanvasElement {
+  const { width, height, tileSize, tiles, territories, seed } = world;
+  const mapDef = MAPS[world.id];
+  const tx0 = cx * CHUNK_TILES;
+  const ty0 = cy * CHUNK_TILES;
+  const tw = Math.min(CHUNK_TILES, width - tx0);
+  const th = Math.min(CHUNK_TILES, height - ty0);
   const idx = (tx: number, ty: number) => ty * width + tx;
-  const inBounds = (tx: number, ty: number) => tx >= 0 && ty >= 0 && tx < width && ty < height;
   const isRoadLike = (tx: number, ty: number) => {
-    if (!inBounds(tx, ty)) return false;
+    if (tx < 0 || ty < 0 || tx >= width || ty >= height) return false;
     const t = tiles[idx(tx, ty)];
     return t === 'road' || t === 'bridge';
   };
 
-  const terrainCanvas = document.createElement('canvas');
-  terrainCanvas.width = width * tileSize;
-  terrainCanvas.height = height * tileSize;
-  const tctx = terrainCanvas.getContext('2d')!;
+  const c = document.createElement('canvas');
+  c.width = tw * tileSize;
+  c.height = th * tileSize;
+  const tctx = c.getContext('2d')!;
   tctx.imageSmoothingEnabled = false;
 
-  for (let ty = 0; ty < height; ty++) {
-    for (let tx = 0; tx < width; tx++) {
+  for (let ly = 0; ly < th; ly++) {
+    const ty = ty0 + ly;
+    for (let lx = 0; lx < tw; lx++) {
+      const tx = tx0 + lx;
       const tDef = TERRITORIES[territories[idx(tx, ty)]];
       const tile = tiles[idx(tx, ty)];
-      const px = tx * tileSize;
-      const py = ty * tileSize;
-      const h = hash2d(tx, ty, seed + 7);
+      const px = lx * tileSize;
+      const py = ly * tileSize;
       const nMacro = valueNoise(tx, ty, 6.5, seed + 41);
 
       tctx.fillStyle = tDef.groundColors[0];
       tctx.fillRect(px, py, tileSize, tileSize);
+      if (nMacro > 0.58) { tctx.fillStyle = tDef.groundColors[1]; tctx.fillRect(px, py, tileSize, tileSize); }
+      else if (nMacro < 0.34) { tctx.fillStyle = tDef.groundColors[2]; tctx.fillRect(px, py, tileSize, tileSize); }
 
-      if (nMacro > 0.58) {
-        tctx.fillStyle = tDef.groundColors[1];
-        tctx.fillRect(px, py, tileSize, tileSize);
-      } else if (nMacro < 0.34) {
-        tctx.fillStyle = tDef.groundColors[2];
-        tctx.fillRect(px, py, tileSize, tileSize);
-      }
-
-      for (let s = 0; s < 10; s++) {
-        const sh1 = hash2d(tx * 13 + s, ty * 17 + s, seed + 3);
-        const sh2 = hash2d(tx * 29 + s, ty * 7 + s, seed + 19);
-        const sx = px + Math.floor(sh1 * 14);
-        const sy = py + Math.floor(sh2 * 14);
-        if (s % 4 === 0) {
-          tctx.fillStyle = tDef.groundColors[3];
-          tctx.fillRect(sx, sy, 2, 1);
-          tctx.fillRect(sx + 1, sy - 1, 1, 1);
-        } else if (s % 3 === 0) {
-          tctx.fillStyle = tDef.groundColors[2];
-          tctx.fillRect(sx, sy, 2, 2);
-        } else {
-          tctx.fillStyle = tDef.groundColors[1];
-          tctx.fillRect(sx, sy, 2, 1);
-        }
+      for (let s = 0; s < 8; s++) {
+        const sx = px + Math.floor(hash2d(tx * 13 + s, ty * 17 + s, seed + 3) * 14);
+        const sy = py + Math.floor(hash2d(tx * 29 + s, ty * 7 + s, seed + 19) * 14);
+        tctx.fillStyle = s % 4 === 0 ? tDef.groundColors[3] : s % 3 === 0 ? tDef.groundColors[2] : tDef.groundColors[1];
+        tctx.fillRect(sx, sy, 2, s % 3 === 0 ? 2 : 1);
       }
 
       if (tile === 'road') {
-        const up = isRoadLike(tx, ty - 1);
-        const down = isRoadLike(tx, ty + 1);
-        const left = isRoadLike(tx - 1, ty);
-        const right = isRoadLike(tx + 1, ty);
         tctx.fillStyle = tDef.roadColor;
         tctx.fillRect(px, py, tileSize, tileSize);
-        if (!up) {
-          tctx.fillStyle = tDef.roadEdge;
-          tctx.fillRect(px, py, tileSize, 2);
-          for (let ox = 0; ox < tileSize; ox += 4) {
-            if (hash2d(tx * 4 + ox, ty, seed + 51) > 0.45) {
-              tctx.fillStyle = tDef.groundColors[0];
-              tctx.fillRect(px + ox, py, 3, 2);
-              tctx.fillStyle = tDef.roadEdge;
-              tctx.fillRect(px + ox, py + 2, 3, 1);
-            }
-          }
-        }
-        if (!down) {
-          tctx.fillStyle = tDef.roadEdge;
-          tctx.fillRect(px, py + tileSize - 2, tileSize, 2);
-          for (let ox = 0; ox < tileSize; ox += 4) {
-            if (hash2d(tx * 4 + ox, ty, seed + 59) > 0.45) {
-              tctx.fillStyle = tDef.groundColors[2];
-              tctx.fillRect(px + ox, py + tileSize - 2, 3, 2);
-              tctx.fillStyle = tDef.roadEdge;
-              tctx.fillRect(px + ox, py + tileSize - 3, 3, 1);
-            }
-          }
-        }
-        if (!left) {
-          tctx.fillStyle = tDef.roadEdge;
-          tctx.fillRect(px, py, 2, tileSize);
-        }
-        if (!right) {
-          tctx.fillStyle = tDef.roadEdge;
-          tctx.fillRect(px + tileSize - 2, py, 2, tileSize);
-        }
-        for (let r = 0; r < 4; r++) {
-          const rh1 = hash2d(tx * 9 + r, ty * 5 + r, seed + 71);
-          const rh2 = hash2d(tx * 3 + r, ty * 11 + r, seed + 73);
+        if (!isRoadLike(tx, ty - 1)) { tctx.fillStyle = tDef.roadEdge; tctx.fillRect(px, py, tileSize, 2); }
+        if (!isRoadLike(tx, ty + 1)) { tctx.fillStyle = tDef.roadEdge; tctx.fillRect(px, py + tileSize - 2, tileSize, 2); }
+        if (!isRoadLike(tx - 1, ty)) { tctx.fillStyle = tDef.roadEdge; tctx.fillRect(px, py, 2, tileSize); }
+        if (!isRoadLike(tx + 1, ty)) { tctx.fillStyle = tDef.roadEdge; tctx.fillRect(px + tileSize - 2, py, 2, tileSize); }
+        for (let r = 0; r < 3; r++) {
+          const rx = px + 2 + Math.floor(hash2d(tx * 9 + r, ty * 5 + r, seed + 71) * 12);
+          const ry = py + 2 + Math.floor(hash2d(tx * 3 + r, ty * 11 + r, seed + 73) * 12);
           tctx.fillStyle = r % 2 === 0 ? tDef.roadEdge : '#b08b63';
-          tctx.globalAlpha = 0.4;
-          tctx.fillRect(px + 2 + Math.floor(rh1 * 12), py + 2 + Math.floor(rh2 * 12), 2, 1);
+          tctx.globalAlpha = 0.35;
+          tctx.fillRect(rx, ry, 2, 1);
           tctx.globalAlpha = 1;
         }
       } else if (tile === 'ruin_floor') {
@@ -266,72 +223,105 @@ function bakeTerrain(
         tctx.fillRect(px + 1, py + 1, 4, 1);
         tctx.fillRect(px + 9, py + 9, 4, 1);
       } else if (tile === 'cliff') {
-        tctx.fillStyle = tDef.cliffTop;
-        tctx.fillRect(px, py, tileSize, 5);
-        tctx.fillStyle = '#141518';
-        tctx.fillRect(px, py + 5, tileSize, 1);
-        tctx.fillStyle = tDef.cliffFace;
-        tctx.fillRect(px, py + 6, tileSize, 7);
-        tctx.fillStyle = tDef.cliffDark;
-        tctx.fillRect(px, py + 12, tileSize, 4);
+        tctx.fillStyle = tDef.cliffTop; tctx.fillRect(px, py, tileSize, 5);
+        tctx.fillStyle = '#141518'; tctx.fillRect(px, py + 5, tileSize, 1);
+        tctx.fillStyle = tDef.cliffFace; tctx.fillRect(px, py + 6, tileSize, 7);
+        tctx.fillStyle = tDef.cliffDark; tctx.fillRect(px, py + 12, tileSize, 4);
       } else if (tile === 'water') {
-        tctx.fillStyle = mapDef.waterBase;
-        tctx.fillRect(px, py, tileSize, tileSize);
-        tctx.fillStyle = mapDef.waterMid;
-        tctx.globalAlpha = 0.45;
-        tctx.fillRect(px + 3, py + 2, 4, 12);
-        tctx.fillRect(px + 10, py, 3, 14);
+        tctx.fillStyle = mapDef.waterBase; tctx.fillRect(px, py, tileSize, tileSize);
+        tctx.fillStyle = mapDef.waterMid; tctx.globalAlpha = 0.45;
+        tctx.fillRect(px + 3, py + 2, 4, 12); tctx.fillRect(px + 10, py, 3, 14);
         tctx.globalAlpha = 1;
-        const leftLand = tx > 0 && tiles[idx(tx - 1, ty)] !== 'water' && tiles[idx(tx - 1, ty)] !== 'bridge';
-        const rightLand = tx < width - 1 && tiles[idx(tx + 1, ty)] !== 'water' && tiles[idx(tx + 1, ty)] !== 'bridge';
-        if (leftLand) {
-          tctx.fillStyle = mapDef.waterBank;
-          tctx.fillRect(px, py, 4, tileSize);
-          tctx.fillStyle = mapDef.waterFoam;
-          tctx.fillRect(px + 4, py + ((ty % 2) * 4), 1, 7);
+        if (tx > 0 && tiles[idx(tx - 1, ty)] !== 'water' && tiles[idx(tx - 1, ty)] !== 'bridge') {
+          tctx.fillStyle = mapDef.waterBank; tctx.fillRect(px, py, 4, tileSize);
+          tctx.fillStyle = mapDef.waterFoam; tctx.fillRect(px + 4, py + (ty % 2) * 4, 1, 7);
         }
-        if (rightLand) {
-          tctx.fillStyle = mapDef.waterBank;
-          tctx.fillRect(px + tileSize - 4, py, 4, tileSize);
-          tctx.fillStyle = mapDef.waterFoam;
-          tctx.fillRect(px + tileSize - 5, py + (((ty + 1) % 2) * 5), 1, 7);
+        if (tx < width - 1 && tiles[idx(tx + 1, ty)] !== 'water' && tiles[idx(tx + 1, ty)] !== 'bridge') {
+          tctx.fillStyle = mapDef.waterBank; tctx.fillRect(px + tileSize - 4, py, 4, tileSize);
+          tctx.fillStyle = mapDef.waterFoam; tctx.fillRect(px + tileSize - 5, py + ((ty + 1) % 2) * 5, 1, 7);
         }
       } else if (tile === 'bridge') {
         const plank = mapDef.bridgeStyle === 'iron' ? '#494e59' : mapDef.bridgeStyle === 'frost_wood' ? '#7b6c61' : '#946138';
         const plankHi = mapDef.bridgeStyle === 'iron' ? '#636a78' : mapDef.bridgeStyle === 'frost_wood' ? '#96867a' : '#b57b4a';
         const dark = mapDef.bridgeStyle === 'iron' ? '#252830' : '#422816';
         const rail = mapDef.bridgeStyle === 'iron' ? '#7e8696' : '#c9935b';
-        tctx.fillStyle = dark;
-        tctx.fillRect(px, py, tileSize, tileSize);
-        for (let px2 = 1; px2 < tileSize; px2 += 4) {
-          tctx.fillStyle = plank;
-          tctx.fillRect(px + px2, py + 1, 3, tileSize - 2);
-          tctx.fillStyle = plankHi;
-          tctx.fillRect(px + px2, py + 1, 1, tileSize - 2);
+        tctx.fillStyle = dark; tctx.fillRect(px, py, tileSize, tileSize);
+        for (let ox = 1; ox < tileSize; ox += 4) {
+          tctx.fillStyle = plank; tctx.fillRect(px + ox, py + 1, 3, tileSize - 2);
+          tctx.fillStyle = plankHi; tctx.fillRect(px + ox, py + 1, 1, tileSize - 2);
         }
         if (ty > 0 && tiles[idx(tx, ty - 1)] !== 'bridge') {
-          tctx.fillStyle = dark;
-          tctx.fillRect(px, py, tileSize, 4);
-          tctx.fillStyle = rail;
-          tctx.fillRect(px, py + 1, tileSize, 2);
+          tctx.fillStyle = dark; tctx.fillRect(px, py, tileSize, 4);
+          tctx.fillStyle = rail; tctx.fillRect(px, py + 1, tileSize, 2);
         }
         if (ty < height - 1 && tiles[idx(tx, ty + 1)] !== 'bridge') {
-          tctx.fillStyle = dark;
-          tctx.fillRect(px, py + tileSize - 4, tileSize, 4);
-          tctx.fillStyle = rail;
-          tctx.fillRect(px, py + tileSize - 3, tileSize, 2);
+          tctx.fillStyle = dark; tctx.fillRect(px, py + tileSize - 4, tileSize, 4);
+          tctx.fillStyle = rail; tctx.fillRect(px, py + tileSize - 3, tileSize, 2);
         }
       }
-      void h;
     }
   }
+  return c;
+}
 
+export function drawWorldTerrain(
+  ctx: CanvasRenderingContext2D,
+  world: WorldMap,
+  camX: number,
+  camY: number,
+  viewW: number,
+  viewH: number
+) {
+  if (!world.terrainChunks) world.terrainChunks = new Map();
+  const ts = world.tileSize;
+  const chunkPx = CHUNK_TILES * ts;
+  const cx0 = Math.max(0, Math.floor(camX / chunkPx));
+  const cy0 = Math.max(0, Math.floor(camY / chunkPx));
+  const cx1 = Math.min(Math.ceil(world.width / CHUNK_TILES) - 1, Math.floor((camX + viewW) / chunkPx));
+  const cy1 = Math.min(Math.ceil(world.height / CHUNK_TILES) - 1, Math.floor((camY + viewH) / chunkPx));
+
+  for (let cy = cy0; cy <= cy1; cy++) {
+    for (let cx = cx0; cx <= cx1; cx++) {
+      const key = `${cx},${cy}`;
+      let chunk = world.terrainChunks.get(key);
+      if (!chunk) {
+        chunk = bakeTerrainChunk(world, cx, cy);
+        world.terrainChunks.set(key, chunk);
+        if (world.terrainChunks.size > MAX_CACHED_CHUNKS) {
+          const oldestKey = world.terrainChunks.keys().next().value;
+          if (oldestKey !== undefined) world.terrainChunks.delete(oldestKey);
+        }
+      } else {
+        // Refresh LRU order
+        world.terrainChunks.delete(key);
+        world.terrainChunks.set(key, chunk);
+      }
+      ctx.drawImage(chunk, cx * chunkPx - camX, cy * chunkPx - camY);
+    }
+  }
+}
+
+function bakeMinimap(
+  width: number,
+  height: number,
+  tiles: TileType[],
+  territories: TerritoryId[],
+  mapId: MapId
+): HTMLCanvasElement {
+  const mapDef = MAPS[mapId];
+  const step = width >= 256 ? 2 : 1;
+  const mw = Math.ceil(width / step);
+  const mh = Math.ceil(height / step);
   const minimapCanvas = document.createElement('canvas');
-  minimapCanvas.width = width;
-  minimapCanvas.height = height;
+  minimapCanvas.width = mw;
+  minimapCanvas.height = mh;
   const mctx = minimapCanvas.getContext('2d')!;
-  for (let ty = 0; ty < height; ty++) {
-    for (let tx = 0; tx < width; tx++) {
+  const idx = (tx: number, ty: number) => ty * width + tx;
+
+  for (let my = 0; my < mh; my++) {
+    const ty = Math.min(height - 1, my * step);
+    for (let mx = 0; mx < mw; mx++) {
+      const tx = Math.min(width - 1, mx * step);
       const tile = tiles[idx(tx, ty)];
       const tDef = TERRITORIES[territories[idx(tx, ty)]];
       if (tile === 'water') mctx.fillStyle = mapDef.waterMid;
@@ -340,11 +330,10 @@ function bakeTerrain(
       else if (tile === 'cliff') mctx.fillStyle = '#29221d';
       else if (tile === 'ruin_floor') mctx.fillStyle = '#8b8e8b';
       else mctx.fillStyle = tDef.minimapColor;
-      mctx.fillRect(tx, ty, 1, 1);
+      mctx.fillRect(mx, my, 1, 1);
     }
   }
-
-  return { terrainCanvas, minimapCanvas };
+  return minimapCanvas;
 }
 
 export const SERVER_SHARD_COUNT = 3;
@@ -358,138 +347,129 @@ export function getFixedMapSeed(mapId: MapId): number {
   return ((h >>> 0) % 900000) + 10000;
 }
 
+const dummyCanvas = document.createElement('canvas');
+dummyCanvas.width = 1;
+dummyCanvas.height = 1;
+
 export function generateVoidSanctum(
   seed = getFixedMapSeed('void_sanctum'),
   modifier: MapModifier = NORMAL_MAP_MOD,
   playerLevel = 1,
   sourceMapId: MapId = 'verdant_expanse'
 ): WorldMap {
-  const width = 56;
-  const height = 56;
+  const width = 120;
+  const height = 120;
   const tileSize = 16;
   const rng = mulberry32(seed);
   const tiles: TileType[] = new Array(width * height).fill('water');
   const territories: TerritoryId[] = new Array(width * height).fill('void_sanctum_arena');
   const idx = (tx: number, ty: number) => ty * width + tx;
 
-  const cx = 28;
-  const cy = 28;
+  const cx = 60, cy = 60;
   for (let ty = 0; ty < height; ty++) {
     for (let tx = 0; tx < width; tx++) {
       const d = Math.hypot(tx - cx, ty - cy);
-      if (d < 19.5 + Math.sin(Math.atan2(ty - cy, tx - cx) * 6) * 2.2) {
-        tiles[idx(tx, ty)] = d < 12 ? 'ruin_floor' : 'ground';
+      if (d < 44 + Math.sin(Math.atan2(ty - cy, tx - cx) * 7) * 5) {
+        tiles[idx(tx, ty)] = d < 20 ? 'ruin_floor' : 'ground';
+      }
+    }
+  }
+
+  // Grand radial void bridges across the moat ring
+  for (let ty = 0; ty < height; ty++) {
+    for (let tx = 0; tx < width; tx++) {
+      const d = Math.hypot(tx - cx, ty - cy);
+      if (d > 22 && d < 27) tiles[idx(tx, ty)] = 'water';
+    }
+  }
+  for (let d = -28; d <= 28; d++) {
+    for (let w = -2; w <= 2; w++) {
+      if (Math.abs(d) >= 21 && Math.abs(d) <= 28) {
+        tiles[idx(cx + d, cy + w)] = 'bridge';
+        tiles[idx(cx + w, cy + d)] = 'bridge';
       }
     }
   }
 
   const spawnX = cx * tileSize + 8;
-  const spawnY = (cy + 14) * tileSize + 8;
+  const spawnY = (cy + 36) * tileSize + 8;
   const bossArenaX = cx * tileSize + 8;
-  const bossArenaY = (cy - 5) * tileSize + 8;
+  const bossArenaY = cy * tileSize + 8;
 
   const props: WorldProp[] = [];
   let propId = 1;
-  // Ring of glowing void monoliths
-  for (let i = 0; i < 12; i++) {
-    const a = (i / 12) * Math.PI * 2;
-    const rx = Math.round(cx + Math.cos(a) * 16) * tileSize + 8;
-    const ry = Math.round(cy + Math.sin(a) * 16) * tileSize + 8;
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    const rx = Math.round(cx + Math.cos(a) * 38) * tileSize + 8;
+    const ry = Math.round(cy + Math.sin(a) * 38) * tileSize + 8;
     props.push({
-      id: propId++,
-      type: i % 3 === 0 ? 'crystal_spire' : 'void_monolith',
-      x: rx,
-      y: ry,
-      solid: true,
-      radius: 8,
-      variant: 0,
-      territory: 'void_sanctum_arena',
-      glowColor: i % 3 === 0 ? '#5cf0ff' : '#c96bff',
-      glowRadius: 52
+      id: propId++, type: i % 3 === 0 ? 'crystal_spire' : 'void_monolith',
+      x: rx, y: ry, solid: true, radius: 8, variant: 0, territory: 'void_sanctum_arena',
+      glowColor: i % 3 === 0 ? '#5cf0ff' : '#c96bff', glowRadius: 56
     });
   }
-  // Treasure chests guarding the sanctum edges
-  for (const [ox, oy] of [[-10, 6], [10, 6], [-11, -8], [11, -8]]) {
+  for (const [ox, oy] of [[-14, 14], [14, 14], [-14, -14], [14, -14], [-32, 0], [32, 0]]) {
     props.push({
-      id: propId++,
-      type: 'chest',
-      x: (cx + ox) * tileSize + 8,
-      y: (cy + oy) * tileSize + 8,
-      solid: true,
-      radius: 7,
-      variant: 0,
-      territory: 'void_sanctum_arena',
-      glowColor: '#e08aff',
-      glowRadius: 34
+      id: propId++, type: 'chest', x: (cx + ox) * tileSize + 8, y: (cy + oy) * tileSize + 8,
+      solid: true, radius: 7, variant: 0, territory: 'void_sanctum_arena', glowColor: '#e08aff', glowRadius: 34
     });
   }
-  // Shrines inside
   props.push({
-    id: propId++,
-    type: 'shrine_regen',
-    x: (cx - 6) * tileSize + 8,
-    y: (cy + 10) * tileSize + 8,
-    solid: true,
-    radius: 8,
-    variant: 0,
-    territory: 'void_sanctum_arena',
-    glowColor: '#54eb7e',
-    glowRadius: 48
+    id: propId++, type: 'shrine_regen', x: (cx - 7) * tileSize + 8, y: (cy + 32) * tileSize + 8,
+    solid: true, radius: 8, variant: 0, territory: 'void_sanctum_arena', glowColor: '#54eb7e', glowRadius: 48
+  });
+  props.push({
+    id: propId++, type: 'shrine_fortune', x: (cx + 7) * tileSize + 8, y: (cy + 32) * tileSize + 8,
+    solid: true, radius: 8, variant: 0, territory: 'void_sanctum_arena', glowColor: '#ffcf54', glowRadius: 48
   });
 
   const src = MAPS[sourceMapId] ?? MAPS.verdant_expanse;
   const mapLvDelta = Math.max(0, src.bossLevel - 6);
   const scaledMod: MapModifier = {
     ...modifier,
-    monsterHpMult: +(modifier.monsterHpMult * (1 + mapLvDelta * 0.14)).toFixed(2),
-    monsterDmgMult: +(modifier.monsterDmgMult * (1 + mapLvDelta * 0.1)).toFixed(2),
+    monsterHpMult: +(modifier.monsterHpMult * (1 + mapLvDelta * 0.14 + Math.pow(mapLvDelta, 1.28) * 0.04)).toFixed(2),
+    monsterDmgMult: +(modifier.monsterDmgMult * (1 + mapLvDelta * 0.09 + Math.pow(mapLvDelta, 1.15) * 0.025)).toFixed(2),
     rarityMult: +(modifier.rarityMult * (1 + mapLvDelta * 0.09)).toFixed(2),
-    xpMult: +(modifier.xpMult * (1 + mapLvDelta * 0.1)).toFixed(2)
+    xpMult: +(modifier.xpMult * (1 + mapLvDelta * 0.11)).toFixed(2)
   };
   const baseLv = Math.max(src.bossLevel + 2, playerLevel + 1);
   const enemies: Enemy[] = [];
   let eid = 1;
-  // 2 Normal Void Mini-Boss Guardians (3x boss stats + map-level Void scaling)
-  enemies.push(makeEnemyEntity(eid++, 'void_stalker', (cx - 8) * tileSize, (cy + 2) * tileSize, baseLv, 'miniboss', 'void_sanctum_arena', scaledMod, rng, 'Void Warden Kael'));
-  enemies.push(makeEnemyEntity(eid++, 'chaos_weaver', (cx + 8) * tileSize, (cy + 2) * tileSize, baseLv, 'miniboss', 'void_sanctum_arena', scaledMod, rng, 'Rift Herald Xyr'));
-  // Void pack minions
-  for (let i = 0; i < 8; i++) {
-    const a = (i / 8) * Math.PI * 2;
-    const ex = (cx + Math.cos(a) * 11) * tileSize;
-    const ey = (cy + Math.sin(a) * 10) * tileSize;
+  // 4 Void Mini-Boss Guardians across cardinal quadrants
+  enemies.push(makeEnemyEntity(eid++, 'void_stalker', (cx - 32) * tileSize, (cy + 8) * tileSize, baseLv, 'miniboss', 'void_sanctum_arena', scaledMod, rng, 'Void Warden Kael'));
+  enemies.push(makeEnemyEntity(eid++, 'chaos_weaver', (cx + 32) * tileSize, (cy + 8) * tileSize, baseLv, 'miniboss', 'void_sanctum_arena', scaledMod, rng, 'Rift Herald Xyr'));
+  enemies.push(makeEnemyEntity(eid++, 'ashen_wraith', (cx - 12) * tileSize, (cy - 32) * tileSize, baseLv + 1, 'miniboss', 'void_sanctum_arena', scaledMod, rng, 'Abyssal Whisperer'));
+  enemies.push(makeEnemyEntity(eid++, 'arcane_sentinel', (cx + 12) * tileSize, (cy - 32) * tileSize, baseLv + 1, 'miniboss', 'void_sanctum_arena', scaledMod, rng, 'Oblivion Construct'));
+
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    const rad = i % 2 === 0 ? 31 : 14;
     const arch: EnemyArchetype = i % 3 === 0 ? 'slime_void' : i % 2 === 0 ? 'void_stalker' : 'chaos_weaver';
-    enemies.push(makeEnemyEntity(eid++, arch, ex, ey, baseLv - 1, i % 3 === 0 ? 'magic' : 'normal', 'void_sanctum_arena', scaledMod, rng));
+    enemies.push(makeEnemyEntity(eid++, arch, (cx + Math.cos(a) * rad) * tileSize, (cy + Math.sin(a) * rad) * tileSize, baseLv - 1, i % 4 === 0 ? 'rare' : i % 2 === 0 ? 'magic' : 'normal', 'void_sanctum_arena', scaledMod, rng));
   }
-  // Final Void Sanctum Elite Boss (3x boss stats + map-level Void scaling)
   enemies.push(makeEnemyEntity(eid++, 'boss_azathul', bossArenaX, bossArenaY, baseLv + 2, 'elite_boss', 'void_sanctum_arena', scaledMod, rng, 'Azathul, Sovereign of the Breach'));
 
-  const { terrainCanvas, minimapCanvas } = bakeTerrain(width, height, tileSize, tiles, territories, 'void_sanctum', seed);
-
+  const minimapCanvas = bakeMinimap(width, height, tiles, territories, 'void_sanctum');
   return {
-    id: 'void_sanctum',
-    seed,
-    modifier: scaledMod,
-    width,
-    height,
-    tileSize,
-    tiles,
-    territories,
-    props,
-    enemies,
-    critters: [],
-    spawnX,
-    spawnY,
-    bossArenaX,
-    bossArenaY,
-    portalX: spawnX,
-    portalY: spawnY,
-    terrainCanvas,
-    minimapCanvas,
-    explored: new Uint8Array(width * height).fill(1),
-    bossDefeated: false
+    id: 'void_sanctum', seed, modifier: scaledMod, width, height, tileSize, tiles, territories,
+    props, enemies, critters: [], dreadZones: [], spawnX, spawnY, bossArenaX, bossArenaY,
+    portalX: spawnX, portalY: spawnY, terrainCanvas: dummyCanvas, terrainChunks: new Map(),
+    minimapCanvas, explored: new Uint8Array(width * height).fill(1), bossDefeated: false
   };
 }
 
+const DREAD_NAMES = [
+  'Bloodmoon Ambush',
+  'Whispering Slaughter',
+  'Cursed Barrow Surge',
+  'Nightmare Convergence',
+  'Blighted Hunt',
+  'Abyssal Stalker Trap',
+  'Riftborn Reckoning',
+  'Hollow Sovereign’s Call'
+];
+
+// True 10x Area Maps (304x304 = 92,416 tiles vs old 96x96 = 9,216 tiles!)
 export function generateWorld(
   mapId: MapId,
   seed = getFixedMapSeed(mapId),
@@ -499,137 +479,210 @@ export function generateWorld(
     return generateVoidSanctum(seed, modifier, 12);
   }
   const mapDef = MAPS[mapId];
-  const width = 96;
-  const height = 96;
+  const width = 304;
+  const height = 304;
   const tileSize = 16;
   const rng = mulberry32(seed);
-
   const tiles: TileType[] = new Array(width * height).fill('ground');
   const territories: TerritoryId[] = new Array(width * height);
   const idx = (tx: number, ty: number) => ty * width + tx;
   const inBounds = (tx: number, ty: number) => tx >= 0 && ty >= 0 && tx < width && ty < height;
 
+  // 6 Varied Spawn / Boss Citadel Topologies
+  const layouts: { sp: [number, number]; bs: [number, number]; mids: [number, number][] }[] = [
+    { sp: [42, 258], bs: [262, 44], mids: [[138, 224], [62, 86], [238, 232]] },
+    { sp: [258, 256], bs: [44, 46], mids: [[166, 220], [236, 86], [66, 228]] },
+    { sp: [152, 268], bs: [152, 134], mids: [[70, 212], [234, 212], [152, 52]] },
+    { sp: [152, 38], bs: [152, 264], mids: [[70, 96], [234, 96], [152, 178]] },
+    { sp: [38, 152], bs: [266, 152], mids: [[112, 72], [112, 232], [208, 152]] },
+    { sp: [266, 152], bs: [38, 152], mids: [[192, 72], [192, 232], [96, 152]] }
+  ];
+  const layout = layouts[seed % layouts.length];
+  const [spawnTx, spawnTy] = layout.sp;
+  const [bossTx, bossTy] = layout.bs;
+  const anchors = [layout.sp, layout.mids[0], layout.mids[1], layout.mids[2], layout.bs];
+
   for (let ty = 0; ty < height; ty++) {
     for (let tx = 0; tx < width; tx++) {
-      const wx = tx + (valueNoise(tx, ty, 12, seed + 11) - 0.5) * 14;
-      const wy = ty + (valueNoise(tx, ty, 12, seed + 29) - 0.5) * 14;
-      let best: TerritoryId = mapDef.territories[0];
-      let bestDist = Infinity;
-      for (const tid of mapDef.territories) {
-        const t = TERRITORIES[tid];
-        const d = Math.hypot(wx - t.anchor.tx, wy - t.anchor.ty);
-        if (d < bestDist) { bestDist = d; best = tid; }
+      const wx = tx + (valueNoise(tx, ty, 24, seed + 11) - 0.5) * 34;
+      const wy = ty + (valueNoise(tx, ty, 24, seed + 29) - 0.5) * 34;
+      let bestIdx = 0, bestDist = Infinity;
+      for (let i = 0; i < 5; i++) {
+        const d = Math.hypot(wx - anchors[i][0], wy - anchors[i][1]);
+        if (d < bestDist) { bestDist = d; bestIdx = i; }
       }
-      territories[idx(tx, ty)] = best;
+      territories[idx(tx, ty)] = mapDef.territories[bestIdx] ?? mapDef.territories[0];
     }
   }
 
-  const riverCenterX = (ty: number) =>
-    Math.round(58 + Math.sin(ty * 0.085 + seed * 0.01) * 6 + Math.cos(ty * 0.04) * 3);
-
-  for (let ty = 0; ty < height; ty++) {
-    const cx = riverCenterX(ty);
-    for (let dx = -2; dx <= 1; dx++) {
-      if (inBounds(cx + dx, ty)) tiles[idx(cx + dx, ty)] = 'water';
-    }
-  }
-
-  const spawnTx = 22, spawnTy = 72, bossTx = 79, bossTy = 20;
-  for (let ty = bossTy - 7; ty <= bossTy + 7; ty++) {
-    for (let tx = bossTx - 8; tx <= bossTx + 8; tx++) {
-      if (inBounds(tx, ty) && Math.hypot(tx - bossTx, ty - bossTy) < 7.2) tiles[idx(tx, ty)] = 'ruin_floor';
-    }
-  }
-
-  const carveRoad = (x0: number, y0: number, x1: number, y1: number) => {
-    const steps = Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 2.2);
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      const wiggle = Math.sin(t * Math.PI * 2 + seed * 0.1) * 2.8;
-      const len = Math.max(1, Math.hypot(x1 - x0, y1 - y0));
-      const nx = Math.round(x0 + (x1 - x0) * t + (wiggle * (y1 - y0)) / len);
-      const ny = Math.round(y0 + (y1 - y0) * t - (wiggle * (x1 - x0)) / len);
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const rx = nx + dx, ry = ny + dy;
-          if (!inBounds(rx, ry)) continue;
-          if (Math.abs(dx) + Math.abs(dy) > 1 && i % 2 === 0) continue;
-          const cur = tiles[idx(rx, ry)];
-          if (cur === 'water') tiles[idx(rx, ry)] = 'bridge';
-          else if (cur !== 'bridge' && cur !== 'ruin_floor') tiles[idx(rx, ry)] = 'road';
+  // 4 Varied River & Multi-Bridge Topologies
+  const riverMode = (seed >> 3) % 4;
+  const paintWater = (tx: number, ty: number, halfW = 2) => {
+    for (let oy = -halfW; oy <= halfW; oy++) {
+      for (let ox = -halfW; ox <= halfW; ox++) {
+        if (ox * ox + oy * oy <= halfW * halfW + 1 && inBounds(tx + ox, ty + oy)) {
+          tiles[idx(tx + ox, ty + oy)] = 'water';
         }
       }
     }
   };
-
-  carveRoad(spawnTx, spawnTy, 44, 62);
-  carveRoad(44, 62, 24, 28);
-  carveRoad(44, 62, riverCenterX(60) + 12, 60);
-  carveRoad(riverCenterX(60) + 12, 60, 78, 72);
-  carveRoad(riverCenterX(60) + 12, 60, bossTx, bossTy + 8);
-  carveRoad(24, 28, riverCenterX(24) + 12, 24);
-  carveRoad(riverCenterX(24) + 12, 24, bossTx - 7, bossTy);
-  carveRoad(spawnTx - 9, spawnTy + 4, spawnTx + 11, spawnTy - 5);
-
-  const bridgeLanterns: { x: number; y: number }[] = [];
-  for (let ty = 2; ty < height - 2; ty++) {
-    const cx = riverCenterX(ty);
-    let hasBridge = false;
-    for (let dx = -2; dx <= 1; dx++) if (tiles[idx(cx + dx, ty)] === 'bridge') hasBridge = true;
-    if (hasBridge) {
-      const aboveBridge =
-        tiles[idx(riverCenterX(ty - 1), ty - 1)] === 'bridge' ||
-        tiles[idx(riverCenterX(ty - 1) - 1, ty - 1)] === 'bridge';
-      if (!aboveBridge) {
-        const bHeight = 3;
-        for (let by = ty; by < Math.min(height - 1, ty + bHeight); by++) {
-          const bcx = riverCenterX(by);
-          for (let dx = -2; dx <= 1; dx++) tiles[idx(bcx + dx, by)] = 'bridge';
-          tiles[idx(bcx - 3, by)] = 'road';
-          tiles[idx(bcx + 2, by)] = 'road';
-        }
-        bridgeLanterns.push(
-          { x: (cx - 3.2) * tileSize, y: (ty - 0.1) * tileSize },
-          { x: (cx + 2.8) * tileSize, y: (ty - 0.1) * tileSize },
-          { x: (cx - 3.2) * tileSize, y: (ty + bHeight + 0.2) * tileSize },
-          { x: (cx + 2.8) * tileSize, y: (ty + bHeight + 0.2) * tileSize }
-        );
-        ty += bHeight + 2;
-      }
+  if (riverMode === 0) {
+    // Winding vertical river + diagonal tributary
+    for (let ty = 0; ty < height; ty++) {
+      const cx = Math.round(156 + Math.sin(ty * 0.032 + seed * 0.01) * 26 + Math.cos(ty * 0.015) * 14);
+      paintWater(cx, ty, 2);
+      if (ty > 100 && ty < 260) paintWater(Math.round(40 + ty * 0.48 + Math.sin(ty * 0.04) * 12), ty, 2);
+    }
+  } else if (riverMode === 1) {
+    // Winding horizontal canyon river + vertical branch
+    for (let tx = 0; tx < width; tx++) {
+      const cy = Math.round(152 + Math.sin(tx * 0.03 + seed * 0.02) * 24 + Math.cos(tx * 0.014) * 12);
+      paintWater(tx, cy, 2);
+      if (tx > 70 && tx < 230) paintWater(tx, Math.round(35 + tx * 0.5 + Math.cos(tx * 0.04) * 10), 2);
+    }
+  } else if (riverMode === 2) {
+    // Twin parallel rivers creating 3 frontier belts
+    for (let ty = 0; ty < height; ty++) {
+      paintWater(Math.round(104 + Math.sin(ty * 0.028) * 14), ty, 2);
+      paintWater(Math.round(202 + Math.cos(ty * 0.025 + seed) * 14), ty, 2);
+    }
+  } else {
+    // Grand Island Moat encircling the Boss Citadel + outer stream
+    for (let a = 0; a < 360; a++) {
+      const rad = (a * Math.PI) / 180;
+      paintWater(Math.round(bossTx + Math.cos(rad) * 26), Math.round(bossTy + Math.sin(rad) * 26), 2);
+    }
+    for (let ty = 0; ty < height; ty++) {
+      paintWater(Math.round(152 + Math.sin(ty * 0.03) * 22), ty, 2);
     }
   }
 
-  for (let i = 0; i < 16; i++) {
-    const cx = 8 + Math.floor(rng() * (width - 16));
-    const cy = 8 + Math.floor(rng() * (height - 16));
-    const len = 5 + Math.floor(rng() * 7);
-    if (Math.hypot(cx - spawnTx, cy - spawnTy) < 12 || Math.hypot(cx - bossTx, cy - bossTy) < 12) continue;
+  // Grand Boss Citadel ruin arena (11-tile radius)
+  for (let ty = bossTy - 11; ty <= bossTy + 11; ty++) {
+    for (let tx = bossTx - 11; tx <= bossTx + 11; tx++) {
+      if (inBounds(tx, ty) && Math.hypot(tx - bossTx, ty - bossTy) < 10.6) tiles[idx(tx, ty)] = 'ruin_floor';
+    }
+  }
+  // Safe Spawn camp clearing
+  for (let ty = spawnTy - 7; ty <= spawnTy + 7; ty++) {
+    for (let tx = spawnTx - 7; tx <= spawnTx + 7; tx++) {
+      if (inBounds(tx, ty) && Math.hypot(tx - spawnTx, ty - spawnTy) < 7) tiles[idx(tx, ty)] = 'ground';
+    }
+  }
+
+  // Multi-Bridge road carving connecting spawn -> all mid hubs -> boss citadel
+  const bridgeMarkers: { x: number; y: number }[] = [];
+  const lastBridgeTiles = new Set<string>();
+  const carveRoad = (x0: number, y0: number, x1: number, y1: number) => {
+    const steps = Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 1.4);
+    let wasWater = false;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const len = Math.max(1, Math.hypot(x1 - x0, y1 - y0));
+      const wiggle = Math.sin(t * Math.PI * 2 + seed * 0.1) * 7.5;
+      const nx = Math.round(x0 + (x1 - x0) * t + (wiggle * (y1 - y0)) / len);
+      const ny = Math.round(y0 + (y1 - y0) * t - (wiggle * (x1 - x0)) / len);
+      let crossedNow = false;
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          if (Math.abs(dx) + Math.abs(dy) > 3) continue;
+          const rx = nx + dx, ry = ny + dy;
+          if (!inBounds(rx, ry)) continue;
+          const cur = tiles[idx(rx, ry)];
+          if (cur === 'water') { tiles[idx(rx, ry)] = 'bridge'; crossedNow = true; }
+          else if (cur !== 'bridge' && cur !== 'ruin_floor') tiles[idx(rx, ry)] = 'road';
+        }
+      }
+      if (crossedNow && !wasWater) {
+        const bk = `${Math.floor(nx / 8)},${Math.floor(ny / 8)}`;
+        if (!lastBridgeTiles.has(bk)) {
+          lastBridgeTiles.add(bk);
+          bridgeMarkers.push({ x: nx * tileSize + 8, y: ny * tileSize + 8 });
+        }
+      }
+      wasWater = crossedNow;
+    }
+  };
+
+  carveRoad(spawnTx, spawnTy, layout.mids[0][0], layout.mids[0][1]);
+  carveRoad(spawnTx, spawnTy, layout.mids[1][0], layout.mids[1][1]);
+  carveRoad(layout.mids[0][0], layout.mids[0][1], layout.mids[2][0], layout.mids[2][1]);
+  carveRoad(layout.mids[1][0], layout.mids[1][1], bossTx, bossTy);
+  carveRoad(layout.mids[2][0], layout.mids[2][1], bossTx, bossTy);
+  carveRoad(layout.mids[0][0], layout.mids[0][1], layout.mids[1][0], layout.mids[1][1]);
+  // Extra direct cross-island bridges if Island Moat
+  if (riverMode === 3) {
+    for (const [ox, oy] of [[32, 0], [-32, 0], [0, 32], [0, -32]]) {
+      carveRoad(bossTx, bossTy, Math.max(12, Math.min(width - 12, bossTx + ox)), Math.max(12, Math.min(height - 12, bossTy + oy)));
+    }
+  }
+
+  // Scattered cliff ridges (avoiding water, roads, spawn, and boss arena)
+  for (let i = 0; i < 68; i++) {
+    const cx = 14 + Math.floor(rng() * (width - 28));
+    const cy = 14 + Math.floor(rng() * (height - 28));
+    if (Math.hypot(cx - spawnTx, cy - spawnTy) < 18 || Math.hypot(cx - bossTx, cy - bossTy) < 18) continue;
+    const len = 6 + Math.floor(rng() * 10);
     for (let dx = 0; dx < len; dx++) {
-      const tx = cx + dx;
-      const ty = cy + (dx % 4 === 3 ? (rng() < 0.5 ? 1 : -1) : 0);
-      if (!inBounds(tx, ty) || Math.abs(tx - riverCenterX(ty)) < 5) continue;
-      let clear = true;
-      for (let oy = -1; oy <= 1; oy++) {
-        for (let ox = -1; ox <= 1; ox++) {
-          if (inBounds(tx + ox, ty + oy)) {
-            const ct = tiles[idx(tx + ox, ty + oy)];
-            if (ct !== 'ground' && ct !== 'cliff') clear = false;
-          }
-        }
-      }
-      if (clear) tiles[idx(tx, ty)] = 'cliff';
+      const tx = cx + dx, ty = cy + (dx % 4 === 3 ? (rng() < 0.5 ? 1 : -1) : 0);
+      if (inBounds(tx, ty) && tiles[idx(tx, ty)] === 'ground') tiles[idx(tx, ty)] = 'cliff';
     }
   }
+
+  // Spatial occupancy hash (cell = 2 tiles = 32px) for blazing O(1) prop spacing across 92k tiles!
+  const occ = new Map<number, { x: number; y: number }[]>();
+  const occKey = (x: number, y: number) => (Math.floor(x / 32) << 12) | Math.floor(y / 32);
+  const hasNearSolid = (x: number, y: number, dist: number): boolean => {
+    const gx = Math.floor(x / 32), gy = Math.floor(y / 32), d2 = dist * dist;
+    for (let oy = -1; oy <= 1; oy++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        const list = occ.get(((gx + ox) << 12) | (gy + oy));
+        if (!list) continue;
+        for (const pt of list) {
+          const dx = pt.x - x, dy = pt.y - y;
+          if (dx * dx + dy * dy < d2) return true;
+        }
+      }
+    }
+    return false;
+  };
 
   const props: WorldProp[] = [];
   let propId = 1;
+  const addProp = (p: WorldProp) => {
+    props.push(p);
+    if (p.solid) {
+      const k = occKey(p.x, p.y);
+      const list = occ.get(k);
+      if (list) list.push({ x: p.x, y: p.y });
+      else occ.set(k, [{ x: p.x, y: p.y }]);
+    }
+  };
+
   const useBrazier = mapDef.bridgeStyle === 'iron';
-  for (const pos of bridgeLanterns) {
-    props.push({
-      id: propId++, type: useBrazier ? 'brazier' : 'lantern_post',
-      x: pos.x, y: pos.y, solid: true, radius: 4, variant: 0,
-      territory: territories[idx(Math.floor(pos.x / tileSize), Math.floor(pos.y / tileSize))] ?? mapDef.territories[0],
-      glowColor: useBrazier ? '#ff7d30' : '#ffb444', glowRadius: 56
+  // Varied bridge lighting & ominous guardians on bridges
+  bridgeMarkers.forEach((bm, bi) => {
+    const pType: PropType = bi % 3 === 2 ? 'void_monolith' : useBrazier ? 'brazier' : 'lantern_post';
+    addProp({
+      id: propId++, type: pType, x: bm.x - 28, y: bm.y - 16, solid: true, radius: 5, variant: 0,
+      territory: territories[idx(Math.floor(bm.x / tileSize), Math.floor(bm.y / tileSize))] ?? mapDef.territories[0],
+      glowColor: pType === 'void_monolith' ? '#c084fc' : useBrazier ? '#ff7d30' : '#ffb444', glowRadius: 56
+    });
+    addProp({
+      id: propId++, type: pType, x: bm.x + 28, y: bm.y + 16, solid: true, radius: 5, variant: 0,
+      territory: territories[idx(Math.floor(bm.x / tileSize), Math.floor(bm.y / tileSize))] ?? mapDef.territories[0],
+      glowColor: pType === 'void_monolith' ? '#c084fc' : useBrazier ? '#ff7d30' : '#ffb444', glowRadius: 56
+    });
+  });
+
+  // Ring Boss Citadel arena with blazing braziers/monoliths
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const rx = (bossTx + Math.cos(a) * 10) * tileSize + 8;
+    const ry = (bossTy + Math.sin(a) * 10) * tileSize + 8;
+    addProp({
+      id: propId++, type: i % 2 === 0 ? 'brazier' : 'void_monolith', x: rx, y: ry, solid: true, radius: 6, variant: 0,
+      territory: mapDef.territories[4], glowColor: i % 2 === 0 ? '#ff6b35' : '#c084fc', glowRadius: 62
     });
   }
 
@@ -637,172 +690,165 @@ export function generateWorld(
   const spawnY = spawnTy * tileSize + 8;
   const portalX = (spawnTx - 3) * tileSize + 8;
   const portalY = (spawnTy - 2) * tileSize + 8;
-  props.push({
-    id: propId++, type: 'map_portal', x: portalX, y: portalY,
-    solid: true, radius: 10, variant: 0, territory: mapDef.territories[0],
-    glowColor: '#5fd4ff', glowRadius: 68
-  });
-  props.push({
-    id: propId++, type: useBrazier ? 'brazier' : 'lantern_post', x: portalX - 24, y: portalY + 8,
-    solid: true, radius: 4, variant: 0, territory: mapDef.territories[0], glowColor: '#ffb444', glowRadius: 48
-  });
-  props.push({
-    id: propId++, type: useBrazier ? 'brazier' : 'lantern_post', x: portalX + 24, y: portalY + 8,
-    solid: true, radius: 4, variant: 0, territory: mapDef.territories[0], glowColor: '#ffb444', glowRadius: 48
-  });
+  addProp({ id: propId++, type: 'map_portal', x: portalX, y: portalY, solid: true, radius: 10, variant: 0, territory: mapDef.territories[0], glowColor: '#5fd4ff', glowRadius: 68 });
+  addProp({ id: propId++, type: useBrazier ? 'brazier' : 'lantern_post', x: portalX - 24, y: portalY + 8, solid: true, radius: 4, variant: 0, territory: mapDef.territories[0], glowColor: '#ffb444', glowRadius: 48 });
+  addProp({ id: propId++, type: useBrazier ? 'brazier' : 'lantern_post', x: portalX + 24, y: portalY + 8, solid: true, radius: 4, variant: 0, territory: mapDef.territories[0], glowColor: '#ffb444', glowRadius: 48 });
 
-  const shrinePositions: { tx: number; ty: number; type: PropType; glow: string }[] = [
-    { tx: 26, ty: 32, type: 'shrine_haste', glow: '#4db8ff' },
-    { tx: 76, ty: 68, type: 'shrine_fortune', glow: '#ffcf54' },
-    { tx: 46, ty: 56, type: 'shrine_regen', glow: '#54eb7e' }
+  // 9 Shrines across the 10x map
+  const shrineTypes: { type: PropType; glow: string }[] = [
+    { type: 'shrine_regen', glow: '#54eb7e' },
+    { type: 'shrine_haste', glow: '#4db8ff' },
+    { type: 'shrine_fortune', glow: '#ffcf54' }
   ];
-  for (const s of shrinePositions) {
-    if (tiles[idx(s.tx, s.ty)] === 'water' || tiles[idx(s.tx, s.ty)] === 'cliff') tiles[idx(s.tx, s.ty)] = 'ground';
-    props.push({
-      id: propId++, type: s.type, x: s.tx * tileSize + 8, y: s.ty * tileSize + 8,
-      solid: true, radius: 8, variant: 0, territory: territories[idx(s.tx, s.ty)],
-      glowColor: s.glow, glowRadius: 52
-    });
-  }
-
-  for (let i = 0; i < 8; i++) {
-    for (let tries = 0; tries < 40; tries++) {
-      const tx = 10 + Math.floor(rng() * (width - 20));
-      const ty = 10 + Math.floor(rng() * (height - 20));
-      if (tiles[idx(tx, ty)] !== 'ground') continue;
-      if (Math.hypot(tx - spawnTx, ty - spawnTy) < 10 || Math.hypot(tx - bossTx, ty - bossTy) < 8) continue;
-      if (props.some((p) => Math.hypot(p.x - tx * tileSize, p.y - ty * tileSize) < 42)) continue;
-      props.push({
-        id: propId++, type: 'chest', x: tx * tileSize + 8, y: ty * tileSize + 8,
-        solid: true, radius: 7, variant: 0, territory: territories[idx(tx, ty)],
-        glowColor: '#ffd466', glowRadius: 28
+  for (let i = 0; i < 9; i++) {
+    for (let tries = 0; tries < 30; tries++) {
+      const tx = 18 + Math.floor(rng() * (width - 36));
+      const ty = 18 + Math.floor(rng() * (height - 36));
+      if (tiles[idx(tx, ty)] !== 'ground' || Math.hypot(tx - spawnTx, ty - spawnTy) < 16) continue;
+      const st = shrineTypes[i % shrineTypes.length];
+      addProp({
+        id: propId++, type: st.type, x: tx * tileSize + 8, y: ty * tileSize + 8,
+        solid: true, radius: 8, variant: 0, territory: territories[idx(tx, ty)], glowColor: st.glow, glowRadius: 52
       });
       break;
     }
   }
 
-  for (let ty = 2; ty < height - 2; ty++) {
-    for (let tx = 2; tx < width - 2; tx++) {
+  // 24 Treasure Chests across the 10x map (5% Void Shard drop each!)
+  for (let i = 0; i < 24; i++) {
+    for (let tries = 0; tries < 30; tries++) {
+      const tx = 16 + Math.floor(rng() * (width - 32));
+      const ty = 16 + Math.floor(rng() * (height - 32));
       if (tiles[idx(tx, ty)] !== 'ground') continue;
-      const px = tx * tileSize + 8;
-      const py = ty * tileSize + 8;
-      if (Math.hypot(tx - spawnTx, ty - spawnTy) < 6 || Math.hypot(tx - bossTx, ty - bossTy) < 8) continue;
+      if (Math.hypot(tx - spawnTx, ty - spawnTy) < 14 || Math.hypot(tx - bossTx, ty - bossTy) < 12) continue;
+      if (hasNearSolid(tx * tileSize + 8, ty * tileSize + 8, 42)) continue;
+      addProp({
+        id: propId++, type: 'chest', x: tx * tileSize + 8, y: ty * tileSize + 8,
+        solid: true, radius: 7, variant: 0, territory: territories[idx(tx, ty)], glowColor: '#ffd466', glowRadius: 28
+      });
+      break;
+    }
+  }
 
-      const nearRoadOrBridge =
-        tiles[idx(tx - 1, ty)] === 'road' || tiles[idx(tx + 1, ty)] === 'road' ||
-        tiles[idx(tx, ty - 1)] === 'road' || tiles[idx(tx, ty + 1)] === 'road' ||
-        tiles[idx(tx - 1, ty)] === 'bridge' || tiles[idx(tx + 1, ty)] === 'bridge';
+  // 7 Cursed Dread Ambush Zones with ominous monolith circles!
+  const dreadZones: DreadZone[] = [];
+  for (let i = 0; i < 7; i++) {
+    for (let tries = 0; tries < 40; tries++) {
+      const tx = 28 + Math.floor(rng() * (width - 56));
+      const ty = 28 + Math.floor(rng() * (height - 56));
+      if (tiles[idx(tx, ty)] !== 'ground' && tiles[idx(tx, ty)] !== 'road') continue;
+      if (Math.hypot(tx - spawnTx, ty - spawnTy) < 32 || Math.hypot(tx - bossTx, ty - bossTy) < 22) continue;
+      const zx = tx * tileSize + 8, zy = ty * tileSize + 8;
+      if (dreadZones.some((z) => Math.hypot(z.x - zx, z.y - zy) < 420)) continue;
+      dreadZones.push({
+        id: i + 1, x: zx, y: zy, radius: 88, triggered: false,
+        label: DREAD_NAMES[i % DREAD_NAMES.length]
+      });
+      for (let m = 0; m < 4; m++) {
+        const a = (m / 4) * Math.PI * 2 + 0.4;
+        addProp({
+          id: propId++, type: m % 2 === 0 ? 'gravestone' : 'bone_pile',
+          x: zx + Math.cos(a) * 44, y: zy + Math.sin(a) * 44,
+          solid: m % 2 === 0, radius: m % 2 === 0 ? 5 : 0, variant: 0,
+          territory: territories[idx(tx, ty)], glowColor: '#f43f5e', glowRadius: 34
+        });
+      }
+      break;
+    }
+  }
 
+  // Fast tree & detail scatter across 304x304 (step 2 + jitter keeps density rich & prop count crisp!)
+  for (let ty = 4; ty < height - 4; ty += 2) {
+    for (let tx = 4; tx < width - 4; tx += 2) {
+      if (tiles[idx(tx, ty)] !== 'ground') continue;
+      if (Math.hypot(tx - spawnTx, ty - spawnTy) < 9 || Math.hypot(tx - bossTx, ty - bossTy) < 12) continue;
+      const px = tx * tileSize + 8 + (rng() - 0.5) * 10;
+      const py = ty * tileSize + 8 + (rng() - 0.5) * 10;
       const tDef = TERRITORIES[territories[idx(tx, ty)]];
-      const forestPatch = valueNoise(tx, ty, 7, seed + 101);
-      const nearWater = tiles[idx(tx - 1, ty)] === 'water' || tiles[idx(tx + 1, ty)] === 'water';
-      if (nearWater && rng() < 0.22 && mapDef.riverStyle === 'water') {
-        props.push({ id: propId++, type: 'cattail', x: px, y: py, solid: false, radius: 0, variant: 0, territory: tDef.id });
-        continue;
-      }
-
-      const treeChance = tDef.treeDensity * (forestPatch > 0.45 ? 1.8 : 0.45);
-      if (!nearRoadOrBridge && rng() < treeChance) {
+      const forestPatch = valueNoise(tx, ty, 12, seed + 101);
+      if (rng() < tDef.treeDensity * (forestPatch > 0.46 ? 1.55 : 0.35) && !hasNearSolid(px, py, 28)) {
         const treeType = pickWeighted(tDef.treeWeights, rng);
-        if (!props.some((p) => p.solid && Math.hypot(p.x - px, p.y - py) < 22)) {
-          props.push({
-            id: propId++, type: treeType, x: px + (rng() - 0.5) * 6, y: py + (rng() - 0.5) * 6,
-            solid: true, radius: treeType === 'crystal_spire' || treeType === 'void_monolith' ? 7 : 6,
-            variant: rng() < 0.5 ? 0 : 1, territory: tDef.id,
-            glowColor: treeType === 'crystal_spire' ? '#55e8ff' : treeType === 'void_monolith' ? '#b86bff' : undefined,
-            glowRadius: treeType === 'crystal_spire' || treeType === 'void_monolith' ? 38 : undefined
-          });
-          continue;
-        }
-      }
-
-      if (rng() < tDef.detailDensity) {
+        addProp({
+          id: propId++, type: treeType, x: px, y: py, solid: true,
+          radius: treeType === 'crystal_spire' || treeType === 'void_monolith' ? 7 : 6,
+          variant: rng() < 0.5 ? 0 : 1, territory: tDef.id,
+          glowColor: treeType === 'crystal_spire' ? '#55e8ff' : treeType === 'void_monolith' ? '#b86bff' : undefined,
+          glowRadius: treeType === 'crystal_spire' || treeType === 'void_monolith' ? 38 : undefined
+        });
+      } else if (rng() < tDef.detailDensity * 0.55) {
         const detailType = pickWeighted(tDef.detailWeights, rng);
         const solid = detailType === 'rock' || detailType === 'gravestone' || detailType === 'stump';
-        props.push({
-          id: propId++, type: detailType, x: px + (rng() - 0.5) * 6, y: py + (rng() - 0.5) * 6,
-          solid, radius: solid ? 5 : 0, variant: 0, territory: tDef.id
-        });
+        if (solid && hasNearSolid(px, py, 24)) continue;
+        addProp({ id: propId++, type: detailType, x: px, y: py, solid, radius: solid ? 5 : 0, variant: 0, territory: tDef.id });
       }
     }
   }
 
-  for (let ty = 0; ty < height; ty += 2) {
-    for (const tx of [1, width - 2]) {
-      if (tiles[idx(tx, ty)] === 'ground') {
-        const tDef = TERRITORIES[territories[idx(tx, ty)]];
-        props.push({
-          id: propId++, type: pickWeighted(tDef.treeWeights, rng),
-          x: tx * tileSize + 8, y: ty * tileSize + 8, solid: true, radius: 7, variant: 0, territory: tDef.id
-        });
-      }
-    }
-  }
-
+  // Neutral pets / critters
   const critters: Critter[] = [];
   let critId = 1;
-  for (let i = 0; i < 20; i++) {
-    const tx = 8 + Math.floor(rng() * (width - 16));
-    const ty = 8 + Math.floor(rng() * (height - 16));
+  for (let i = 0; i < 42; i++) {
+    const tx = 14 + Math.floor(rng() * (width - 28));
+    const ty = 14 + Math.floor(rng() * (height - 28));
     if (tiles[idx(tx, ty)] !== 'ground' && tiles[idx(tx, ty)] !== 'road') continue;
     const tDef = TERRITORIES[territories[idx(tx, ty)]];
-    if (!tDef.critters || tDef.critters.length === 0) continue;
-    const kind = tDef.critters[Math.floor(rng() * tDef.critters.length)];
-    critters.push(makeCritter(critId++, kind, tx * tileSize + 8, ty * tileSize + 8, rng));
+    if (!tDef.critters?.length) continue;
+    critters.push(makeCritter(critId++, tDef.critters[Math.floor(rng() * tDef.critters.length)], tx * tileSize + 8, ty * tileSize + 8, rng));
   }
   if (mapId === 'verdant_expanse') {
     critters.push(
       makeCritter(critId++, 'chicken', spawnX - 38, spawnY + 18, rng),
       makeCritter(critId++, 'cow', spawnX + 54, spawnY + 26, rng),
-      makeCritter(critId++, 'rabbit', spawnX - 18, spawnY - 36, rng),
-      makeCritter(critId++, 'rabbit', spawnX + 42, spawnY - 34, rng)
+      makeCritter(critId++, 'rabbit', spawnX - 18, spawnY - 36, rng)
     );
   }
 
   const enemies: Enemy[] = [];
   let enemyId = 1;
-
   if (mapId === 'verdant_expanse') {
     enemies.push(makeEnemyEntity(enemyId++, 'slime_green', spawnX - 88, spawnY - 26, 1, 'normal', 'whispering_meadows', modifier, rng));
     enemies.push(makeEnemyEntity(enemyId++, 'slime_green', spawnX + 94, spawnY - 12, 1, 'normal', 'whispering_meadows', modifier, rng));
   }
 
-  // Spawn 1 named Normal Mini-Boss in each non-boss territory (safely far from starting camp!)
-  for (const tid of mapDef.territories) {
+  // 4 Territory Mini-Bosses positioned safely across the 10x expanse
+  for (let ti = 0; ti < mapDef.territories.length; ti++) {
+    const tid = mapDef.territories[ti];
     const tDef = TERRITORIES[tid];
     if (!tDef.miniBoss) continue;
-    let bx = tDef.anchor.tx * tileSize + 8;
-    let by = tDef.anchor.ty * tileSize + 8;
-    for (let tries = 0; tries < 60; tries++) {
-      const spread = tid === mapDef.territories[0] ? 28 : 16;
-      const tx = Math.max(6, Math.min(width - 7, Math.round(tDef.anchor.tx + (rng() - 0.5) * spread)));
-      const ty = Math.max(6, Math.min(height - 7, Math.round(tDef.anchor.ty + (rng() - 0.5) * spread)));
-      if ((tiles[idx(tx, ty)] === 'ground' || tiles[idx(tx, ty)] === 'road') && Math.hypot(tx - spawnTx, ty - spawnTy) > 18) {
-        bx = tx * tileSize + 8;
-        by = ty * tileSize + 8;
-        break;
+    const [ax, ay] = anchors[ti];
+    let bx = ax * tileSize + 8, by = ay * tileSize + 8;
+    for (let tries = 0; tries < 40; tries++) {
+      const tx = Math.max(12, Math.min(width - 13, Math.round(ax + (rng() - 0.5) * 44)));
+      const ty = Math.max(12, Math.min(height - 13, Math.round(ay + (rng() - 0.5) * 44)));
+      if ((tiles[idx(tx, ty)] === 'ground' || tiles[idx(tx, ty)] === 'road') && Math.hypot(tx - spawnTx, ty - spawnTy) > 26) {
+        bx = tx * tileSize + 8; by = ty * tileSize + 8; break;
       }
     }
-    if (Math.hypot(bx / tileSize - spawnTx, by / tileSize - spawnTy) <= 18) {
-      bx = (spawnTx + 19) * tileSize + 8;
-      by = Math.max(10, spawnTy - 12) * tileSize + 8;
-    }
-    enemies.push(
-      makeEnemyEntity(enemyId++, tDef.miniBoss.archetype, bx, by, tDef.miniBoss.level, 'miniboss', tid, modifier, rng, tDef.miniBoss.name)
-    );
+    enemies.push(makeEnemyEntity(enemyId++, tDef.miniBoss.archetype, bx, by, tDef.miniBoss.level, 'miniboss', tid, modifier, rng, tDef.miniBoss.name));
   }
 
-  const packCount = Math.round(30 * modifier.packSizeMult);
+  // 5 Extra Bridge / Frontier Guardian Mini-Bosses for thrilling 10x exploration!
+  for (let g = 0; g < Math.min(5, bridgeMarkers.length); g++) {
+    const bm = bridgeMarkers[g];
+    if (Math.hypot(bm.x / tileSize - spawnTx, bm.y / tileSize - spawnTy) < 28) continue;
+    const tid = territories[idx(Math.floor(bm.x / tileSize), Math.floor(bm.y / tileSize))];
+    const tDef = TERRITORIES[tid];
+    const arch = tDef.enemies[g % tDef.enemies.length];
+    const gLv = Math.max(tDef.levelRange[1], mapDef.levelRange[0] + g);
+    enemies.push(makeEnemyEntity(enemyId++, arch, bm.x, bm.y, gLv, 'miniboss', tid, modifier, rng, `Bridge Warden ${['Vex', 'Korr', 'Mael', 'Sable', 'Thorne'][g]}`));
+  }
+
+  // 145 Enemy Packs across the 304x304 realm!
+  const packCount = Math.round(145 * modifier.packSizeMult);
   for (let p = 0; p < packCount; p++) {
     let tx = 0, ty = 0, found = false;
-    for (let tries = 0; tries < 25; tries++) {
-      tx = 6 + Math.floor(rng() * (width - 12));
-      ty = 6 + Math.floor(rng() * (height - 12));
+    for (let tries = 0; tries < 20; tries++) {
+      tx = 12 + Math.floor(rng() * (width - 24));
+      ty = 12 + Math.floor(rng() * (height - 24));
       const t = tiles[idx(tx, ty)];
       if (t !== 'ground' && t !== 'road') continue;
-      if (Math.hypot(tx - spawnTx, ty - spawnTy) < 9 || Math.hypot(tx - bossTx, ty - bossTy) < 9) continue;
-      found = true;
-      break;
+      if (Math.hypot(tx - spawnTx, ty - spawnTy) < 16 || Math.hypot(tx - bossTx, ty - bossTy) < 14) continue;
+      found = true; break;
     }
     if (!found) continue;
     const tid = territories[idx(tx, ty)];
@@ -810,45 +856,25 @@ export function generateWorld(
     const arch = tDef.enemies[Math.floor(rng() * tDef.enemies.length)];
     const lv = tDef.levelRange[0] + Math.floor(rng() * (tDef.levelRange[1] - tDef.levelRange[0] + 1));
     const packRoll = rng();
-    const rarity: EnemyRarity = packRoll < 0.14 ? 'rare' : packRoll < 0.36 ? 'magic' : 'normal';
-    const size = rarity === 'rare' ? 1 : rarity === 'magic' ? 3 : 2 + Math.floor(rng() * 2);
+    const rarity: EnemyRarity = packRoll < 0.16 ? 'rare' : packRoll < 0.4 ? 'magic' : 'normal';
+    const size = rarity === 'rare' ? 1 : rarity === 'magic' ? 3 : 2 + Math.floor(rng() * 3);
     for (let m = 0; m < size; m++) {
-      const ex = (tx + (rng() - 0.5) * 3) * tileSize + 8;
-      const ey = (ty + (rng() - 0.5) * 3) * tileSize + 8;
+      const ex = (tx + (rng() - 0.5) * 3.5) * tileSize + 8;
+      const ey = (ty + (rng() - 0.5) * 3.5) * tileSize + 8;
       enemies.push(makeEnemyEntity(enemyId++, arch, ex, ey, lv, rarity, tid, modifier, rng));
     }
   }
 
   const bossArenaX = bossTx * tileSize + 8;
   const bossArenaY = bossTy * tileSize + 8;
-  enemies.push(
-    makeEnemyEntity(enemyId++, mapDef.bossArchetype, bossArenaX, bossArenaY, mapDef.bossLevel, 'elite_boss', mapDef.territories[4], modifier, rng, mapDef.bossName)
-  );
+  enemies.push(makeEnemyEntity(enemyId++, mapDef.bossArchetype, bossArenaX, bossArenaY, mapDef.bossLevel, 'elite_boss', mapDef.territories[4], modifier, rng, mapDef.bossName));
 
-  const { terrainCanvas, minimapCanvas } = bakeTerrain(width, height, tileSize, tiles, territories, mapId, seed);
-
+  const minimapCanvas = bakeMinimap(width, height, tiles, territories, mapId);
   return {
-    id: mapId,
-    seed,
-    modifier,
-    width,
-    height,
-    tileSize,
-    tiles,
-    territories,
-    props,
-    enemies,
-    critters,
-    spawnX,
-    spawnY,
-    bossArenaX,
-    bossArenaY,
-    portalX,
-    portalY,
-    terrainCanvas,
-    minimapCanvas,
-    explored: new Uint8Array(width * height),
-    bossDefeated: false
+    id: mapId, seed, modifier, width, height, tileSize, tiles, territories,
+    props, enemies, critters, dreadZones, spawnX, spawnY, bossArenaX, bossArenaY,
+    portalX, portalY, terrainCanvas: dummyCanvas, terrainChunks: new Map(),
+    minimapCanvas, explored: new Uint8Array(width * height), bossDefeated: false
   };
 }
 

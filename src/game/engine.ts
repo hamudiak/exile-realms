@@ -32,6 +32,7 @@ import {
   Afterimage,
   ComputedStats,
   CurrencyType,
+  DreadZone,
   Enemy,
   EquipSlot,
   EquipmentItem,
@@ -61,7 +62,7 @@ import {
   WorldDropPayloadItem,
   WorldMap
 } from './types';
-import { SERVER_SHARD_COUNT, generateVoidSanctum, generateWorld, getFixedMapSeed, getTerritoryAt, isTileWalkable } from './worldGen';
+import { SERVER_SHARD_COUNT, drawWorldTerrain, generateVoidSanctum, generateWorld, getFixedMapSeed, getTerritoryAt, isTileWalkable } from './worldGen';
 
 const SAVE_KEY = 'exile_realms_save_v2';
 const SHARD_KEY = 'exile_last_shards_v1';
@@ -203,6 +204,7 @@ export class GameEngine {
   activeTrade: TradeSession | null = null;
   tradeSuccessTimer = 0;
   private cloudSaveTimer = 0;
+  private dreadPulseTimer = 0;
   private touchMoveVec = { x: 0, y: 0 };
 
   flasks = [
@@ -1501,9 +1503,10 @@ export class GameEngine {
     this.player.mana -= def.manaCost;
     this.summonCooldowns[id] = def.cooldown * Math.max(0.55, 1 - this.stats.cooldownRed / 100);
 
-    // Replace existing minions of this exact summon skill
+    // Replace existing minions of this exact summon skill with scaled stats
     this.summonUnits = this.summonUnits.filter((u) => u.skillId !== id);
-    const st = getSummonStats(id, lv);
+    const mapLv = MAPS[this.world.id]?.bossLevel ?? 1;
+    const st = getSummonStats(id, lv, this.level, mapLv, this.getPlayerBonusDmg());
     for (let i = 0; i < st.count; i++) {
       const a = (i / st.count) * Math.PI * 2;
       this.summonUnits.push({
@@ -1517,9 +1520,9 @@ export class GameEngine {
         hp: st.maxHp,
         maxHp: st.maxHp,
         damage: st.damage,
-        speed: def.speed,
+        speed: st.speed,
         attackRange: def.attackRange,
-        attackCooldown: def.attackCooldown,
+        attackCooldown: st.attackCooldown,
         attackTimer: 0.15,
         specialTimer: 1.5,
         facing: 1,
@@ -1531,6 +1534,10 @@ export class GameEngine {
     this.audio.playSummon();
     this.burstParticles(this.player.x, this.player.y - 6, def.color, 20);
     this.onToast(`Summoned ${st.count}× ${def.name} (Lv.${lv})!`, 'summon');
+  }
+
+  getPlayerBonusDmg(): number {
+    return this.stats.physDmg + this.stats.fireDmg + this.stats.coldDmg + this.stats.lightDmg;
   }
 
   private grantSummonSkill(id: SummonSkillId) {
@@ -1970,6 +1977,15 @@ export class GameEngine {
     // 5% Void Shard drop from map enemies (100 shards open a Void Breach Portal)
     this.tryDropVoidShard(e.x, e.y);
 
+    // Volatile Core death threat: forces players to dodge dangerous bursts!
+    if (e.mods.includes('Volatile') || (isMini && Math.random() < 0.45)) {
+      this.telegraphs.push({
+        id: this.nextEntityId++, kind: 'boss_nova', x: e.x, y: e.y, radius: 44,
+        timer: 0, duration: 1.15, color: '#ff4466', damage: Math.round(e.damage * 1.45), fromPlayer: false
+      });
+      this.spawnFloat(e.x, e.y - 20, 'VOLATILE!', '#ff6b81', 1.15);
+    }
+
     // Summoning Skill Drop Chance: 10% from normal bosses (miniboss), 20% from elite bosses!
     if (isMini && Math.random() < 0.1) this.dropSummonTomeAt(e.x, e.y);
     if (isElite && Math.random() < 0.2) this.dropSummonTomeAt(e.x, e.y);
@@ -1984,9 +2000,11 @@ export class GameEngine {
       this.audio.playLevelUp();
 
       if (this.world.id === 'void_sanctum') {
-        this.currency.chaos += 3;
+        const srcBossLv = this.returnSnapshot ? (MAPS[this.returnSnapshot.world.id]?.bossLevel ?? 6) : 6;
+        const chaosBonus = 3 + Math.floor(Math.max(0, srcBossLv - 6) / 8);
+        this.currency.chaos += chaosBonus;
         this.voidState.voidReturnTimer = 4.2;
-        this.onToast('AZATHUL DEFEATED! Returning to your realm in 4s...', 'void');
+        this.onToast(`AZATHUL DEFEATED! +${chaosBonus} Chaos Orbs — returning in 4s...`, 'void');
       } else {
         this.defeatedBosses.add(this.world.id);
         const orderIdx = MAP_ORDER.indexOf(this.world.id);
@@ -2120,6 +2138,7 @@ export class GameEngine {
       }
       for (const p of this.world.props) {
         if (!p.solid) continue;
+        if (Math.abs(p.x - nx) > 40 || Math.abs(p.y - ny) > 40) continue;
         if (Math.hypot(p.x - nx, p.y - ny) < p.radius + radius * 0.7) return false;
       }
       return true;
@@ -2205,8 +2224,9 @@ export class GameEngine {
       }
     }
 
-    // Alive neutral pets (breathing, hopping, pecking, grazing)
+    // Alive neutral pets (culled for 10x map performance!)
     for (const c of this.world.critters) {
+      if (Math.abs(c.x - this.player.x) > 420 || Math.abs(c.y - this.player.y) > 420) continue;
       c.breathPhase += dt * (c.kind === 'cow' ? 2.2 : 4.2);
       if (c.hopZ > 0 || c.hopVz > 0) {
         c.hopVz -= 130 * dt; c.hopZ += c.hopVz * dt;
@@ -2557,10 +2577,24 @@ export class GameEngine {
       }
     }
 
-    // Update Enemies
+    // Cursed Dread Ambush Zones & fear vignette timer
+    if (this.dreadPulseTimer > 0) this.dreadPulseTimer = Math.max(0, this.dreadPulseTimer - dt);
+    if (this.world.dreadZones) {
+      for (const z of this.world.dreadZones) {
+        if (z.triggered) continue;
+        if (Math.abs(z.x - this.player.x) < z.radius && Math.abs(z.y - this.player.y) < z.radius) {
+          if (Math.hypot(z.x - this.player.x, z.y - this.player.y) <= z.radius) {
+            this.triggerDreadAmbush(z);
+          }
+        }
+      }
+    }
+
+    // Update Enemies (spatially culled for locked 60 FPS on 10x maps!)
     this.activeBoss = null;
     for (const e of this.world.enemies) {
       if (e.dead) continue;
+      if (Math.abs(this.player.x - e.x) > 560 || Math.abs(this.player.y - e.y) > 560) continue;
       e.animTimer += dt * 4;
       e.hitFlash = Math.max(0, e.hitFlash - dt);
       e.chillTimer = Math.max(0, e.chillTimer - dt);
@@ -2828,8 +2862,8 @@ export class GameEngine {
     const toScreenX = (wx: number) => ((wx - cx) / this.logicalW) * this.cssW;
     const toScreenY = (wy: number) => ((wy - cy) / this.logicalH) * this.cssH;
 
-    // 1. Blit static terrain
-    ctx.drawImage(this.world.terrainCanvas, cx, cy, this.logicalW, this.logicalH, 0, 0, this.logicalW, this.logicalH);
+    // 1. Lazy chunked static terrain (blits only visible chunks for 10x maps!)
+    drawWorldTerrain(ctx, this.world, cx, cy, this.logicalW, this.logicalH);
 
     // 2. Animated water/lava/void ripples
     const mapDef = MAPS[this.world.id];
@@ -3243,7 +3277,61 @@ export class GameEngine {
       octx.restore();
     }
 
+    // Dynamic Dread & Fear Vignette (pulses near Bosses, Dread Ambushes, or low HP!)
+    let dread = this.dreadPulseTimer > 0 ? Math.min(0.6, this.dreadPulseTimer * 0.16) : 0;
+    if (this.activeBoss) {
+      const bd = Math.hypot(this.activeBoss.x - this.player.x, this.activeBoss.y - this.player.y);
+      if (this.activeBoss.rarity === 'elite_boss' && bd < 260) dread = Math.max(dread, 0.36);
+      else if (bd < 180) dread = Math.max(dread, 0.22);
+    }
+    const hpPct = this.player.hp / Math.max(1, this.player.maxHp);
+    if (hpPct < 0.35) dread = Math.max(dread, (0.35 - hpPct) * 1.4);
+    if (dread > 0.02) {
+      const pulse = 0.78 + Math.sin(this.time * 5.2) * 0.22;
+      const g = octx.createRadialGradient(this.cssW / 2, this.cssH / 2, this.cssH * 0.28, this.cssW / 2, this.cssH / 2, this.cssW * 0.65);
+      g.addColorStop(0, 'rgba(0,0,0,0)');
+      g.addColorStop(1, this.dreadPulseTimer > 0 ? `rgba(147, 30, 110, ${(dread * pulse).toFixed(2)})` : `rgba(155, 18, 38, ${(dread * pulse).toFixed(2)})`);
+      octx.fillStyle = g;
+      octx.fillRect(0, 0, this.cssW, this.cssH);
+    }
+
     this.renderMinimap();
+  }
+
+  private triggerDreadAmbush(zone: DreadZone) {
+    zone.triggered = true;
+    this.dreadPulseTimer = 4.6;
+    this.audio.playBossRoar();
+    this.addShake(0.4, 3.8);
+    this.burstParticles(zone.x, zone.y - 6, '#e879f9', 30);
+    this.onToast(`⚠ DREAD AMBUSH: ${zone.label} — Nightmares surge from the dark!`, 'void');
+
+    const tid = getTerritoryAt(this.world, zone.x, zone.y);
+    const tDef = TERRITORIES[tid];
+    const mLv = Math.max(tDef.levelRange[1], MAPS[this.world.id]?.levelRange[0] ?? 1);
+    const count = 5;
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2;
+      const sx = this.player.x + Math.cos(a) * 115;
+      const sy = this.player.y + Math.sin(a) * 95;
+      const arch = tDef.enemies[i % tDef.enemies.length] ?? 'void_stalker';
+      const isHunter = i === 0;
+      const eLv = isHunter ? mLv + 1 : mLv;
+      const rHp = isHunter ? 2.6 : 1.4;
+      const maxHp = Math.round((48 + eLv * 12) * rHp * (1 + Math.max(0, eLv - 15) * 0.08));
+      const dmg = Math.round((11 + eLv * 2.2) * (isHunter ? 1.4 : 1.1));
+      this.world.enemies.push({
+        id: this.nextEntityId++, archetype: arch,
+        name: isHunter ? `Nightmare ${arch.replace(/_/g, ' ')}` : `Ambush Stalker`,
+        level: eLv, rarity: isHunter ? 'rare' : 'magic',
+        mods: isHunter ? ['Nightmare', 'Volatile'] : ['Stalker'],
+        territory: tid, x: sx, y: sy, vx: 0, vy: 0, homeX: sx, homeY: sy,
+        hp: maxHp, maxHp, damage: dmg, speed: isHunter ? 64 : 58,
+        radius: isHunter ? 10 : 8, aggroRange: 280, attackRange: 18, attackCooldown: 1.0, attackTimer: 0.3,
+        behavior: 'charge', animTimer: 0, hitFlash: 0, chillTimer: 0, igniteTimer: 0, igniteDps: 0,
+        shockTimer: 0, facing: 1, aiStateTimer: 0
+      });
+    }
   }
 
   private renderMinimap() {
@@ -3260,6 +3348,15 @@ export class GameEngine {
       } else if (p.type.startsWith('shrine_') && !p.used) {
         mc.fillStyle = '#6eff9a';
         mc.fillRect((p.x / 16) * sx - 1.5, (p.y / 16) * sy - 1.5, 3, 3);
+      }
+    }
+
+    // Untriggered Cursed Dread Ambush Zones (pulsing crimson-violet skull dots)
+    if (this.world.dreadZones) {
+      mc.fillStyle = Math.sin(this.time * 5) > 0 ? '#f43f5e' : '#c084fc';
+      for (const z of this.world.dreadZones) {
+        if (z.triggered) continue;
+        mc.beginPath(); mc.arc((z.x / 16) * sx, (z.y / 16) * sy, 2.3, 0, Math.PI * 2); mc.fill();
       }
     }
 

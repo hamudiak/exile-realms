@@ -3,6 +3,8 @@ import { GameEngine, HudSnapshot } from './engine';
 import { CURRENCY_INFO, SUPPORT_GEMS } from './items';
 import { drawPoEClusterBackdrop, drawPoENodeFrame } from './passiveIcons';
 import {
+  CLUSTER_WHEELS,
+  PASSIVE_EDGES,
   PASSIVE_MAP,
   PASSIVE_NODES,
   STAT_DISPLAY_LABELS,
@@ -42,6 +44,9 @@ export class GameUI {
   selectedSkill: SkillId = 'split_arrow';
   invFilter: 'all' | ItemRarity = 'all';
   atlasSagaFilter: 'all' | MapSaga = 'all';
+  atlasSearch = '';
+  atlasUnlockedOnly = false;
+  atlasPage = 0;
 
   treeOffset = { x: 0, y: 12 };
   treeZoom = 0.88;
@@ -719,9 +724,11 @@ export class GameUI {
     this.modalSubtitle.textContent = '10% drop on Mini-Bosses • 20% on Elite Bosses • Duplicates level up & add +1 unit at Lv.5+';
     const grid = document.createElement('div'); grid.className = 'summons-grid';
     SUMMON_ORDER.forEach((sid) => {
-      const def = SUMMON_SKILLS[sid], lv = this.engine.summonLevels[sid] ?? 0, owned = lv > 0, st = getSummonStats(sid, Math.max(1, lv));
+      const def = SUMMON_SKILLS[sid], lv = this.engine.summonLevels[sid] ?? 0, owned = lv > 0;
+      const mapLv = MAPS[this.engine.world.id]?.bossLevel ?? 1;
+      const st = getSummonStats(sid, Math.max(1, lv), this.engine.level, mapLv, this.engine.getPlayerBonusDmg());
       const card = document.createElement('div'); card.className = `summon-card ${owned ? 'owned' : 'locked'}`;
-      card.innerHTML = `<div class="sc-head"><div class="item-icon"></div><div><div class="sc-name" style="color:${def.color}">${def.name} ${owned ? `• Lv.${lv}` : '• Locked'}</div><div class="sc-race">${def.race} • ${def.traitLabel}</div></div></div><div style="font-size:11px;color:#cbd5e1">${def.description}</div><div class="sc-stats"><span>Units: <b>${st.count}</b></span><span>HP: <b>${st.maxHp}</b></span><span>Atk: <b>${st.damage}</b></span></div><div class="sc-slots"></div>`;
+      card.innerHTML = `<div class="sc-head"><div class="item-icon"></div><div><div class="sc-name" style="color:${def.color}">${def.name} ${owned ? `• Lv.${lv}` : '• Locked'}</div><div class="sc-race">${def.race} • ${def.traitLabel}</div></div></div><div style="font-size:11px;color:#cbd5e1">${def.description}</div><div class="sc-stats"><span>Units: <b>${st.count}</b></span><span>HP: <b>${st.maxHp}</b></span><span>Atk: <b>${st.damage}</b></span><span>Spd: <b>${st.speed}</b></span></div><div class="sc-slots"></div>`;
       card.querySelector('.item-icon')!.appendChild(this.iconEl(`summon_${sid}`));
       const srow = card.querySelector('.sc-slots')!;
       if (owned) {
@@ -755,20 +762,20 @@ export class GameUI {
   }
 
   private renderTreeModal() {
-    this.modalTitle.textContent = 'Atlas Passive Skill Tree';
-    this.modalSubtitle.textContent = `${this.engine.unspentPassives} ${this.engine.unspentPassives === 1 ? 'Point' : 'Points'} Available • Hover any node for live Before → After stats & path preview`;
+    this.modalTitle.textContent = `Atlas Passive Skill Tree — ${PASSIVE_NODES.length.toLocaleString()} Upgrades`;
+    this.modalSubtitle.textContent = `${this.engine.unspentPassives} ${this.engine.unspentPassives === 1 ? 'Point' : 'Points'} Available • 4 Highway Rings • 30 Cluster Wheels • Outer Keystones`;
 
     const wingCol = (w: string) =>
       w === 'deadeye' ? '#4ee083' : w === 'juggernaut' ? '#f0645b' : w === 'elementalist' ? '#5ea8ff' : '#f2cf72';
     const wingLabel = (w: string) =>
       w === 'deadeye' ? 'Deadeye (Ranger)' : w === 'juggernaut' ? 'Juggernaut (Marauder)' : w === 'elementalist' ? 'Elementalist (Witch)' : 'Atlas Origin';
 
-    // Pre-generate deterministic starfield so pan/zoom feels cosmic
-    const stars = Array.from({ length: 120 }, (_, i) => ({
-      x: ((i * 211 + 47) % 1320) - 660,
-      y: ((i * 337 + 83) % 980) - 490,
-      r: (i % 4 === 0 ? 1.8 : i % 2 === 0 ? 1.15 : 0.75),
-      a: 0.14 + (i % 5) * 0.09
+    // Wide deterministic starfield spanning full 1,171-node Atlas
+    const stars = Array.from({ length: 180 }, (_, i) => ({
+      x: ((i * 617 + 193) % 4200) - 2100,
+      y: ((i * 991 + 317) % 4200) - 2100,
+      r: (i % 4 === 0 ? 2.4 : i % 2 === 0 ? 1.5 : 0.9),
+      a: 0.12 + (i % 5) * 0.08
     }));
 
     const toolbar = document.createElement('div');
@@ -796,22 +803,52 @@ export class GameUI {
     const searchInp = document.createElement('input');
     searchInp.type = 'text';
     searchInp.className = 'tree-search-input';
-    searchInp.placeholder = 'Search: life, crit, fire, proj...';
+    searchInp.placeholder = 'Search 1,171 nodes (Enter = jump)...';
     searchInp.value = this.treeSearch;
+
+    const matchBadge = document.createElement('span');
+    matchBadge.className = 'tree-match-badge hidden';
+    let searchCycleIdx = 0;
+
+    const refreshSearchBadge = () => {
+      const q = this.treeSearch.trim().toLowerCase();
+      if (!q) { matchBadge.classList.add('hidden'); return; }
+      const cnt = PASSIVE_NODES.filter((n) => matchesSearch(n)).length;
+      matchBadge.textContent = `${cnt} ${cnt === 1 ? 'match' : 'matches'}`;
+      matchBadge.classList.remove('hidden');
+    };
+
     searchInp.addEventListener('input', () => {
       this.treeSearch = searchInp.value;
+      searchCycleIdx = 0;
+      refreshSearchBadge();
     });
-    leftTools.appendChild(searchInp);
+    searchInp.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        const hits = PASSIVE_NODES.filter((n) => matchesSearch(n));
+        if (hits.length > 0) {
+          const target = hits[searchCycleIdx % hits.length];
+          searchCycleIdx += 1;
+          this.selectedPassiveId = target.id;
+          this.treeZoom = Math.max(0.68, this.treeZoom);
+          this.treeOffset = { x: -target.x * this.treeZoom, y: -target.y * this.treeZoom };
+          zLbl.textContent = `${Math.round(this.treeZoom * 100)}%`;
+          renderInspector(target.id);
+        }
+      }
+    });
+    leftTools.append(searchInp, matchBadge);
 
     const rightTools = document.createElement('div');
     rightTools.className = 'tree-tool-group';
     const zOut = document.createElement('button'); zOut.className = 'tree-mini-btn'; zOut.textContent = '−'; zOut.title = 'Zoom Out';
     const zLbl = document.createElement('span'); zLbl.className = 'tree-zoom-lbl'; zLbl.textContent = `${Math.round(this.treeZoom * 100)}%`;
     const zIn = document.createElement('button'); zIn.className = 'tree-mini-btn'; zIn.textContent = '+'; zIn.title = 'Zoom In';
-    const zFit = document.createElement('button'); zFit.className = 'tree-mini-btn'; zFit.textContent = 'Fit';
+    const zCore = document.createElement('button'); zCore.className = 'tree-mini-btn'; zCore.textContent = 'Core';
+    const zFull = document.createElement('button'); zFull.className = 'tree-mini-btn'; zFull.textContent = 'Full Atlas';
     const rs = document.createElement('button'); rs.className = 'btn-secondary'; rs.style.padding = '4px 10px'; rs.style.fontSize = '11px'; rs.textContent = 'Respec All';
     rs.addEventListener('click', () => this.engine.respecPassives());
-    rightTools.append(zOut, zLbl, zIn, zFit, rs);
+    rightTools.append(zOut, zLbl, zIn, zCore, zFull, rs);
     toolbar.append(leftTools, rightTools);
 
     const workspace = document.createElement('div');
@@ -823,7 +860,7 @@ export class GameUI {
     canvas.id = 'tree-canvas';
     const stageHint = document.createElement('div');
     stageHint.className = 'tree-stage-hint';
-    stageHint.textContent = 'Drag to pan • Scroll to zoom • Hover node for path preview • Click to allocate';
+    stageHint.textContent = `Drag to pan • Scroll to zoom • Full Atlas shows all ${PASSIVE_NODES.length.toLocaleString()} upgrades`;
     stage.append(canvas, stageHint);
 
     const inspector = document.createElement('div');
@@ -832,7 +869,6 @@ export class GameUI {
 
     this.modalBody.append(toolbar, workspace);
 
-    // Measure stage accurately after DOM mount so canvas fills full workspace crisply
     const stageRect = stage.getBoundingClientRect();
     const cssW = Math.max(420, Math.round(stageRect.width || 880));
     const cssH = Math.max(320, Math.round(stageRect.height || 540));
@@ -843,18 +879,17 @@ export class GameUI {
     const ctx = canvas.getContext('2d')!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // World bounding box for guaranteed full-tree fit (all 31 nodes + Wing Crests with generous bottom margin)
-    const minX = -395, maxX = 395, minY = -328, maxY = 440;
-    const fitTree = () => {
-      const spanX = maxX - minX;
-      const spanY = maxY - minY;
-      this.treeZoom = +Math.max(0.48, Math.min(1.15, Math.min(cssW / spanX, cssH / spanY) * 0.94)).toFixed(2);
-      const midX = (minX + maxX) / 2;
-      const midY = (minY + maxY) / 2;
-      this.treeOffset = { x: -midX * this.treeZoom, y: -midY * this.treeZoom };
+    const focusCore = () => {
+      this.treeZoom = +Math.max(0.5, Math.min(0.82, Math.min(cssW / 920, cssH / 760))).toFixed(2);
+      this.treeOffset = { x: 0, y: -35 * this.treeZoom };
       zLbl.textContent = `${Math.round(this.treeZoom * 100)}%`;
     };
-    fitTree();
+    const fitFullAtlas = () => {
+      this.treeZoom = +Math.max(0.16, Math.min(0.32, Math.min(cssW / 3820, cssH / 3820) * 0.96)).toFixed(2);
+      this.treeOffset = { x: 0, y: 0 };
+      zLbl.textContent = `${Math.round(this.treeZoom * 100)}%`;
+    };
+    focusCore();
 
     let hoveredId: string | null = null;
     let activeInspectorId = this.selectedPassiveId;
@@ -1025,90 +1060,109 @@ export class GameUI {
       ctx.translate(cssW / 2 + this.treeOffset.x, cssH / 2 + this.treeOffset.y);
       ctx.scale(this.treeZoom, this.treeZoom);
 
+      // Viewport culling bounds in world coordinates (keeps 1,171 nodes at locked 60 FPS!)
+      const pad = 120 / Math.max(0.16, this.treeZoom);
+      const view = {
+        minX: (-cssW / 2 - this.treeOffset.x) / this.treeZoom - pad,
+        maxX: (cssW / 2 - this.treeOffset.x) / this.treeZoom + pad,
+        minY: (-cssH / 2 - this.treeOffset.y) / this.treeZoom - pad,
+        maxY: (cssH / 2 - this.treeOffset.y) / this.treeZoom + pad
+      };
+
       // Starfield
-      for (const s of stars) {
-        ctx.fillStyle = `rgba(240, 232, 206, ${s.a})`;
-        ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
-      }
-
-      // Authentic PoE Cluster Wheels, Nebulae, Rotating Astrolabe & Framed Wing Crests
-      drawPoEClusterBackdrop(ctx, nowSec);
-
-      // Conduits & animated molten-gold energy motes
-      const drawn = new Set<string>();
-      for (const n of PASSIVE_NODES) {
-        for (const cid of n.connections) {
-          const key = n.id < cid ? `${n.id}-${cid}` : `${cid}-${n.id}`;
-          if (drawn.has(key)) continue; drawn.add(key);
-          const o = PASSIVE_MAP[cid]; if (!o) continue;
-          const a1 = this.engine.allocatedPassives.has(n.id);
-          const a2 = this.engine.allocatedPassives.has(cid);
-          const both = a1 && a2;
-          const isPathEdge = pathEdgeSet.has(key);
-          const nextPath = (a1 || a2) && !(a1 && a2);
-
-          ctx.save();
-          if (both) {
-            ctx.strokeStyle = 'rgba(245, 206, 95, 0.34)';
-            ctx.lineWidth = 9;
-            ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
-            ctx.strokeStyle = '#fde68a';
-            ctx.lineWidth = 3.2;
-            ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
-
-            // Traveling energy mote along allocated conduit
-            const t = (nowSec * 0.45 + (n.x + o.y) * 0.002) % 1;
-            const mx = n.x + (o.x - n.x) * t;
-            const my = n.y + (o.y - n.y) * t;
-            ctx.fillStyle = '#fff9db';
-            ctx.beginPath(); ctx.arc(mx, my, 2.4, 0, Math.PI * 2); ctx.fill();
-          } else if (isPathEdge) {
-            ctx.strokeStyle = 'rgba(103, 232, 249, 0.42)';
-            ctx.lineWidth = 7;
-            ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
-            ctx.strokeStyle = '#a5f3fc';
-            ctx.lineWidth = 2.6;
-            ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
-          } else if (nextPath) {
-            ctx.strokeStyle = 'rgba(218, 179, 98, 0.62)';
-            ctx.lineWidth = 2.2;
-            ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
-          } else {
-            ctx.strokeStyle = 'rgba(92, 106, 134, 0.36)';
-            ctx.lineWidth = 1.6;
-            ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
-          }
-          ctx.restore();
+      if (this.treeZoom >= 0.25) {
+        for (const s of stars) {
+          if (s.x < view.minX || s.x > view.maxX || s.y < view.minY || s.y > view.maxY) continue;
+          ctx.fillStyle = `rgba(240, 232, 206, ${s.a})`;
+          ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2); ctx.fill();
         }
       }
 
-      // Ornate PoE node medallions & crisp readable labels
+      // Authentic PoE Cluster Wheels (30 wheels), Nebulae, Rotating Astrolabe & Framed Wing Crests
+      drawPoEClusterBackdrop(ctx, nowSec, CLUSTER_WHEELS, view, this.treeZoom);
+
+      // Precomputed conduits (viewport culled) & animated energy motes
+      for (const [n, o] of PASSIVE_EDGES) {
+        if (
+          (n.x < view.minX && o.x < view.minX) ||
+          (n.x > view.maxX && o.x > view.maxX) ||
+          (n.y < view.minY && o.y < view.minY) ||
+          (n.y > view.maxY && o.y > view.maxY)
+        ) continue;
+        const a1 = this.engine.allocatedPassives.has(n.id);
+        const a2 = this.engine.allocatedPassives.has(o.id);
+        const both = a1 && a2;
+        const key = n.id < o.id ? `${n.id}-${o.id}` : `${o.id}-${n.id}`;
+        const isPathEdge = pathEdgeSet.has(key);
+        const nextPath = (a1 || a2) && !(a1 && a2);
+
+        if (both) {
+          ctx.strokeStyle = 'rgba(245, 206, 95, 0.36)';
+          ctx.lineWidth = this.treeZoom < 0.35 ? 11 : 9;
+          ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
+          ctx.strokeStyle = '#fde68a';
+          ctx.lineWidth = this.treeZoom < 0.35 ? 5 : 3.2;
+          ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
+          if (this.treeZoom >= 0.35) {
+            const t = (nowSec * 0.45 + (n.x + o.y) * 0.002) % 1;
+            ctx.fillStyle = '#fff9db';
+            ctx.beginPath(); ctx.arc(n.x + (o.x - n.x) * t, n.y + (o.y - n.y) * t, 2.4, 0, Math.PI * 2); ctx.fill();
+          }
+        } else if (isPathEdge) {
+          ctx.strokeStyle = 'rgba(103, 232, 249, 0.45)';
+          ctx.lineWidth = this.treeZoom < 0.35 ? 10 : 7;
+          ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
+          ctx.strokeStyle = '#a5f3fc';
+          ctx.lineWidth = this.treeZoom < 0.35 ? 4.5 : 2.6;
+          ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
+        } else if (nextPath) {
+          ctx.strokeStyle = 'rgba(218, 179, 98, 0.62)';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
+        } else {
+          ctx.strokeStyle = 'rgba(92, 106, 134, 0.30)';
+          ctx.lineWidth = this.treeZoom < 0.3 ? 1.8 : 1.3;
+          ctx.beginPath(); ctx.moveTo(n.x, n.y); ctx.lineTo(o.x, o.y); ctx.stroke();
+        }
+      }
+
+      // Viewport-culled PoE node medallions & LOD labels
       const hasSearch = this.treeSearch.trim().length > 0;
       for (const n of PASSIVE_NODES) {
+        if (n.x < view.minX || n.x > view.maxX || n.y < view.minY || n.y > view.maxY) continue;
         const st = getStateOf(n.id);
-        const r = n.tier === 'keystone' ? 23 : n.tier === 'origin' ? 22 : 17;
-        const searchHit = matchesSearch(n);
+        const r = n.tier === 'keystone' ? 24 : n.tier === 'origin' ? 22 : n.tier === 'notable' ? 17 : 9.5;
+        const searchHit = hasSearch && matchesSearch(n);
         const onPath = pathSet.has(n.id);
         const dimmed = (!matchesFilter(n)) || (hasSearch && !searchHit && !onPath);
 
         drawPoENodeFrame(
           ctx, n, n.x, n.y, r, wingCol(n.wing), st,
           hoveredId === n.id, this.selectedPassiveId === n.id, dimmed, nowSec,
-          searchHit, onPath
+          searchHit, onPath, this.treeZoom
         );
 
-        ctx.save();
-        if (dimmed && !onPath && !searchHit) ctx.globalAlpha = 0.28;
-        ctx.font = n.tier === 'keystone' ? '700 10.5px Cinzel, Georgia, serif' : '600 9.5px Inter, sans-serif';
-        ctx.textAlign = 'center';
-        const ly = n.y + r + 17;
-        // Soft pill backdrop behind label so text is ultra clear over cluster wheels
-        const tw = ctx.measureText(n.name).width;
-        ctx.fillStyle = 'rgba(7, 10, 18, 0.72)';
-        ctx.beginPath(); ctx.roundRect(n.x - tw / 2 - 4, ly - 9, tw + 8, 12.5, 3); ctx.fill();
-        ctx.fillStyle = onPath ? '#a5f3fc' : searchHit ? '#fecdd3' : st === 'allocated' ? '#fef3c7' : st === 'available' ? '#fde68a' : '#cbd5e1';
-        ctx.fillText(n.name, n.x, ly);
-        ctx.restore();
+        const showLabel =
+          hoveredId === n.id ||
+          onPath ||
+          searchHit ||
+          (n.tier === 'keystone' && this.treeZoom >= 0.28) ||
+          ((n.tier === 'notable' || n.tier === 'origin') && this.treeZoom >= 0.48) ||
+          (n.tier === 'minor' && this.treeZoom >= 1.15);
+
+        if (showLabel) {
+          ctx.save();
+          if (dimmed && !onPath && !searchHit) ctx.globalAlpha = 0.28;
+          ctx.font = n.tier === 'keystone' ? '700 10.5px Cinzel, Georgia, serif' : '600 9px Inter, sans-serif';
+          ctx.textAlign = 'center';
+          const ly = n.y + r + 15;
+          const tw = ctx.measureText(n.name).width;
+          ctx.fillStyle = 'rgba(7, 10, 18, 0.78)';
+          ctx.beginPath(); ctx.roundRect(n.x - tw / 2 - 4, ly - 8.5, tw + 8, 12, 3); ctx.fill();
+          ctx.fillStyle = onPath ? '#a5f3fc' : searchHit ? '#fecdd3' : st === 'allocated' ? '#fef3c7' : st === 'available' ? '#fde68a' : '#cbd5e1';
+          ctx.fillText(n.name, n.x, ly);
+          ctx.restore();
+        }
       }
 
       ctx.restore();
@@ -1120,20 +1174,37 @@ export class GameUI {
       const sy = ((ev.clientY - rect.top) / Math.max(1, rect.height)) * cssH;
       const wx = (sx - (cssW / 2 + this.treeOffset.x)) / this.treeZoom;
       const wy = (sy - (cssH / 2 + this.treeOffset.y)) / this.treeZoom;
-      return PASSIVE_NODES.find((n) => Math.hypot(wx - n.x, wy - n.y) <= (n.tier === 'keystone' ? 30 : 23)) ?? null;
+      return (
+        PASSIVE_NODES.find(
+          (n) => Math.hypot(wx - n.x, wy - n.y) <= (n.tier === 'keystone' ? 30 : n.tier === 'minor' ? 14 : 23)
+        ) ?? null
+      );
     };
 
-    const updateZoom = (next: number) => {
-      this.treeZoom = Math.max(0.48, Math.min(1.65, +next.toFixed(2)));
+    const updateZoom = (next: number, clientX?: number, clientY?: number) => {
+      const clamped = Math.max(0.16, Math.min(1.85, +next.toFixed(2)));
+      if (clientX !== undefined && clientY !== undefined) {
+        const rect = canvas.getBoundingClientRect();
+        const sx = ((clientX - rect.left) / Math.max(1, rect.width)) * cssW - cssW / 2;
+        const sy = ((clientY - rect.top) / Math.max(1, rect.height)) * cssH - cssH / 2;
+        const wx = (sx - this.treeOffset.x) / this.treeZoom;
+        const wy = (sy - this.treeOffset.y) / this.treeZoom;
+        this.treeZoom = clamped;
+        this.treeOffset.x = sx - wx * clamped;
+        this.treeOffset.y = sy - wy * clamped;
+      } else {
+        this.treeZoom = clamped;
+      }
       zLbl.textContent = `${Math.round(this.treeZoom * 100)}%`;
     };
-    zOut.addEventListener('click', () => updateZoom(this.treeZoom - 0.14));
-    zIn.addEventListener('click', () => updateZoom(this.treeZoom + 0.14));
-    zFit.addEventListener('click', () => fitTree());
+    zOut.addEventListener('click', () => updateZoom(this.treeZoom * 0.8));
+    zIn.addEventListener('click', () => updateZoom(this.treeZoom * 1.25));
+    zCore.addEventListener('click', () => focusCore());
+    zFull.addEventListener('click', () => fitFullAtlas());
 
     canvas.addEventListener('wheel', (ev) => {
       ev.preventDefault();
-      updateZoom(this.treeZoom + (ev.deltaY < 0 ? 0.1 : -0.1));
+      updateZoom(this.treeZoom * (ev.deltaY < 0 ? 1.15 : 0.86), ev.clientX, ev.clientY);
     }, { passive: false });
 
     canvas.addEventListener('mousedown', (ev) => {
@@ -1146,9 +1217,10 @@ export class GameUI {
       if (this.treeDragging) {
         const nx = ev.clientX - this.treeDragStart.x;
         const ny = ev.clientY - this.treeDragStart.y;
+        const lim = Math.max(480, 2100 * this.treeZoom);
         if (Math.hypot(nx - this.treeOffset.x, ny - this.treeOffset.y) > 4) this.treeMoved = true;
-        this.treeOffset.x = Math.max(-420, Math.min(420, nx));
-        this.treeOffset.y = Math.max(-340, Math.min(340, ny));
+        this.treeOffset.x = Math.max(-lim, Math.min(lim, nx));
+        this.treeOffset.y = Math.max(-lim, Math.min(lim, ny));
         return;
       }
       const n = getNodeAt(ev);
@@ -1211,9 +1283,11 @@ export class GameUI {
     canvas.addEventListener('mouseleave', () => {
       hoveredId = null;
       this.hideTooltip();
-      renderInspector(this.selectedPassiveId);
+      refreshSearchBadge();
+    renderInspector(this.selectedPassiveId);
     });
 
+    refreshSearchBadge();
     renderInspector(this.selectedPassiveId);
     const tick = (ts: number) => {
       if (this.activeModal !== 'tree') { this.treeRafId = 0; return; }
@@ -1252,43 +1326,109 @@ export class GameUI {
   }
 
   private renderMapModal() {
-    this.modalTitle.textContent = `Atlas Map Device — ${MAP_ORDER.length} Maps + Void Sanctum (${MAP_ORDER.length + 1}/30)`;
-    this.modalSubtitle.textContent = 'Exile Realms • Torchlight I / II / III • Minecraft Dimensions • Co-op Void Breach';
+    this.modalTitle.textContent = `Atlas Map Device — ${MAP_ORDER.length} Maps + Void Sanctum (${MAP_ORDER.length + 1}/180)`;
+    this.modalSubtitle.textContent = '10 Sagas • 10× Massive Realms (304×304) • Varied Bosses, Multi-Bridge Rivers & Dread Zones';
 
+    const sagas: ('all' | MapSaga)[] = [
+      'all', 'exile', 'tl1', 'tl2', 'tl3', 'minecraft',
+      'atlas_shaper', 'abyssal_depths', 'celestial_rift', 'nether_dominion', 'eternal_void'
+    ];
     const fBar = document.createElement('div'); fBar.className = 'filter-tabs';
-    (['all', 'exile', 'tl1', 'tl2', 'tl3', 'minecraft'] as const).forEach((s) => {
+    sagas.forEach((s) => {
       const b = document.createElement('button');
       b.className = `filter-tab ${this.atlasSagaFilter === s ? 'active' : ''}`;
       b.textContent = s === 'all' ? `All (${MAP_ORDER.length})` : SAGA_INFO[s].label;
-      b.addEventListener('click', () => { this.atlasSagaFilter = s; this.renderModal(); });
+      b.addEventListener('click', () => { this.atlasSagaFilter = s; this.atlasPage = 0; this.renderModal(); });
       fBar.appendChild(b);
     });
     this.modalBody.appendChild(fBar);
 
-    const grid = document.createElement('div'); grid.className = 'atlas-grid';
-    MAP_ORDER.filter((mid) => this.atlasSagaFilter === 'all' || MAPS[mid].saga === this.atlasSagaFilter).forEach((mid) => {
-      const m = MAPS[mid], unlocked = this.engine.unlockedMaps.has(mid), current = this.engine.world.id === mid, defeated = this.engine.defeatedBosses.has(mid);
-      const card = document.createElement('div'); card.className = `atlas-card ${current ? 'current' : unlocked ? 'unlocked' : 'locked'}`;
-      card.innerHTML = `<div style="font-size:9.5px;font-weight:700;color:${SAGA_INFO[m.saga].color}">${SAGA_INFO[m.saga].label.toUpperCase()}</div><div class="atlas-title">${m.name}</div><div class="atlas-lv">Lv. ${m.levelRange[0]}–${m.levelRange[1]} ${defeated ? '• ★ Slain' : ''}</div><div style="font-size:10.5px;color:#cbd5e1">${m.subtitle}</div><div>${m.territories.map((tid) => `<div class="terr-row"><span><span class="terr-swatch" style="background:${TERRITORIES[tid].minimapColor}"></span>${TERRITORIES[tid].name}</span><span>${TERRITORIES[tid].isBossArea ? 'BOSS' : `Lv.${TERRITORIES[tid].levelRange[0]}`}</span></div>`).join('')}</div>`;
-      const btn = document.createElement('button');
-      btn.className = unlocked && !current && !this.engine.voidState.inVoidRealm ? 'btn-primary' : 'btn-secondary';
-      btn.style.marginTop = 'auto'; btn.style.padding = '6px'; btn.style.fontSize = '11px';
-      btn.textContent = this.engine.voidState.inVoidRealm ? 'Locked (Void)' : !unlocked ? 'Slay Prev Boss' : current ? 'Current Map' : 'Travel';
-      btn.disabled = current || !unlocked || this.engine.voidState.inVoidRealm;
-      btn.addEventListener('click', () => {
-        if (current) return;
-        this.engine.travelToMap(mid, true);
-        this.closeModal();
-      });
-      card.appendChild(btn); grid.appendChild(card);
+    const ctrl = document.createElement('div'); ctrl.className = 'atlas-controls';
+    const sInp = document.createElement('input');
+    sInp.type = 'text'; sInp.className = 'atlas-search-input';
+    sInp.placeholder = `Search ${MAP_ORDER.length} maps, bosses, or levels...`;
+    sInp.value = this.atlasSearch;
+    sInp.addEventListener('input', () => {
+      this.atlasSearch = sInp.value;
+      this.atlasPage = 0;
+      renderGrid();
     });
+    const unlBtn = document.createElement('button');
+    unlBtn.className = `filter-tab ${this.atlasUnlockedOnly ? 'active' : ''}`;
+    unlBtn.textContent = `Unlocked Only (${this.engine.unlockedMaps.size})`;
+    unlBtn.addEventListener('click', () => {
+      this.atlasUnlockedOnly = !this.atlasUnlockedOnly;
+      this.atlasPage = 0;
+      unlBtn.classList.toggle('active', this.atlasUnlockedOnly);
+      renderGrid();
+    });
+    ctrl.append(sInp, unlBtn);
+    this.modalBody.appendChild(ctrl);
+
+    const grid = document.createElement('div'); grid.className = 'atlas-grid';
+    const pag = document.createElement('div'); pag.className = 'atlas-pagination';
+    this.modalBody.append(grid, pag);
+
+    const PAGE_SIZE = 12;
+    const renderGrid = () => {
+      grid.innerHTML = '';
+      pag.innerHTML = '';
+      const q = this.atlasSearch.trim().toLowerCase();
+      const filtered = MAP_ORDER.filter((mid) => {
+        const m = MAPS[mid];
+        if (this.atlasSagaFilter !== 'all' && m.saga !== this.atlasSagaFilter) return false;
+        if (this.atlasUnlockedOnly && !this.engine.unlockedMaps.has(mid)) return false;
+        if (q && !`${m.name} ${m.subtitle} ${m.bossName} lv.${m.levelRange[0]}-${m.levelRange[1]}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+      this.atlasPage = Math.max(0, Math.min(totalPages - 1, this.atlasPage));
+      const slice = filtered.slice(this.atlasPage * PAGE_SIZE, (this.atlasPage + 1) * PAGE_SIZE);
+
+      if (slice.length === 0) {
+        grid.innerHTML = `<div style="grid-column:1/-1;text-align:center;color:#94a3b8;padding:24px">No maps match "${this.atlasSearch}".</div>`;
+      } else {
+        slice.forEach((mid) => {
+          const m = MAPS[mid], unlocked = this.engine.unlockedMaps.has(mid), current = this.engine.world.id === mid, defeated = this.engine.defeatedBosses.has(mid);
+          const card = document.createElement('div'); card.className = `atlas-card ${current ? 'current' : unlocked ? 'unlocked' : 'locked'}`;
+          card.innerHTML = `<div style="font-size:9.5px;font-weight:700;color:${SAGA_INFO[m.saga].color}">${SAGA_INFO[m.saga].label.toUpperCase()}</div><div class="atlas-title">${m.name}</div><div class="atlas-lv">Lv. ${m.levelRange[0]}–${m.levelRange[1]} ${defeated ? '• ★ Slain' : ''}</div><div style="font-size:10.5px;color:#cbd5e1">${m.subtitle}</div><div>${m.territories.map((tid) => `<div class="terr-row"><span><span class="terr-swatch" style="background:${TERRITORIES[tid].minimapColor}"></span>${TERRITORIES[tid].name}</span><span>${TERRITORIES[tid].isBossArea ? 'BOSS' : `Lv.${TERRITORIES[tid].levelRange[0]}`}</span></div>`).join('')}</div>`;
+          const btn = document.createElement('button');
+          btn.className = unlocked && !current && !this.engine.voidState.inVoidRealm ? 'btn-primary' : 'btn-secondary';
+          btn.style.marginTop = 'auto'; btn.style.padding = '6px'; btn.style.fontSize = '11px';
+          btn.textContent = this.engine.voidState.inVoidRealm ? 'Locked (Void)' : !unlocked ? 'Slay Prev Boss' : current ? 'Current Map' : 'Travel';
+          btn.disabled = current || !unlocked || this.engine.voidState.inVoidRealm;
+          btn.addEventListener('click', () => {
+            if (current) return;
+            this.engine.travelToMap(mid, true);
+            this.closeModal();
+          });
+          card.appendChild(btn); grid.appendChild(card);
+        });
+      }
+
+      const prevBtn = document.createElement('button');
+      prevBtn.className = 'btn-secondary'; prevBtn.style.padding = '4px 10px'; prevBtn.style.fontSize = '11px';
+      prevBtn.textContent = '◀ Prev'; prevBtn.disabled = this.atlasPage === 0;
+      prevBtn.addEventListener('click', () => { this.atlasPage -= 1; renderGrid(); });
+
+      const info = document.createElement('span');
+      info.textContent = `Page ${this.atlasPage + 1} of ${totalPages} (${filtered.length} maps)`;
+
+      const nextBtn = document.createElement('button');
+      nextBtn.className = 'btn-secondary'; nextBtn.style.padding = '4px 10px'; nextBtn.style.fontSize = '11px';
+      nextBtn.textContent = 'Next ▶'; nextBtn.disabled = this.atlasPage >= totalPages - 1;
+      nextBtn.addEventListener('click', () => { this.atlasPage += 1; renderGrid(); });
+
+      pag.append(prevBtn, info, nextBtn);
+    };
+    renderGrid();
 
     const nm = Math.floor(this.engine.voidState.nextSpawnTimer / 60), ns = Math.floor(this.engine.voidState.nextSpawnTimer % 60);
     const shards = this.engine.currency.void_shard ?? 0;
     const voidLv = MAPS[this.engine.world.id]?.bossLevel ?? 6;
     const mb = document.createElement('div'); mb.className = 'map-mod-bar';
-    mb.innerHTML = `<div><div style="font-weight:700;color:#7dd3fc">Active Realm: Server #${this.engine.serverShard} • Persistent Shared Map</div><div style="font-size:10.5px;color:#d97aff">Random Void Breach in ${nm}m ${String(ns).padStart(2, '0')}s • Void Scales to Map Lv.${voidLv} • 5% Shard Drop in Maps</div></div><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn-primary" id="btn-force-void" style="background:linear-gradient(180deg,#8b34cc,#521882);border-color:#e06bff">Open Void Breach (${shards}/100 Void Shards)</button></div>`;
-    this.modalBody.append(grid, mb);
+    mb.innerHTML = `<div><div style="font-weight:700;color:#7dd3fc">Active Realm: Server #${this.engine.serverShard} • Persistent Shared 10× Map</div><div style="font-size:10.5px;color:#d97aff">Random Void Breach in ${nm}m ${String(ns).padStart(2, '0')}s • Void Scales to Map Lv.${voidLv} • 5% Shard Drop in Maps</div></div><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn-primary" id="btn-force-void" style="background:linear-gradient(180deg,#8b34cc,#521882);border-color:#e06bff">Open Void Breach (${shards}/100 Void Shards)</button></div>`;
+    this.modalBody.appendChild(mb);
     mb.querySelector('#btn-force-void')!.addEventListener('click', () => { if (this.engine.triggerVoidBreach(true)) this.closeModal(); });
   }
 }

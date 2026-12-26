@@ -88,25 +88,41 @@ function drawWingCrest(
   ctx.restore();
 }
 
-export function drawPoEClusterBackdrop(ctx: CanvasRenderingContext2D, time: number) {
-  // 3 Cosmic colored wing nebulae
+export function drawPoEClusterBackdrop(
+  ctx: CanvasRenderingContext2D,
+  time: number,
+  wheels?: { x: number; y: number; r: number; wing: string; title: string }[],
+  view?: { minX: number; maxX: number; minY: number; maxY: number },
+  zoom = 1
+) {
+  // 3 Vast Cosmic colored wing nebulae spanning the entire Atlas
   const nebulae: [number, number, number, string][] = [
-    [205, -125, 215, 'rgba(34, 197, 94, 0.10)'],
-    [-205, -125, 215, 'rgba(59, 130, 246, 0.11)'],
-    [0, 210, 205, 'rgba(239, 68, 68, 0.11)']
+    [620, -360, 980, 'rgba(34, 197, 94, 0.08)'],
+    [-620, -360, 980, 'rgba(59, 130, 246, 0.09)'],
+    [0, 680, 960, 'rgba(239, 68, 68, 0.09)']
   ];
   for (const [nx, ny, nr, col] of nebulae) {
-    const g = ctx.createRadialGradient(nx, ny, 10, nx, ny, nr);
+    const g = ctx.createRadialGradient(nx, ny, 30, nx, ny, nr);
     g.addColorStop(0, col);
     g.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = g;
     ctx.beginPath(); ctx.arc(nx, ny, nr, 0, Math.PI * 2); ctx.fill();
   }
 
-  // Carved bronze Cluster Wheels behind each ascendancy wing
-  drawClusterWheel(ctx, 212, -122, 162, 72, 12, '#4ee083');
-  drawClusterWheel(ctx, -212, -122, 162, 72, 12, '#5ea8ff');
-  drawClusterWheel(ctx, 0, 212, 152, 66, 12, '#f0645b');
+  // Viewport-culled Carved Bronze Cluster Wheels (all 30 wheels across 4 rings!)
+  const wheelList = wheels ?? [
+    { x: 212, y: -122, r: 162, wing: 'deadeye', title: '' },
+    { x: -212, y: -122, r: 162, wing: 'elementalist', title: '' },
+    { x: 0, y: 212, r: 152, wing: 'juggernaut', title: '' }
+  ];
+  const detailed = zoom >= 0.32;
+  for (const w of wheelList) {
+    if (view && (w.x + w.r < view.minX || w.x - w.r > view.maxX || w.y + w.r < view.minY || w.y - w.r > view.maxY)) {
+      continue;
+    }
+    const col = w.wing === 'deadeye' ? '#4ee083' : w.wing === 'elementalist' ? '#5ea8ff' : '#f0645b';
+    drawClusterWheel(ctx, w.x, w.y, w.r, w.r * 0.46, detailed ? 10 : 6, col);
+  }
 
   // Slowly rotating central Atlas Astrolabe around Origin (0,0)
   ctx.save();
@@ -130,19 +146,25 @@ export function drawPoEClusterBackdrop(ctx: CanvasRenderingContext2D, time: numb
   }
   ctx.restore();
 
-  // Outer engraved compass axes
+  // Concentric engraved Atlas ring compass circles
   ctx.save();
-  ctx.strokeStyle = 'rgba(224, 185, 106, 0.08)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.arc(0, 0, 345, 0, Math.PI * 2);
-  ctx.stroke();
+  ctx.strokeStyle = 'rgba(224, 185, 106, 0.06)';
+  ctx.lineWidth = 2;
+  for (const r of [450, 760, 1120, 1520, 1810]) {
+    ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
+  }
   ctx.restore();
 
-  // Framed Wing Crest Banners
-  drawWingCrest(ctx, 'DEADEYE', 'RANGER • BOW & SPEED', 228, -290, '#4ee083');
-  drawWingCrest(ctx, 'ELEMENTALIST', 'WITCH • SPELLS & MANA', -228, -290, '#5ea8ff');
-  drawWingCrest(ctx, 'JUGGERNAUT', 'MARAUDER • LIFE & ARMOUR', 0, 376, '#f0645b');
+  // Framed Wing Crest Banners (Core)
+  if (zoom >= 0.35) {
+    drawWingCrest(ctx, 'DEADEYE', 'RANGER • BOW & SPEED', 228, -290, '#4ee083');
+    drawWingCrest(ctx, 'ELEMENTALIST', 'WITCH • SPELLS & MANA', -228, -290, '#5ea8ff');
+    drawWingCrest(ctx, 'JUGGERNAUT', 'MARAUDER • LIFE & ARMOUR', 0, 376, '#f0645b');
+  } else {
+    drawWingCrest(ctx, 'DEADEYE', 'RANGER • 380+ NODES', 980, -680, '#4ee083');
+    drawWingCrest(ctx, 'ELEMENTALIST', 'WITCH • 380+ NODES', -980, -680, '#5ea8ff');
+    drawWingCrest(ctx, 'JUGGERNAUT', 'MARAUDER • 380+ NODES', 0, 1260, '#f0645b');
+  }
 }
 
 export function drawPassiveIcon(
@@ -722,10 +744,40 @@ export function drawPoENodeFrame(
   dimmed: boolean,
   pulse = 0,
   searchHit = false,
-  pathPreview = false
+  pathPreview = false,
+  zoom = 1
 ) {
   ctx.save();
   if (dimmed && !searchHit && !pathPreview) ctx.globalAlpha = 0.24;
+
+  // Sleek fast minor travel socket for 60 FPS across 1,171 nodes!
+  if (node.tier === 'minor') {
+    if (searchHit) {
+      ctx.strokeStyle = '#fb7185';
+      ctx.lineWidth = zoom < 0.35 ? 6 : 2.5;
+      ctx.beginPath(); ctx.arc(cx, cy, radius + 7 + Math.sin(pulse * 5) * 2, 0, Math.PI * 2); ctx.stroke();
+    }
+    if (pathPreview && !hovered) {
+      ctx.strokeStyle = '#67e8f9';
+      ctx.lineWidth = zoom < 0.35 ? 5 : 2.2;
+      ctx.beginPath(); ctx.arc(cx, cy, radius + 5, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.beginPath(); ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.fillStyle = state === 'allocated' ? wingColor : '#121624';
+    ctx.fill();
+    ctx.strokeStyle =
+      hovered || selected ? '#fff9e6' : pathPreview ? '#67e8f9' : state === 'allocated' ? '#f5d26a' : state === 'available' ? '#d8b460' : '#4b5568';
+    ctx.lineWidth = hovered || selected ? 2.6 : 1.5;
+    ctx.stroke();
+
+    if (zoom >= 0.26) {
+      ctx.beginPath(); ctx.arc(cx, cy, radius * 0.45, 0, Math.PI * 2);
+      ctx.fillStyle = state === 'allocated' ? '#fff7dc' : state === 'available' ? wingColor : '#64748b';
+      ctx.fill();
+    }
+    ctx.restore();
+    return;
+  }
 
   // Ambient PoE radial halo
   if (state === 'allocated' || state === 'available' || hovered || selected || pathPreview) {
@@ -833,16 +885,18 @@ export function drawPoENodeFrame(
     ctx.lineWidth = node.tier === 'origin' || hovered || selected ? 2.8 : 2.1;
     ctx.stroke();
 
-    // 4 cardinal filigree prongs on Notables (8 on Origin)
-    const prongs = node.tier === 'origin' ? 8 : 4;
-    ctx.strokeStyle = outerRim;
-    ctx.lineWidth = node.tier === 'origin' ? 1.8 : 1.5;
-    for (let i = 0; i < prongs; i++) {
-      const a = (i * Math.PI * 2) / prongs;
-      ctx.beginPath();
-      ctx.moveTo(cx + Math.cos(a) * (radius + 2.5), cy + Math.sin(a) * (radius + 2.5));
-      ctx.lineTo(cx + Math.cos(a) * (radius + (node.tier === 'origin' ? 8 : 6.2)), cy + Math.sin(a) * (radius + (node.tier === 'origin' ? 8 : 6.2)));
-      ctx.stroke();
+    // 4 cardinal filigree prongs on Notables (8 on Origin) — skip when zoomed far out for crispness
+    if (zoom >= 0.34) {
+      const prongs = node.tier === 'origin' ? 8 : 4;
+      ctx.strokeStyle = outerRim;
+      ctx.lineWidth = node.tier === 'origin' ? 1.8 : 1.5;
+      for (let i = 0; i < prongs; i++) {
+        const a = (i * Math.PI * 2) / prongs;
+        ctx.beginPath();
+        ctx.moveTo(cx + Math.cos(a) * (radius + 2.5), cy + Math.sin(a) * (radius + 2.5));
+        ctx.lineTo(cx + Math.cos(a) * (radius + (node.tier === 'origin' ? 8 : 6.2)), cy + Math.sin(a) * (radius + (node.tier === 'origin' ? 8 : 6.2)));
+        ctx.stroke();
+      }
     }
 
     // Recessed enamel well

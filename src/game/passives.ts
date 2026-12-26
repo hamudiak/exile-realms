@@ -1,4 +1,12 @@
-import { PassiveNode } from './types';
+import { PassiveIconId, PassiveNode, PassiveWing, StatKey } from './types';
+
+export interface ClusterWheelInfo {
+  x: number;
+  y: number;
+  r: number;
+  wing: PassiveWing;
+  title: string;
+}
 
 // Constellation layout centered at (0, 0) — spaced generously for ornate PoE medallions
 export const PASSIVE_NODES: PassiveNode[] = [
@@ -355,3 +363,434 @@ export const STAT_META: Record<string, { label: string; suffix: string }> = {
 export const STAT_DISPLAY_LABELS: Record<string, (v: number) => string> = Object.fromEntries(
   Object.entries(STAT_META).map(([k, m]) => [k, (v: number) => `+${v}${m.suffix} ${m.label}`])
 );
+
+// ============ PROCEDURAL 1,140+ NODE ATLAS CONSTELLATION (1,171 TOTAL) ============
+export const CLUSTER_WHEELS: ClusterWheelInfo[] = [
+  { x: 212, y: -122, r: 162, wing: 'deadeye', title: 'Deadeye Core' },
+  { x: -212, y: -122, r: 162, wing: 'elementalist', title: 'Elementalist Core' },
+  { x: 0, y: 212, r: 152, wing: 'juggernaut', title: 'Juggernaut Core' }
+];
+
+type SectorKey = 'deadeye' | 'juggernaut' | 'elementalist';
+
+interface StatPack {
+  title: string;
+  minorStat: StatKey;
+  minorVal: number;
+  notableStats: Partial<Record<StatKey, number>>;
+  icon: PassiveIconId;
+  summary: string;
+}
+
+const SECTOR_CONFIG: Record<
+  SectorKey,
+  {
+    startDeg: number; // span is 120 deg
+    coreBridges: string[];
+    packs: StatPack[];
+    keystones: { name: string; icon: PassiveIconId; stats: Partial<Record<StatKey, number>>; summary: string }[];
+  }
+> = {
+  deadeye: {
+    startDeg: -90,
+    coreBridges: ['d7', 'd8', 'd9', 'd10'],
+    packs: [
+      { title: 'Falconry', minorStat: 'physDmg', minorVal: 3, notableStats: { physDmg: 10, attackSpeed: 6 }, icon: 'bow_arrow', summary: 'Reinforces physical bow output and smooths rapid attack cadence.' },
+      { title: 'Gale Stride', minorStat: 'moveSpeed', minorVal: 2, notableStats: { moveSpeed: 8, attackSpeed: 5 }, icon: 'wing_boot', summary: 'Amplifies kiting speed and battlefield mobility across large endgame maps.' },
+      { title: 'Eagle Focus', minorStat: 'critChance', minorVal: 2, notableStats: { critChance: 7, physDmg: 8 }, icon: 'eagle_eye', summary: 'Sharpens precision strikes to trigger frequent 1.75× critical arrows.' },
+      { title: 'Heartpiercer', minorStat: 'physDmg', minorVal: 4, notableStats: { critChance: 6, lifeOnKill: 6 }, icon: 'heart_arrow', summary: 'Lethal volleys that sustain health through dense endgame monster packs.' },
+      { title: 'Edge Dance', minorStat: 'attackSpeed', minorVal: 3, notableStats: { attackSpeed: 9, critChance: 5 }, icon: 'twin_daggers', summary: 'High-tempo finesse cluster ideal for rapid Chain and Fork triggers.' },
+      { title: 'Cyclone Wind', minorStat: 'moveSpeed', minorVal: 2, notableStats: { moveSpeed: 9, cooldownRed: 5 }, icon: 'wind_cyclone', summary: 'Reduces Dash downtime while lifting top-end movement velocity.' },
+      { title: 'Volley Craft', minorStat: 'physDmg', minorVal: 4, notableStats: { physDmg: 14, extraProj: 1 }, icon: 'triple_volley', summary: 'Master-fletcher cluster adding extra arrows to sweep entire corridors.' },
+      { title: 'Sky Hunter', minorStat: 'itemRarity', minorVal: 4, notableStats: { itemRarity: 14, physDmg: 9 }, icon: 'falcon', summary: 'Turns marksman prowess into richer Rare, Unique, and Void Shard hunts.' },
+      { title: 'Vampire Quiver', minorStat: 'lifeOnKill', minorVal: 3, notableStats: { lifeLeech: 2, physDmg: 10 }, icon: 'blood_chalice', summary: 'Siphons life directly from arrow impacts during long boss fights.' }
+    ],
+    keystones: [
+      { name: 'Apex Sniper', icon: 'eagle_eye', stats: { physDmg: 36, critChance: 18, attackSpeed: 12 }, summary: 'ENDGAME KEYSTONE: Massive bow damage and critical mastery built to melt 3× scaled bosses.' },
+      { name: 'Tempest Arrowhead', icon: 'triple_volley', stats: { extraProj: 3, physDmg: 22, moveSpeed: 14 }, summary: 'ENDGAME KEYSTONE: Turns every shot into a devastating storm volley of arrows.' },
+      { name: 'Zephyr Phantom', icon: 'wind_cyclone', stats: { moveSpeed: 28, attackSpeed: 26, lifeLeech: 4 }, summary: 'ENDGAME KEYSTONE: Blinding mobility, machine-gun attack speed, and constant hit sustain.' }
+    ]
+  },
+  juggernaut: {
+    startDeg: 30,
+    coreBridges: ['j7', 'j8', 'j9', 'j10'],
+    packs: [
+      { title: 'Iron Bastion', minorStat: 'armor', minorVal: 12, notableStats: { armor: 42, maxHp: 28 }, icon: 'iron_shield', summary: 'Hardens physical mitigation to stand tall against Boss slams.' },
+      { title: 'Blood Forge', minorStat: 'maxHp', minorVal: 14, notableStats: { maxHp: 48, lifeOnKill: 6 }, icon: 'blood_chalice', summary: 'Expands raw health pool and rewards aggressive pack clearing.' },
+      { title: 'Granite Carapace', minorStat: 'armor', minorVal: 14, notableStats: { armor: 48, lifeRegen: 4 }, icon: 'granite_plate', summary: 'Dense stone-forged plating paired with steady passive recovery.' },
+      { title: 'Vaal Resonance', minorStat: 'vaalChargeRate', minorVal: 5, notableStats: { vaalChargeRate: 24, maxHp: 32 }, icon: 'vaal_gem', summary: 'Supercharges Vaal Tempest uptime during multi-phase Void Boss fights.' },
+      { title: 'Warlord Helm', minorStat: 'eleResist', minorVal: 2, notableStats: { eleResist: 9, armor: 30 }, icon: 'jugg_helm', summary: 'Blunts elemental barrages across Volcanic, Glacial, and Void realms.' },
+      { title: 'Titan Pulse', minorStat: 'maxHp', minorVal: 16, notableStats: { maxHp: 56, physDmg: 10 }, icon: 'titan_heart', summary: 'Heavy bruiser cluster converting colossal vigor into crushing strikes.' },
+      { title: 'Gilded Ward', minorStat: 'itemRarity', minorVal: 4, notableStats: { itemRarity: 16, maxHp: 30 }, icon: 'fortune_crown', summary: 'Fortifies your defenses while boosting boss treasure drops.' },
+      { title: 'Crimson Leech', minorStat: 'lifeRegen', minorVal: 2, notableStats: { lifeLeech: 3, maxHp: 36 }, icon: 'blood_chalice', summary: 'Sustains your life globe relentlessly while trading blows with elites.' },
+      { title: 'Endurance Core', minorStat: 'eleResist', minorVal: 2, notableStats: { eleResist: 10, lifeRegen: 5 }, icon: 'iron_shield', summary: 'All-round elemental resilience paired with rapid passive life regeneration.' }
+    ],
+    keystones: [
+      { name: 'Colossus Avatar', icon: 'jugg_helm', stats: { maxHp: 220, armor: 160, eleResist: 20 }, summary: 'ENDGAME KEYSTONE: Unbreakable wall of health, armour, and elemental resistance.' },
+      { name: 'Sanguine Sovereign', icon: 'titan_heart', stats: { maxHp: 140, lifeLeech: 8, lifeRegen: 14 }, summary: 'ENDGAME KEYSTONE: Immense regenerative recovery & leech for endurance boss battles.' },
+      { name: 'Vaal Juggernaut', icon: 'vaal_gem', stats: { vaalChargeRate: 85, physDmg: 30, armor: 95 }, summary: 'ENDGAME KEYSTONE: Unleashes relentless Vaal Tempest barrages with frontline armour.' }
+    ]
+  },
+  elementalist: {
+    startDeg: 150,
+    coreBridges: ['e7', 'e8', 'e9', 'e10'],
+    packs: [
+      { title: 'Storm Conduit', minorStat: 'lightDmg', minorVal: 4, notableStats: { lightDmg: 15, critChance: 5 }, icon: 'lightning_bolt', summary: 'Electrifies Arc Shot and raises critical shock uptime.' },
+      { title: 'Sapphire Well', minorStat: 'maxMana', minorVal: 12, notableStats: { maxMana: 42, manaRegen: 4 }, icon: 'mana_well', summary: 'Deepens your mana reservoir for uninterrupted spell and summon rotation.' },
+      { title: 'Pyre & Rime', minorStat: 'fireDmg', minorVal: 4, notableStats: { fireDmg: 14, coldDmg: 12 }, icon: 'pyre_frost', summary: 'Dual elemental surge amplifying both Ignite burns and Chill slows.' },
+      { title: 'Glacial Lattice', minorStat: 'coldDmg', minorVal: 4, notableStats: { coldDmg: 15, aoeScale: 10 }, icon: 'frost_crystal', summary: 'Broadens AoE impact zones while saturating hits with frost damage.' },
+      { title: 'Chrono Rune', minorStat: 'cooldownRed', minorVal: 2, notableStats: { cooldownRed: 9, manaRegen: 4 }, icon: 'rune_hourglass', summary: 'Accelerates cooldown recovery on Arc Shot, Rain, Dash, and Summons.' },
+      { title: 'Triad Mastery', minorStat: 'aoeScale', minorVal: 3, notableStats: { fireDmg: 10, coldDmg: 10, lightDmg: 10 }, icon: 'tri_element', summary: 'Balances all three elements for massive total spell and weapon output.' },
+      { title: 'Astral Surge', minorStat: 'manaRegen', minorVal: 2, notableStats: { manaRegen: 7, itemRarity: 14 }, icon: 'arcane_star', summary: 'Arcane clarity that accelerates farming and rare/unique discovery.' },
+      { title: 'Bolt Weaver', minorStat: 'lightDmg', minorVal: 5, notableStats: { lightDmg: 18, attackSpeed: 6 }, icon: 'lightning_bolt', summary: 'Rapid-fire storm damage designed to shred endgame Void packs.' },
+      { title: 'Frozen Horizon', minorStat: 'aoeScale', minorVal: 4, notableStats: { aoeScale: 18, maxMana: 36 }, icon: 'frost_crystal', summary: 'Expands Rain of Arrows and Dash shockwaves across wide arenas.' }
+    ],
+    keystones: [
+      { name: 'Tri-Elemental God', icon: 'tri_element', stats: { fireDmg: 36, coldDmg: 36, lightDmg: 36, critChance: 14 }, summary: 'ENDGAME KEYSTONE: Staggering +108 total elemental damage to obliterate Void Bosses.' },
+      { name: 'Infinite Chronomancer', icon: 'rune_hourglass', stats: { cooldownRed: 35, manaRegen: 18, maxMana: 120 }, summary: 'ENDGAME KEYSTONE: Near-zero downtime across all spells, dashes, and summoning legions.' },
+      { name: 'Supernova Conduit', icon: 'arcane_star', stats: { aoeScale: 45, lightDmg: 32, fireDmg: 24 }, summary: 'ENDGAME KEYSTONE: Massive screen-wide AoE explosions with heavy elemental scaling.' }
+    ]
+  }
+};
+
+function formatStatLines(stats: Partial<Record<StatKey, number>>): string[] {
+  return Object.entries(stats)
+    .filter(([, v]) => typeof v === 'number' && v > 0)
+    .map(([k, v]) => STAT_DISPLAY_LABELS[k]?.(v as number) ?? `+${v} ${k}`);
+}
+
+const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
+
+function expandAtlasPassiveTree() {
+  const newNodes: PassiveNode[] = [];
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const pt = (r: number, deg: number) => ({
+    x: Math.round(Math.cos(toRad(deg)) * r),
+    y: Math.round(Math.sin(toRad(deg)) * r)
+  });
+
+  const makeNode = (
+    id: string,
+    name: string,
+    wing: SectorKey,
+    tier: PassiveNode['tier'],
+    icon: PassiveIconId,
+    x: number,
+    y: number,
+    stats: Partial<Record<StatKey, number>>,
+    summary: string,
+    connections: string[],
+    isKeystone = false
+  ): PassiveNode => {
+    const statLines = formatStatLines(stats);
+    const n: PassiveNode = {
+      id,
+      name,
+      wing,
+      tier,
+      icon,
+      x,
+      y,
+      isKeystone,
+      stats,
+      statLines,
+      summary,
+      description: statLines.join(', '),
+      connections
+    };
+    newNodes.push(n);
+    return n;
+  };
+
+  const sectors: SectorKey[] = ['deadeye', 'juggernaut', 'elementalist'];
+  const ringConfigs = [
+    { ring: 1, radius: 450, perSector: 24 }, // 72
+    { ring: 2, radius: 760, perSector: 36 }, // 108
+    { ring: 3, radius: 1120, perSector: 48 }, // 144
+    { ring: 4, radius: 1520, perSector: 60 } // 180
+  ];
+
+  // Store node arrays for closed 360-degree rings
+  const ringNodes: Record<number, PassiveNode[]> = {};
+  const ringDegs: Record<number, number[]> = {};
+
+  for (const rc of ringConfigs) {
+    const list: PassiveNode[] = [];
+    const degs: number[] = [];
+    const total = rc.perSector * 3;
+    for (let sIdx = 0; sIdx < 3; sIdx++) {
+      const wing = sectors[sIdx];
+      const cfg = SECTOR_CONFIG[wing];
+      const step = 120 / rc.perSector;
+      for (let i = 0; i < rc.perSector; i++) {
+        const deg = cfg.startDeg + i * step + step * 0.5;
+        const p = pt(rc.radius, deg);
+        const pack = cfg.packs[(i + rc.ring * 2) % cfg.packs.length];
+        const isNotable = i % (rc.ring <= 2 ? 4 : 5) === 0;
+        const mult = 1 + (rc.ring - 1) * 0.25;
+        const stats: Partial<Record<StatKey, number>> = isNotable
+          ? Object.fromEntries(
+              Object.entries(pack.notableStats).map(([k, v]) => [k, Math.max(1, Math.round((v as number) * mult))])
+            )
+          : { [pack.minorStat]: Math.max(1, Math.round(pack.minorVal * mult)) };
+        const nName = isNotable
+          ? `${pack.title} ${ROMAN[(rc.ring * 2 + Math.floor(i / 4)) % ROMAN.length]}`
+          : `${STAT_META[pack.minorStat]?.label ?? pack.minorStat} +${stats[pack.minorStat]}`;
+        const n = makeNode(
+          `r${rc.ring}_${sIdx}_${i}`,
+          nName,
+          wing,
+          isNotable ? 'notable' : 'minor',
+          pack.icon,
+          p.x,
+          p.y,
+          stats,
+          isNotable ? pack.summary : `Outer Ring ${rc.ring} highway node connecting Cluster Wheels.`,
+          []
+        );
+        list.push(n);
+        degs.push(deg);
+      }
+    }
+    // Close ring loop 360 deg
+    for (let idx = 0; idx < total; idx++) {
+      const next = (idx + 1) % total;
+      list[idx].connections.push(list[next].id);
+    }
+    ringNodes[rc.ring] = list;
+    ringDegs[rc.ring] = degs;
+  }
+
+  // Bridge original outer core nodes to Ring 1 so the entire 1,171-node Atlas connects smoothly
+  const findNearestInRing = (ring: number, x: number, y: number): PassiveNode => {
+    let best = ringNodes[ring][0];
+    let bestD = Infinity;
+    for (const n of ringNodes[ring]) {
+      const d = Math.hypot(n.x - x, n.y - y);
+      if (d < bestD) { bestD = d; best = n; }
+    }
+    return best;
+  };
+  for (const wing of sectors) {
+    for (const cid of SECTOR_CONFIG[wing].coreBridges) {
+      const coreNode = PASSIVE_NODES.find((n) => n.id === cid);
+      if (!coreNode) continue;
+      const target = findNearestInRing(1, coreNode.x, coreNode.y);
+      coreNode.connections.push(target.id);
+    }
+  }
+
+  // Build Radial Spokes between rings (1->2: 18 spokes = 90, 2->3: 24 spokes = 120, 3->4: 24 spokes = 120)
+  const spokeBelts = [
+    { belt: 1, rIn: 450, rOut: 760, perSector: 6, steps: 5 },
+    { belt: 2, rIn: 760, rOut: 1120, perSector: 8, steps: 5 },
+    { belt: 3, rIn: 1120, rOut: 1520, perSector: 8, steps: 5 }
+  ];
+
+  for (const sb of spokeBelts) {
+    for (let sIdx = 0; sIdx < 3; sIdx++) {
+      const wing = sectors[sIdx];
+      const cfg = SECTOR_CONFIG[wing];
+      const span = 120 / sb.perSector;
+      for (let k = 0; k < sb.perSector; k++) {
+        const deg = cfg.startDeg + k * span + span * 0.5;
+        const innerAnchor = findNearestInRing(sb.belt, pt(sb.rIn, deg).x, pt(sb.rIn, deg).y);
+        const outerAnchor = findNearestInRing(sb.belt + 1, pt(sb.rOut, deg).x, pt(sb.rOut, deg).y);
+        const pack = cfg.packs[(k + sb.belt * 3) % cfg.packs.length];
+        let prevId = innerAnchor.id;
+        for (let st = 1; st <= sb.steps; st++) {
+          const frac = st / (sb.steps + 1);
+          const rr = sb.rIn + (sb.rOut - sb.rIn) * frac;
+          const p = pt(rr, deg);
+          const isMidNotable = st === 3;
+          const mult = 1 + sb.belt * 0.3;
+          const stats: Partial<Record<StatKey, number>> = isMidNotable
+            ? Object.fromEntries(
+                Object.entries(pack.notableStats).map(([statK, v]) => [statK, Math.max(1, Math.round((v as number) * mult))])
+              )
+            : { [pack.minorStat]: Math.max(1, Math.round(pack.minorVal * mult)) };
+          const n = makeNode(
+            `sp${sb.belt}_${sIdx}_${k}_${st}`,
+            isMidNotable ? `${pack.title} Conduit` : `${STAT_META[pack.minorStat]?.label ?? pack.minorStat} +${stats[pack.minorStat]}`,
+            wing,
+            isMidNotable ? 'notable' : 'minor',
+            pack.icon,
+            p.x,
+            p.y,
+            stats,
+            isMidNotable ? pack.summary : `Conduit linking Ring ${sb.belt} toward Ring ${sb.belt + 1}.`,
+            [prevId]
+          );
+          prevId = n.id;
+        }
+        outerAnchor.connections.push(prevId);
+      }
+    }
+  }
+
+  // Build 27 Themed Cluster Wheels (9 per sector, 3 per belt, 10 nodes each = 270 nodes)
+  const wheelBelts = [
+    { belt: 1, rCenter: 605, rWheel: 68, inRing: 1 },
+    { belt: 2, rCenter: 940, rWheel: 76, inRing: 2 },
+    { belt: 3, rCenter: 1320, rWheel: 84, inRing: 3 }
+  ];
+
+  for (const wb of wheelBelts) {
+    for (let sIdx = 0; sIdx < 3; sIdx++) {
+      const wing = sectors[sIdx];
+      const cfg = SECTOR_CONFIG[wing];
+      for (let w = 0; w < 3; w++) {
+        // Place cleanly centered between adjacent spokes
+        const deg = cfg.startDeg + w * 40 + 20;
+        const center = pt(wb.rCenter, deg);
+        const pack = cfg.packs[(wb.belt - 1) * 3 + w];
+        const title = `${pack.title} Wheel`;
+        CLUSTER_WHEELS.push({ x: center.x, y: center.y, r: wb.rWheel + 14, wing, title });
+
+        const wNodes: PassiveNode[] = [];
+        const baseAng = toRad(deg + 180); // index 0 faces inner highway, index 5 is apex outward!
+        for (let i = 0; i < 10; i++) {
+          const ang = baseAng + (i * Math.PI * 2) / 10;
+          const x = Math.round(center.x + Math.cos(ang) * wb.rWheel);
+          const y = Math.round(center.y + Math.sin(ang) * wb.rWheel);
+          const isApex = i === 5;
+          const isSideNotable = i === 3 || i === 7;
+          const mult = 1 + wb.belt * 0.45 + (isApex ? 0.35 : 0);
+          const stats: Partial<Record<StatKey, number>> =
+            isApex || isSideNotable
+              ? Object.fromEntries(
+                  Object.entries(pack.notableStats).map(([k, v]) => [k, Math.max(1, Math.round((v as number) * mult))])
+                )
+              : { [pack.minorStat]: Math.max(1, Math.round(pack.minorVal * (1 + wb.belt * 0.32))) };
+          const nName = isApex
+            ? `Grand ${pack.title}`
+            : isSideNotable
+            ? `${pack.title} ${i === 3 ? 'Edge' : 'Heart'}`
+            : `${STAT_META[pack.minorStat]?.label ?? pack.minorStat} +${stats[pack.minorStat]}`;
+          const n = makeNode(
+            `cw${wb.belt}_${sIdx}_${w}_${i}`,
+            nName,
+            wing,
+            isApex || isSideNotable ? 'notable' : 'minor',
+            pack.icon,
+            x,
+            y,
+            stats,
+            isApex ? `CLUSTER APEX: ${pack.summary}` : pack.summary,
+            []
+          );
+          wNodes.push(n);
+        }
+        // Connect wheel into a 10-node ring
+        for (let i = 0; i < 10; i++) {
+          wNodes[i].connections.push(wNodes[(i + 1) % 10].id);
+        }
+        // Attach wheel entry nodes (0 and 9/1) to nearest inner ring highway node
+        const attach = findNearestInRing(wb.inRing, center.x, center.y);
+        wNodes[0].connections.push(attach.id);
+      }
+    }
+  }
+
+  // Build 9 Outer Rim Endgame Keystone Sanctums (3 per sector, 4 nodes each = 36 nodes)
+  for (let sIdx = 0; sIdx < 3; sIdx++) {
+    const wing = sectors[sIdx];
+    const cfg = SECTOR_CONFIG[wing];
+    for (let k = 0; k < 3; k++) {
+      const ks = cfg.keystones[k];
+      const deg = cfg.startDeg + k * 40 + 20;
+      const anchor = findNearestInRing(4, pt(1520, deg).x, pt(1520, deg).y);
+      const pack = cfg.packs[k * 2];
+      const g1 = makeNode(
+        `ksg_${sIdx}_${k}_1`,
+        `${ks.name} Path I`,
+        wing,
+        'minor',
+        ks.icon,
+        pt(1595, deg - 2.2).x,
+        pt(1595, deg - 2.2).y,
+        { [pack.minorStat]: Math.max(1, Math.round(pack.minorVal * 2)) },
+        `Gateway leading toward the ${ks.name} Keystone Sanctum.`,
+        [anchor.id]
+      );
+      const g2 = makeNode(
+        `ksg_${sIdx}_${k}_2`,
+        `${ks.name} Path II`,
+        wing,
+        'minor',
+        ks.icon,
+        pt(1660, deg - 1.2).x,
+        pt(1660, deg - 1.2).y,
+        { [pack.minorStat]: Math.max(1, Math.round(pack.minorVal * 2.5)) },
+        `Gateway leading toward the ${ks.name} Keystone Sanctum.`,
+        [g1.id]
+      );
+      const g3 = makeNode(
+        `ksg_${sIdx}_${k}_3`,
+        `${ks.name} Seal`,
+        wing,
+        'notable',
+        ks.icon,
+        pt(1718, deg + 1.4).x,
+        pt(1718, deg + 1.4).y,
+        Object.fromEntries(
+          Object.entries(pack.notableStats).map(([sk, v]) => [sk, Math.max(1, Math.round((v as number) * 2.2))])
+        ),
+        `Final seal guarding ${ks.name}.`,
+        [g2.id]
+      );
+      makeNode(
+        `eks_${sIdx}_${k}`,
+        ks.name,
+        wing,
+        'keystone',
+        ks.icon,
+        pt(1785, deg).x,
+        pt(1785, deg).y,
+        ks.stats,
+        ks.summary,
+        [g3.id],
+        true
+      );
+    }
+  }
+
+  // Add generated nodes into PASSIVE_NODES and PASSIVE_MAP
+  for (const n of newNodes) {
+    PASSIVE_NODES.push(n);
+    PASSIVE_MAP[n.id] = n;
+  }
+
+  // Symmetrize all connections bidirectionally & deduplicate
+  const edgeSets: Record<string, Set<string>> = {};
+  for (const n of PASSIVE_NODES) edgeSets[n.id] = new Set();
+  for (const n of PASSIVE_NODES) {
+    for (const cid of n.connections) {
+      if (PASSIVE_MAP[cid] && cid !== n.id) {
+        edgeSets[n.id].add(cid);
+        edgeSets[cid].add(n.id);
+      }
+    }
+  }
+  for (const n of PASSIVE_NODES) {
+    n.connections = Array.from(edgeSets[n.id]);
+  }
+}
+
+expandAtlasPassiveTree();
+
+// Precompute unique edge pairs once for locked-60 FPS viewport-culled rendering
+export const PASSIVE_EDGES: [PassiveNode, PassiveNode][] = (() => {
+  const seen = new Set<string>();
+  const out: [PassiveNode, PassiveNode][] = [];
+  for (const n of PASSIVE_NODES) {
+    for (const cid of n.connections) {
+      const k = n.id < cid ? `${n.id}|${cid}` : `${cid}|${n.id}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const o = PASSIVE_MAP[cid];
+      if (o) out.push([n, o]);
+    }
+  }
+  return out;
+})();

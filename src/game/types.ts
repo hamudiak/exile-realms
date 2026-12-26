@@ -1,7 +1,18 @@
 export type MapId = string;
 export type TerritoryId = string;
 
-export type MapSaga = 'exile' | 'tl1' | 'tl2' | 'tl3' | 'minecraft' | 'void';
+export type MapSaga =
+  | 'exile'
+  | 'tl1'
+  | 'tl2'
+  | 'tl3'
+  | 'minecraft'
+  | 'atlas_shaper'
+  | 'abyssal_depths'
+  | 'celestial_rift'
+  | 'nether_dominion'
+  | 'eternal_void'
+  | 'void';
 
 export type BossMusicTheme =
   | 'woodland'
@@ -189,7 +200,7 @@ export interface PassiveNode {
   id: string;
   name: string;
   wing: PassiveWing;
-  tier: 'origin' | 'notable' | 'keystone';
+  tier: 'origin' | 'minor' | 'notable' | 'keystone';
   icon: PassiveIconId;
   x: number;
   y: number;
@@ -504,6 +515,15 @@ export interface VoidPortalState {
   voidReturnTimer: number;
 }
 
+export interface DreadZone {
+  id: number;
+  x: number;
+  y: number;
+  radius: number;
+  triggered: boolean;
+  label: string;
+}
+
 export interface WorldMap {
   id: MapId;
   seed: number;
@@ -516,6 +536,7 @@ export interface WorldMap {
   props: WorldProp[];
   enemies: Enemy[];
   critters: Critter[];
+  dreadZones?: DreadZone[];
   spawnX: number;
   spawnY: number;
   bossArenaX: number;
@@ -523,6 +544,7 @@ export interface WorldMap {
   portalX: number;
   portalY: number;
   terrainCanvas: HTMLCanvasElement;
+  terrainChunks?: Map<string, HTMLCanvasElement>;
   minimapCanvas: HTMLCanvasElement;
   explored: Uint8Array;
   bossDefeated: boolean;

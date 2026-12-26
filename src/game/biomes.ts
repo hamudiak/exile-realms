@@ -81,7 +81,7 @@ const BASE_MAPS: Record<MapId, MapDef> = {
     bossName: 'Azathul, Sovereign of the Breach',
     bossLevel: 15,
     territories: ['void_sanctum_arena'],
-    order: 99,
+    order: 999,
     musicScale: 'phrygian',
     isVoidRealm: true
   }
@@ -89,7 +89,7 @@ const BASE_MAPS: Record<MapId, MapDef> = {
 
 export const MAPS: Record<MapId, MapDef> = { ...BASE_MAPS, ...EXTRA_MAPS };
 
-// Strictly cap Atlas map list so total maps NEVER exceeds 30 (including void_sanctum!)
+// Atlas map list capped at MAX_MAPS (180 total including void_sanctum!)
 export const MAP_ORDER: MapId[] = Object.keys(MAPS)
   .filter((id) => id !== 'void_sanctum')
   .sort((a, b) => MAPS[a].order - MAPS[b].order)
@@ -282,7 +282,10 @@ export const ENEMY_TEMPLATES: Record<EnemyArchetype, EnemyTemplate> = {
   boss_azathul: { name: 'Azathul, Sovereign of the Breach', hp: 980, damage: 24, speed: 48, radius: 16, aggroRange: 220, attackRange: 28, attackCooldown: 1.2, behavior: 'boss' }
 };
 
-export const RARE_ENEMY_MODS = ['Hasted', 'Extra Life', 'Elemental Resistance', 'Powerful Crits', 'Flame Touched', 'Frost Weaver', 'Swift'];
+export const RARE_ENEMY_MODS = [
+  'Hasted', 'Extra Life', 'Elemental Resistance', 'Powerful Crits',
+  'Flame Touched', 'Frost Weaver', 'Swift', 'Volatile', 'Nightmare', 'Stalker'
+];
 
 export const NORMAL_MAP_MOD: MapModifier = {
   id: 'normal', name: 'Normal Map', rarity: 'normal',
