@@ -173,6 +173,7 @@ export interface GroundZone {
   grantCritSpeed?: boolean;
   grantInvis?: boolean;
   cleansePoison?: boolean;
+  visualOnly?: boolean;
 }
 
 export interface SkillSlotState {
@@ -414,6 +415,7 @@ export interface Projectile {
   bonusRangeScale?: boolean;
   startX?: number;
   startY?: number;
+  visualOnly?: boolean;
 }
 
 export interface Telegraph {
@@ -430,6 +432,7 @@ export interface Telegraph {
   triggered?: boolean;
   angle?: number;
   affliction?: PlayerAfflictionPayload;
+  visualOnly?: boolean;
 }
 
 export interface LightningArc {
@@ -700,6 +703,9 @@ export interface RemotePlayer {
   moving: boolean;
   hp: number;
   maxHp: number;
+  mana?: number;
+  maxMana?: number;
+  shield?: number;
   level: number;
   teamId: string | null;
   teamColor: string | null;
@@ -777,6 +783,45 @@ export interface ServerWorldState {
   openedProps: number[];
   slainBosses: number[];
   bossDefeated: boolean;
+}
+
+export interface RemoteSkillFxPayload {
+  fromId: string;
+  fromName: string;
+  skillId: SkillId;
+  skillName: string;
+  category: SkillCategory;
+  x: number;
+  y: number;
+  color: string;
+  accentColor: string;
+  radius?: number;
+  showTag?: boolean;
+  projs?: Array<{
+    kind: Projectile['kind'];
+    x: number; y: number; vx: number; vy: number;
+    life: number; radius: number; color: string;
+    homing?: boolean; splashRadius?: number; pierce?: number;
+  }>;
+  arcs?: Array<{ points: { x: number; y: number }[]; color: string; life: number }>;
+  telegraphs?: Array<{ kind: Telegraph['kind']; x: number; y: number; radius: number; duration: number; color: string }>;
+  zones?: Array<{ kind: GroundZone['kind']; x: number; y: number; radius: number; life: number; color: string; accent: string }>;
+}
+
+export interface TeamMemberVitals {
+  id: string;
+  username: string;
+  level: number;
+  hp: number;
+  maxHp: number;
+  mana: number;
+  maxMana: number;
+  shield: number;
+  characterClass: CharacterClass;
+  mapId: MapId;
+  isLeader: boolean;
+  isSelf: boolean;
+  alive: boolean;
 }
 
 export interface TeamSupportPayload {

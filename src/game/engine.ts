@@ -62,6 +62,7 @@ import {
   Projectile,
   QuestProgressState,
   RemotePlayer,
+  RemoteSkillFxPayload,
   SaveData,
   ServerPlayerInfo,
   ServerWorldState,
@@ -73,6 +74,7 @@ import {
   SummonSkillId,
   SummonUnit,
   SupportGemId,
+  TeamMemberVitals,
   TeamSupportPayload,
   Telegraph,
   TerritoryId,
@@ -144,6 +146,7 @@ export interface HudSnapshot {
   remoteCount: number;
   teamColor: string | null;
   teamSize: number;
+  teamRoster: TeamMemberVitals[];
   inTeam: boolean;
   isTeamLeader: boolean;
   teamLeaderName: string;
@@ -415,6 +418,9 @@ export class GameEngine {
       },
       onTeamSupportReceived: (payload) => {
         this.handleIncomingTeamSupport(payload);
+      },
+      onRemoteSkillFx: (fx) => {
+        this.handleRemoteSkillFx(fx);
       },
       onAllyAccepted: (_peerId, peerName) => {
         this.onToast(`${peerName} is now your ALLY for this session (cannot betray)!`, 'level');
@@ -2481,6 +2487,13 @@ export class GameEngine {
     }
     this.audio.playSummon();
     this.burstParticles(this.player.x, this.player.y - 6, def.color, 20);
+    if (this.net.online && !this.soloServerMode) {
+      this.net.broadcastSkillFx({
+        fromId: this.net.userId, fromName: this.net.username,
+        skillId: id, skillName: def.name, category: 'support',
+        x: this.player.x, y: this.player.y, color: def.color, accentColor: def.accentColor, showTag: true
+      });
+    }
     this.onToast(`Summoned ${st.count}× ${def.name} (Lv.${lv})!`, 'summon');
   }
 
@@ -2632,6 +2645,11 @@ export class GameEngine {
     const elemCold = def.element === 'cold' || addCold;
     const elemPoison = def.element === 'poison';
     const elemShock = def.element === 'light';
+
+    const prevProjLen = this.projectiles.length;
+    const prevArcLen = this.lightningArcs.length;
+    const prevTeleLen = this.telegraphs.length;
+    const prevZoneLen = this.groundZones.length;
 
     switch (def.mechanism) {
       case 'arrow_volley': {
@@ -3435,6 +3453,139 @@ export class GameEngine {
         break;
       }
     }
+
+    if (this.net.online && !this.soloServerMode) {
+      const projs = this.projectiles.slice(prevProjLen, prevProjLen + 16).map((p) => ({
+        kind: p.kind, x: p.x, y: p.y, vx: p.vx, vy: p.vy,
+        life: p.life, radius: p.radius, color: p.color,
+        homing: p.homing, splashRadius: p.splashRadius, pierce: p.pierce
+      }));
+      const arcs = this.lightningArcs.slice(prevArcLen, prevArcLen + 8).map((a) => ({
+        points: a.points, color: a.color, life: a.maxLife
+      }));
+      const telegraphs = this.telegraphs.slice(prevTeleLen, prevTeleLen + 6).map((t) => ({
+        kind: t.kind, x: t.x, y: t.y, radius: t.radius, duration: t.duration, color: t.color
+      }));
+      const zones = this.groundZones.slice(prevZoneLen, prevZoneLen + 2).map((z) => ({
+        kind: z.kind, x: z.x, y: z.y, radius: z.radius, life: z.life, color: z.color, accent: z.accent
+      }));
+      this.net.broadcastSkillFx({
+        fromId: this.net.userId,
+        fromName: this.net.username,
+        skillId: def.id,
+        skillName: def.name,
+        category: def.category,
+        x: this.player.x,
+        y: this.player.y,
+        color: def.color,
+        accentColor: def.accentColor,
+        radius: def.radius,
+        showTag: def.manaCost >= 10 || def.category === 'support' || def.category === 'area' || def.category === 'aoe' || def.category === 'vaal',
+        projs: projs.length ? projs : undefined,
+        arcs: arcs.length ? arcs : undefined,
+        telegraphs: telegraphs.length ? telegraphs : undefined,
+        zones: zones.length ? zones : undefined
+      });
+    }
+  }
+
+  private handleRemoteSkillFx(fx: RemoteSkillFxPayload) {
+    if (fx.projs) {
+      for (const p of fx.projs) {
+        this.projectiles.push({
+          id: this.nextEntityId++, fromPlayer: true, visualOnly: true,
+          kind: p.kind, x: p.x, y: p.y, vx: p.vx, vy: p.vy,
+          damage: 0, crit: false, life: p.life, maxLife: p.life,
+          radius: p.radius, color: p.color, hitIds: new Set(),
+          forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0,
+          pierce: p.pierce ?? 0, homing: p.homing, splashRadius: p.splashRadius
+        });
+      }
+    }
+    if (fx.arcs) {
+      for (const a of fx.arcs) {
+        this.lightningArcs.push({ points: a.points, color: a.color, life: a.life, maxLife: a.life });
+      }
+    }
+    if (fx.telegraphs) {
+      for (const t of fx.telegraphs) {
+        this.telegraphs.push({
+          id: this.nextEntityId++, visualOnly: true, kind: t.kind,
+          x: t.x, y: t.y, radius: t.radius, timer: 0, duration: t.duration,
+          color: t.color, damage: 0, fromPlayer: true
+        });
+      }
+    }
+    if (fx.zones) {
+      for (const z of fx.zones) {
+        this.groundZones.push({
+          id: this.nextEntityId++, visualOnly: true, kind: z.kind,
+          x: z.x, y: z.y, radius: z.radius, life: z.life, maxLife: z.life,
+          tickTimer: 0.45, color: z.color, accent: z.accent, damage: 0
+        });
+      }
+    }
+    this.burstParticles(fx.x, fx.y - 8, fx.color, fx.category === 'aoe' || fx.category === 'vaal' ? 20 : 10);
+    if (fx.showTag) {
+      this.spawnFloat(fx.x, fx.y - 34, `✦ ${fx.skillName}`, fx.color, 0.92);
+    }
+    const rp = this.net.remotePlayers.get(fx.fromId);
+    if (rp) rp.hitFlash = 0.08;
+  }
+
+  getTeamPartyRoster(): TeamMemberVitals[] {
+    if (!this.net.teamId) return [];
+    const list: TeamMemberVitals[] = [];
+    const selfId = this.net.userId || '__local__';
+    list.push({
+      id: selfId,
+      username: this.net.username || 'You',
+      level: this.level,
+      hp: Math.max(0, Math.round(this.player.hp)),
+      maxHp: Math.max(1, Math.round(this.player.maxHp)),
+      mana: Math.max(0, Math.round(this.player.mana)),
+      maxMana: Math.max(1, Math.round(this.player.maxMana)),
+      shield: Math.max(0, Math.round(this.player.shield)),
+      characterClass: this.characterClass,
+      mapId: this.world.id,
+      isLeader: this.net.isTeamLeader(),
+      isSelf: true,
+      alive: !this.dead
+    });
+
+    const ids = new Set<string>();
+    for (const id of this.net.teamMembers.keys()) if (id !== selfId) ids.add(id);
+    for (const id of this.net.teamVitals.keys()) if (id !== selfId) ids.add(id);
+    for (const rp of this.net.remotePlayers.values()) {
+      if (rp.id !== selfId && rp.teamId === this.net.teamId) ids.add(rp.id);
+    }
+
+    for (const id of ids) {
+      const vit = this.net.teamVitals.get(id);
+      const rp = this.net.remotePlayers.get(id);
+      const mem = this.net.teamMembers.get(id);
+      list.push({
+        id,
+        username: rp?.username || vit?.username || mem?.username || 'Teammate',
+        level: rp?.level ?? vit?.level ?? 1,
+        hp: Math.max(0, Math.round(rp?.hp ?? vit?.hp ?? 100)),
+        maxHp: Math.max(1, Math.round(rp?.maxHp ?? vit?.maxHp ?? 100)),
+        mana: Math.max(0, Math.round(rp?.mana ?? vit?.mana ?? 60)),
+        maxMana: Math.max(1, Math.round(rp?.maxMana ?? vit?.maxMana ?? 60)),
+        shield: Math.max(0, Math.round(rp?.shield ?? vit?.shield ?? 0)),
+        characterClass: rp?.characterClass ?? vit?.characterClass ?? 'damage_dealer',
+        mapId: vit?.mapId || this.world.id,
+        isLeader: this.net.teamLeaderId === id,
+        isSelf: false,
+        alive: rp ? rp.alive : (vit ? vit.alive : true)
+      });
+    }
+
+    return list.sort((a, b) => {
+      if (a.isLeader !== b.isLeader) return a.isLeader ? -1 : 1;
+      if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
+      return a.username.localeCompare(b.username);
+    });
   }
 
   private spawnLightningArc(x0: number, y0: number, x1: number, y1: number, color: string) {
@@ -4243,9 +4394,20 @@ export class GameEngine {
     this.net.broadcastPos({
       x: this.player.x, y: this.player.y, facing: this.player.facing,
       moving: Math.hypot(this.player.vx, this.player.vy) > 5,
-      hp: Math.round(this.player.hp), maxHp: this.player.maxHp, level: this.level,
+      hp: Math.round(this.player.hp), maxHp: this.player.maxHp,
+      mana: Math.round(this.player.mana), maxMana: this.player.maxMana,
+      shield: Math.round(this.player.shield),
+      level: this.level,
       pvpProtected: this.pvpProtectTimer > 0 || this.isGuiUntargetable, alive: !this.dead
     });
+    if (this.net.teamId) {
+      this.net.broadcastTeamVitals({
+        hp: Math.round(this.player.hp), maxHp: this.player.maxHp,
+        mana: Math.round(this.player.mana), maxMana: this.player.maxMana,
+        shield: Math.round(this.player.shield),
+        level: this.level, mapId: this.world.id, alive: !this.dead
+      });
+    }
 
     for (const s of SKILL_ORDER) this.skillSlots[s].cooldown = Math.max(0, this.skillSlots[s].cooldown - dt);
     for (const sid of SUMMON_ORDER) this.summonCooldowns[sid] = Math.max(0, this.summonCooldowns[sid] - dt);
@@ -4423,6 +4585,20 @@ export class GameEngine {
       const ttile = this.world.tiles[Math.floor(pr.y / 16) * this.world.width + Math.floor(pr.x / 16)];
       if (ttile === 'cliff') { this.burstParticles(pr.x, pr.y, pr.color, 3); this.projectiles.splice(i, 1); continue; }
 
+      if (pr.visualOnly) {
+        for (const e of this.world.enemies) {
+          if (e.dead || pr.hitIds.has(e.id)) continue;
+          if (Math.hypot(e.x - pr.x, e.y - 6 - pr.y) <= e.radius + pr.radius) {
+            pr.hitIds.add(e.id);
+            this.burstParticles(pr.x, pr.y, pr.color, pr.splashRadius ? 8 : 4);
+            if (pr.pierce > 0) { pr.pierce -= 1; continue; }
+            this.projectiles.splice(i, 1);
+            break;
+          }
+        }
+        continue;
+      }
+
       if (pr.fromPlayer) {
         let hitDone = false;
         for (const e of this.world.enemies) {
@@ -4545,6 +4721,11 @@ export class GameEngine {
       const tg = this.telegraphs[i];
       tg.timer += dt;
       if (tg.timer >= tg.duration) {
+        if (tg.visualOnly) {
+          this.burstParticles(tg.x, tg.y, tg.color, 14);
+          this.telegraphs.splice(i, 1);
+          continue;
+        }
         if (tg.kind === 'rain_arrows') {
           this.burstParticles(tg.x, tg.y, tg.color, 18); this.addShake(0.12, 2); this.audio.playHit(true);
           for (const e of this.world.enemies) {
@@ -5194,6 +5375,14 @@ export class GameEngine {
       const z = this.groundZones[i];
       z.life -= dt;
       if (z.life <= 0) { this.groundZones.splice(i, 1); continue; }
+      if (z.visualOnly) {
+        z.tickTimer -= dt;
+        if (z.tickTimer <= 0) {
+          z.tickTimer = 0.45;
+          if (Math.random() < 0.7) this.burstParticles(z.x + (Math.random() - 0.5) * z.radius, z.y + (Math.random() - 0.5) * z.radius * 0.65, z.accent, 2);
+        }
+        continue;
+      }
       const pDist = Math.hypot(this.player.x - z.x, this.player.y - z.y);
       if (pDist <= z.radius) {
         if (z.healPlayerPct) this.healPlayer(this.player.maxHp * z.healPlayerPct * dt);
@@ -6994,6 +7183,7 @@ export class GameEngine {
       remoteCount: this.net.remotePlayers.size,
       teamColor: this.net.teamColor,
       teamSize: this.net.getTeamMembers().length,
+      teamRoster: this.getTeamPartyRoster(),
       inTeam: !!this.net.teamId,
       isTeamLeader: this.net.isTeamLeader(),
       teamLeaderName: this.net.getTeamLeaderName(),

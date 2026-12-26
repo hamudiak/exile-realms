@@ -711,6 +711,9 @@ export class GameUI {
     document.getElementById('btn-leave-team')?.addEventListener('click', () => {
       void this.engine.net.leaveTeam(false);
     });
+    document.getElementById('btn-party-leave')?.addEventListener('click', () => {
+      void this.engine.net.leaveTeam(false);
+    });
     document.getElementById('btn-logout')!.addEventListener('click', async () => {
       this.engine.saveGame();
       await this.engine.net.leaveTeam(true);
@@ -924,6 +927,52 @@ export class GameUI {
         document.getElementById('team-dot')!.style.background = snap.teamColor || '#38bdf8';
         document.getElementById('team-pill-text')!.textContent =
           `Team (${snap.teamSize}/4) • ${snap.isTeamLeader ? '👑 Leader' : snap.teamLeaderName}`;
+      }
+    }
+
+    // Conquer Online–Style Right-Side Team Party Panel (HP, Shield & Mana bars)
+    const partyPanel = document.getElementById('team-party-panel');
+    const partyList = document.getElementById('team-party-list');
+    if (partyPanel && partyList) {
+      partyPanel.classList.toggle('hidden', !snap.inTeam);
+      if (snap.inTeam) {
+        document.getElementById('party-dot')!.style.background = snap.teamColor || '#38bdf8';
+        document.getElementById('party-head-text')!.textContent = `PARTY (${snap.teamRoster.length}/4)`;
+        partyList.innerHTML = '';
+        for (const m of snap.teamRoster) {
+          const card = document.createElement('div');
+          card.className = `party-member ${m.isSelf ? 'self' : ''} ${!m.alive || m.hp <= 0 ? 'dead' : ''}`;
+          const hpPct = Math.max(0, Math.min(100, (m.hp / Math.max(1, m.maxHp)) * 100));
+          const shPct = m.shield > 0 ? Math.max(0, Math.min(100, (m.shield / Math.max(1, m.maxHp)) * 100)) : 0;
+          const mpPct = Math.max(0, Math.min(100, (m.mana / Math.max(1, m.maxMana)) * 100));
+
+          const top = document.createElement('div');
+          top.className = 'pm-top';
+          const nm = document.createElement('span');
+          nm.className = 'pm-name';
+          nm.textContent = `${m.isLeader ? '👑 ' : ''}${m.characterClass === 'support' ? '✨ ' : '⚔ '}${m.username}`;
+          const lv = document.createElement('span');
+          lv.className = 'pm-lv';
+          lv.textContent = `Lv.${m.level}`;
+          top.append(nm, lv);
+
+          const hpBar = document.createElement('div');
+          hpBar.className = 'pm-bar';
+          hpBar.innerHTML = `<div class="pm-fill-hp" style="width:${hpPct.toFixed(1)}%"></div>${shPct > 0 ? `<div class="pm-fill-shield" style="width:${shPct.toFixed(1)}%"></div>` : ''}<span class="pm-bar-txt">${m.hp}/${m.maxHp}${m.shield > 0 ? ` +${m.shield}` : ''}</span>`;
+
+          const mpBar = document.createElement('div');
+          mpBar.className = 'pm-bar';
+          mpBar.innerHTML = `<div class="pm-fill-mp" style="width:${mpPct.toFixed(1)}%"></div><span class="pm-bar-txt">${m.mana}/${m.maxMana}</span>`;
+
+          card.append(top, hpBar, mpBar);
+          if (!m.isSelf) {
+            card.addEventListener('click', (ev) => {
+              const rp = this.engine.net.remotePlayers.get(m.id);
+              if (rp) this.openPlayerContextMenu(rp, ev.clientX, ev.clientY);
+            });
+          }
+          partyList.appendChild(card);
+        }
       }
     }
     document.getElementById('mm-map-name')!.textContent = snap.mapName.toUpperCase();

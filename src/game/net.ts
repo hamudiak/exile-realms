@@ -1,7 +1,7 @@
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { TEAM_COLORS } from './mapCatalog';
 import { supabase } from './supabase';
-import { CharacterClass, ChatMessagePayload, CurrencyType, EquipmentItem, MapId, PlayerAfflictionPayload, PlayerPlatform, RemotePlayer, ServerPlayerInfo, ServerWorldState, SocialRequest, TeamSupportPayload, TradeOffer } from './types';
+import { CharacterClass, ChatMessagePayload, CurrencyType, EquipmentItem, MapId, PlayerAfflictionPayload, PlayerPlatform, RemotePlayer, RemoteSkillFxPayload, ServerPlayerInfo, ServerWorldState, SocialRequest, TeamMemberVitals, TeamSupportPayload, TradeOffer } from './types';
 
 export interface NetCallbacks {
   onToast: (msg: string, cls?: string) => void;
@@ -17,6 +17,7 @@ export interface NetCallbacks {
   onVoidPortalSpawned: (data: { x: number; y: number; remaining: number; sourceMapId: MapId; openedBy: string }) => void;
   onChatReceived: (msg: ChatMessagePayload) => void;
   onTeamSupportReceived: (payload: TeamSupportPayload) => void;
+  onRemoteSkillFx: (fx: RemoteSkillFxPayload) => void;
   onTradeStart: (tradeId: string, partnerId: string, partnerName: string) => void;
   onTradeUpdate: (tradeId: string, offer: TradeOffer) => void;
   onTradeCancel: (tradeId: string, byId: string, duringCountdown: boolean) => void;
@@ -62,9 +63,11 @@ export class NetManager {
   platform: PlayerPlatform = 'pc';
   characterClass: CharacterClass = 'damage_dealer';
   teamMembers = new Map<string, { id: string; username: string }>();
+  teamVitals = new Map<string, Omit<TeamMemberVitals, 'isLeader' | 'isSelf'>>();
   private pendingTeamLeaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   private lastSend = 0;
+  private lastTeamVitalsSend = 0;
   private cb: NetCallbacks;
 
   constructor(cb: NetCallbacks) {
@@ -175,6 +178,11 @@ export class NetManager {
       this.cb.onChatReceived(payload as ChatMessagePayload);
     });
 
+    ch.on('broadcast', { event: 'skill_fx' }, ({ payload }) => {
+      if (!payload || payload.fromId === this.userId) return;
+      this.cb.onRemoteSkillFx(payload as RemoteSkillFxPayload);
+    });
+
     ch.on('broadcast', { event: 'team_support' }, ({ payload }) => {
       if (!payload || payload.fromId === this.userId) return;
       if (!this.teamId || payload.teamId !== this.teamId) return;
@@ -212,6 +220,7 @@ export class NetManager {
     this.teamColor = null;
     this.teamLeaderId = null;
     this.teamMembers.clear();
+    this.teamVitals.clear();
   }
 
   private clearPendingTeamTimers() {
@@ -377,6 +386,24 @@ export class NetManager {
       this.cb.onTeamSupportReceived(payload as TeamSupportPayload);
     });
 
+    ch.on('broadcast', { event: 'team_vitals' }, ({ payload }) => {
+      if (!payload || !payload.id || payload.id === this.userId) return;
+      if (!this.teamId || payload.teamId !== this.teamId) return;
+      this.teamVitals.set(payload.id, {
+        id: payload.id,
+        username: payload.username || this.teamMembers.get(payload.id)?.username || 'Teammate',
+        level: payload.level || 1,
+        hp: Math.max(0, Math.round(payload.hp ?? 0)),
+        maxHp: Math.max(1, Math.round(payload.maxHp ?? 100)),
+        mana: Math.max(0, Math.round(payload.mana ?? 0)),
+        maxMana: Math.max(1, Math.round(payload.maxMana ?? 60)),
+        shield: Math.max(0, Math.round(payload.shield ?? 0)),
+        characterClass: payload.characterClass === 'support' ? 'support' : 'damage_dealer',
+        mapId: payload.mapId || 'verdant_expanse',
+        alive: payload.alive !== false
+      });
+    });
+
     this.teamChannel = ch;
     await ch.subscribe((status) => {
       if (status === 'SUBSCRIBED' && this.teamChannel === ch) {
@@ -397,6 +424,7 @@ export class NetManager {
     this.teamColor = null;
     this.teamLeaderId = null;
     this.teamMembers.clear();
+    this.teamVitals.clear();
     this.cb.onTeamDismissed();
     this.cb.onStateChange();
   }
@@ -405,6 +433,7 @@ export class NetManager {
     if (!this.teamId || departedId === this.userId) return;
     if (!alreadyRemoved && !this.teamMembers.has(departedId) && departedId !== this.teamLeaderId) return;
     this.teamMembers.delete(departedId);
+    this.teamVitals.delete(departedId);
     this.teamMembers.set(this.userId, { id: this.userId, username: this.username });
     const remaining = Array.from(this.teamMembers.values());
     if (remaining.length <= 1) {
@@ -459,6 +488,7 @@ export class NetManager {
     this.teamColor = null;
     this.teamLeaderId = null;
     this.teamMembers.clear();
+    this.teamVitals.clear();
     if (!disconnecting) this.cb.onToast('You left the team.');
     this.cb.onStateChange();
   }
@@ -519,6 +549,9 @@ export class NetManager {
         existing.moving = payload.moving;
         existing.hp = payload.hp;
         existing.maxHp = payload.maxHp;
+        existing.mana = payload.mana ?? existing.mana;
+        existing.maxMana = payload.maxMana ?? existing.maxMana;
+        existing.shield = payload.shield ?? existing.shield;
         existing.level = payload.level;
         existing.teamId = payload.teamId ?? null;
         existing.teamColor = payload.teamColor ?? null;
@@ -539,6 +572,9 @@ export class NetManager {
           moving: !!payload.moving,
           hp: payload.hp ?? 100,
           maxHp: payload.maxHp ?? 100,
+          mana: payload.mana ?? 60,
+          maxMana: payload.maxMana ?? 60,
+          shield: payload.shield ?? 0,
           level: payload.level ?? 1,
           teamId: payload.teamId ?? null,
           teamColor: payload.teamColor ?? null,
@@ -663,6 +699,11 @@ export class NetManager {
       this.cb.onChatReceived(payload as ChatMessagePayload);
     });
 
+    ch.on('broadcast', { event: 'skill_fx' }, ({ payload }) => {
+      if (!payload || payload.fromId === this.userId) return;
+      this.cb.onRemoteSkillFx(payload as RemoteSkillFxPayload);
+    });
+
     ch.on('broadcast', { event: 'team_support' }, ({ payload }) => {
       if (!payload || payload.fromId === this.userId) return;
       if (!this.teamId || payload.teamId !== this.teamId) return;
@@ -730,7 +771,8 @@ export class NetManager {
 
   broadcastPos(state: {
     x: number; y: number; facing: number; moving: boolean;
-    hp: number; maxHp: number; level: number; pvpProtected: boolean; alive: boolean;
+    hp: number; maxHp: number; mana: number; maxMana: number; shield: number;
+    level: number; pvpProtected: boolean; alive: boolean;
   }) {
     if (!this.channel || !this.online) return;
     const now = performance.now();
@@ -899,6 +941,32 @@ export class NetManager {
     if (this.teamChannel) {
       this.teamChannel.send({ type: 'broadcast', event: 'team_support', payload }).catch(() => {});
     }
+  }
+
+  broadcastSkillFx(fx: RemoteSkillFxPayload) {
+    if (!this.channel || !this.online) return;
+    this.channel.send({ type: 'broadcast', event: 'skill_fx', payload: fx }).catch(() => {});
+  }
+
+  broadcastTeamVitals(v: {
+    hp: number; maxHp: number; mana: number; maxMana: number; shield: number;
+    level: number; mapId: MapId; alive: boolean;
+  }) {
+    if (!this.teamChannel || !this.teamId || !this.userId) return;
+    const now = performance.now();
+    if (now - this.lastTeamVitalsSend < 300) return;
+    this.lastTeamVitalsSend = now;
+    this.teamChannel.send({
+      type: 'broadcast',
+      event: 'team_vitals',
+      payload: {
+        id: this.userId,
+        teamId: this.teamId,
+        username: this.username,
+        characterClass: this.characterClass,
+        ...v
+      }
+    }).catch(() => {});
   }
 
   broadcastDeathUnflag() {
