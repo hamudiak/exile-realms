@@ -13,7 +13,7 @@ import {
   canAllocateNode,
   findShortestPathToNode
 } from './passives';
-import { QUESTS } from './quests';
+import { QUESTS, getQuestTierInfo, getScaledQuest } from './quests';
 import { DEFAULT_EQUIPPED_SKILLS, SKILLS, SKILL_ORDER, SKILL_SLOT_KEYS } from './skills';
 import { SUMMON_ORDER, SUMMON_SKILLS, getSummonStats } from './summons';
 import {
@@ -49,6 +49,7 @@ export class GameUI {
   engine: GameEngine;
   activeModal: ModalId = null;
   shopTab: 'dragons' | 'skills' | 'gear' = 'dragons';
+  questFilter: 'all' | 'ready' | 'active' | 'claimed' = 'all';
   selectedCurrency: CurrencyType | null = null;
   selectedSkill: SkillId = 'split_arrow';
   skillCatFilter: 'all' | SkillCategory = 'all';
@@ -1123,8 +1124,10 @@ export class GameUI {
     document.getElementById('summon-badge')!.classList.toggle('hidden', snap.ownedSummonCount <= 0);
     document.getElementById('summon-badge')!.textContent = String(snap.ownedSummonCount);
 
+    const qtHead = document.querySelector('#quest-tracker .qt-head span');
+    if (qtHead) qtHead.textContent = `Quests • T${snap.questTier}`;
     document.getElementById('qt-list')!.innerHTML = snap.activeQuests.length === 0
-      ? '<div class="qt-row">All quests completed!</div>'
+      ? `<div class="qt-row done"><span>Ascend to Tier ${snap.questTier + 1}!</span><span>CLAIM</span></div>`
       : snap.activeQuests.map((q) => `<div class="qt-row ${q.complete ? 'done' : ''}"><span>${q.title}</span><span>${q.complete ? 'CLAIM' : `${q.progress}/${q.target}`}</span></div>`).join('');
 
     document.getElementById('xp-bar-fill')!.style.width = `${(snap.xp / Math.max(1, snap.xpNeeded)) * 100}%`;
@@ -1492,19 +1495,121 @@ export class GameUI {
   }
 
   private renderQuestsModal() {
-    this.modalTitle.textContent = 'Quest Log';
-    this.modalSubtitle.textContent = 'Complete objectives across Exile, Torchlight, Minecraft & Void Breaches';
-    const list = document.createElement('div'); list.className = 'quest-list';
-    QUESTS.forEach((q) => {
-      const st = this.engine.quests[q.id] ?? { progress: 0, claimed: false }, done = st.progress >= q.target;
-      const card = document.createElement('div'); card.className = `quest-card ${st.claimed ? 'claimed' : done ? 'complete' : ''}`;
-      card.innerHTML = `<div><div class="qc-title">${q.title}</div><div class="qc-desc">${q.description}</div><div class="qc-reward">Reward: ${q.rewardText}</div></div><div></div>`;
-      const right = card.lastElementChild!;
-      if (st.claimed) right.innerHTML = '<span style="color:#6ee7b7;font-weight:700">✓ Claimed</span>';
-      else if (done) { const btn = document.createElement('button'); btn.className = 'btn-primary'; btn.textContent = 'Claim'; btn.addEventListener('click', () => this.engine.claimQuest(q.id)); right.appendChild(btn); }
-      else right.innerHTML = `<b>${st.progress}/${q.target}</b>`;
-      list.appendChild(card);
+    const tier = this.engine.questTier;
+    const tInfo = getQuestTierInfo(tier);
+    const items = QUESTS.map((q) => {
+      const sq = getScaledQuest(q, tier);
+      const st = this.engine.quests[q.id] ?? { progress: 0, claimed: false };
+      const done = st.progress >= sq.target;
+      const pct = Math.min(100, (st.progress / Math.max(1, sq.target)) * 100);
+      return { sq, st, done, pct };
     });
+
+    const claimedCnt = items.filter((x) => x.st.claimed).length;
+    const readyCnt = items.filter((x) => !x.st.claimed && x.done).length;
+    const activeCnt = items.filter((x) => !x.st.claimed && !x.done).length;
+    const tierPct = Math.round((claimedCnt / Math.max(1, items.length)) * 100);
+
+    this.modalTitle.textContent = `Infinite Quest Log — ${tInfo.name}`;
+    this.modalSubtitle.textContent = `Clearing all ${items.length} quests resets them at Tier ${tier + 1} with harder goals & bigger rewards!`;
+
+    // Infinite Tier Ascension Banner
+    const banner = document.createElement('div');
+    banner.className = 'quest-tier-banner';
+    banner.style.borderColor = tInfo.color;
+    banner.innerHTML = `
+      <div class="qtb-top">
+        <div class="qtb-title" style="color:${tInfo.color}">⚡ ${tInfo.name}</div>
+        <div class="qtb-meta">
+          <span>${tInfo.diffMultLabel}</span>
+          <span>•</span>
+          <span>${tInfo.rewardMultLabel}</span>
+          <span>•</span>
+          <span>Lifetime Done: <b>${this.engine.totalQuestsCompleted.toLocaleString()}</b></span>
+        </div>
+      </div>
+      <div class="qtb-bar-outer">
+        <div class="qtb-bar-fill" style="width:${tierPct}%;background:${tInfo.color}"></div>
+        <span class="qtb-bar-txt">${claimedCnt} / ${items.length} Cleared — Complete all to Ascend to Tier ${tier + 1} (+2 Passive Pts, +${25 * tier} Crypton, +${20 * tier} Void Shards)</span>
+      </div>
+    `;
+    this.modalBody.appendChild(banner);
+
+    // Filter tabs + Claim All Ready button
+    const controls = document.createElement('div');
+    controls.className = 'quest-controls-row';
+    const tabs = document.createElement('div');
+    tabs.className = 'filter-tabs';
+    tabs.style.margin = '0';
+    ([
+      ['all', `All (${items.length})`],
+      ['ready', `Ready (${readyCnt})`],
+      ['active', `Active (${activeCnt})`],
+      ['claimed', `Claimed (${claimedCnt})`]
+    ] as const).forEach(([id, label]) => {
+      const b = document.createElement('button');
+      b.className = `filter-tab ${this.questFilter === id ? 'active' : ''}`;
+      b.textContent = label;
+      b.addEventListener('click', () => { this.questFilter = id; this.renderModal(); });
+      tabs.appendChild(b);
+    });
+    controls.appendChild(tabs);
+
+    if (readyCnt > 0) {
+      const claimAll = document.createElement('button');
+      claimAll.className = 'btn-primary';
+      claimAll.style.cssText = 'padding:5px 12px;font-size:11.5px;white-space:nowrap;';
+      claimAll.textContent = `✦ Claim All Ready (${readyCnt})`;
+      claimAll.addEventListener('click', () => this.engine.claimAllReadyQuests());
+      controls.appendChild(claimAll);
+    }
+    this.modalBody.appendChild(controls);
+
+    const filtered = items
+      .filter((x) => {
+        if (this.questFilter === 'ready') return !x.st.claimed && x.done;
+        if (this.questFilter === 'active') return !x.st.claimed && !x.done;
+        if (this.questFilter === 'claimed') return x.st.claimed;
+        return true;
+      })
+      .sort((a, b) => {
+        if (a.st.claimed !== b.st.claimed) return a.st.claimed ? 1 : -1;
+        if (a.done !== b.done) return a.done ? -1 : 1;
+        return b.pct - a.pct;
+      });
+
+    const list = document.createElement('div');
+    list.className = 'quest-list';
+    if (filtered.length === 0) {
+      list.innerHTML = `<div style="text-align:center;color:#94a3b8;padding:18px;font-size:12px;">No quests match this filter.</div>`;
+    } else {
+      filtered.forEach(({ sq, st, done, pct }) => {
+        const card = document.createElement('div');
+        card.className = `quest-card ${st.claimed ? 'claimed' : done ? 'complete' : ''}`;
+        card.innerHTML = `
+          <div style="flex:1;min-width:0">
+            <div class="qc-title">${sq.title} <span class="qc-tier-tag" style="border-color:${tInfo.color};color:${tInfo.color}">T${tier}</span></div>
+            <div class="qc-desc">${sq.description}</div>
+            <div class="qc-prog-bar"><div class="qc-prog-fill ${done || st.claimed ? 'done' : ''}" style="width:${pct}%"></div></div>
+            <div class="qc-reward">Reward: ${sq.rewardText}</div>
+          </div>
+          <div class="qc-right"></div>
+        `;
+        const right = card.querySelector('.qc-right')!;
+        if (st.claimed) {
+          right.innerHTML = '<span style="color:#6ee7b7;font-weight:700;font-size:11.5px">✓ Claimed</span>';
+        } else if (done) {
+          const btn = document.createElement('button');
+          btn.className = 'btn-primary';
+          btn.textContent = 'Claim';
+          btn.addEventListener('click', () => this.engine.claimQuest(sq.id));
+          right.appendChild(btn);
+        } else {
+          right.innerHTML = `<b>${st.progress.toLocaleString()} / ${sq.target.toLocaleString()}</b>`;
+        }
+        list.appendChild(card);
+      });
+    }
     this.modalBody.appendChild(list);
   }
 

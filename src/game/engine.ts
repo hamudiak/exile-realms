@@ -33,7 +33,7 @@ import {
 import { getMapThreatScale, makeOpThreatEntity, renderExtraWorldHazard, renderOpThreatEntity } from './worldThreats';
 import { NetManager } from './net';
 import { PASSIVE_MAP, canAllocateNode } from './passives';
-import { QUESTS } from './quests';
+import { QUESTS, getQuestTierInfo, getScaledQuest } from './quests';
 import { DEFAULT_EQUIPPED_SKILLS, SKILLS, SKILL_ORDER, SKILL_SLOT_KEYS, getDefaultSkillsForClass } from './skills';
 import { SpriteBank } from './sprites';
 import { SUMMON_DECAY_SEC, SUMMON_ORDER, SUMMON_POST_CD_SEC, SUMMON_SKILLS, getSummonStats } from './summons';
@@ -91,6 +91,7 @@ import {
   PlayerAfflictionPayload,
   PlayerDebuffKind,
   Projectile,
+  QuestDef,
   QuestProgressState,
   RemotePlayer,
   RemoteSkillFxPayload,
@@ -185,6 +186,9 @@ export interface HudSnapshot {
   zoomPct: number;
   voidAlert: { active: boolean; remaining: number; inVoid: boolean; returnTimer: number; nextSpawnSec: number };
   claimableQuests: number;
+  questTier: number;
+  questTierName: string;
+  totalQuestsCompleted: number;
   ownedSummonCount: number;
   activeQuests: { id: string; title: string; progress: number; target: number; complete: boolean }[];
   statusIcons: StatusIconInfo[];
@@ -329,8 +333,11 @@ export class GameEngine {
   ) as Record<SummonSkillId, number>;
   summonUnits: SummonUnit[] = [];
 
-  // Quests & exploration
+  // Quests & exploration (Infinite escalating quest tiers!)
   quests: Record<string, QuestProgressState> = {};
+  questTier = 1;
+  totalQuestsCompleted = 0;
+  tierTerritories: Set<TerritoryId> = new Set();
   discoveredTerritories: Set<TerritoryId> = new Set();
 
   // Void Breach Portal (10/15/20m random spawn, 30s active flashing icon, locked sanctum, auto-return)
@@ -771,6 +778,36 @@ export class GameEngine {
     for (const q of QUESTS) {
       if (!this.quests[q.id]) this.quests[q.id] = { progress: 0, claimed: false };
     }
+    // If an old save already finished all quests, immediately roll into the next tier!
+    this.ascendQuestTierIfComplete(true);
+  }
+
+  private ascendQuestTierIfComplete(silent = false): boolean {
+    if (!QUESTS.every((q) => this.quests[q.id]?.claimed)) return false;
+    this.questTier += 1;
+    for (const q of QUESTS) {
+      this.quests[q.id] = { progress: 0, claimed: false };
+    }
+    this.tierTerritories.clear();
+    if (!silent) {
+      const t = this.questTier - 1;
+      const bonusCrypton = 25 * t;
+      const bonusShards = 20 * t;
+      this.unspentPassives += 2;
+      this.currency.crypton += bonusCrypton;
+      this.currency.void_shard += bonusShards;
+      this.player.hp = this.player.maxHp;
+      const info = getQuestTierInfo(this.questTier);
+      this.audio.playLevelUp();
+      this.audio.playLoot('unique');
+      this.burstParticles(this.player.x, this.player.y - 12, '#facc15', 28);
+      this.burstParticles(this.player.x, this.player.y - 12, '#c084fc', 24);
+      this.onToast(
+        `⚡ QUEST TIER ASCENSION! ${info.name} — All ${QUESTS.length} Quests Reset at Higher Difficulty! (+2 Passive Pts, +${bonusCrypton} Crypton, +${bonusShards} Void Shards)`,
+        'unique'
+      );
+    }
+    return true;
   }
 
   formatSec(sec: number): string {
@@ -1657,7 +1694,11 @@ export class GameEngine {
       equippedMountId: this.equippedMountId,
       unlockedMythicSkills: Array.from(this.unlockedMythicSkills),
       summonLevels: this.summonLevels, equippedSummons: this.equippedSummons,
-      quests: this.quests, discoveredTerritories: Array.from(this.discoveredTerritories),
+      quests: this.quests,
+      questTier: this.questTier,
+      totalQuestsCompleted: this.totalQuestsCompleted,
+      tierTerritories: Array.from(this.tierTerritories),
+      discoveredTerritories: Array.from(this.discoveredTerritories),
       unlockedMaps: Array.from(this.unlockedMaps), defeatedBosses: Array.from(this.defeatedBosses),
       currentMap: this.voidState.inVoidRealm && this.returnSnapshot ? this.returnSnapshot.world.id : this.world.id,
       kills: this.kills
@@ -1709,6 +1750,9 @@ export class GameEngine {
     this.summonLevels = d.summonLevels || {};
     this.equippedSummons = d.equippedSummons?.length === 4 ? [...d.equippedSummons] : [null, null, null, null];
     this.quests = d.quests || {};
+    this.questTier = Math.max(1, Math.floor(d.questTier ?? 1));
+    this.totalQuestsCompleted = Math.max(0, Math.floor(d.totalQuestsCompleted ?? 0));
+    this.tierTerritories = new Set(d.tierTerritories || []);
     this.initQuests();
     this.discoveredTerritories = new Set(d.discoveredTerritories || []);
     const mergedUnlocked = new Set<MapId>(DEFAULT_UNLOCKED_MAPS);
@@ -1778,6 +1822,9 @@ export class GameEngine {
     this.equippedSummons = [null, null, null, null];
     this.summonUnits = [];
     this.quests = {};
+    this.questTier = 1;
+    this.totalQuestsCompleted = 0;
+    this.tierTerritories = new Set();
     this.initQuests();
     this.discoveredTerritories = new Set();
     this.voidState = {
@@ -2744,21 +2791,28 @@ export class GameEngine {
   }
 
   private recordTerritoryDiscovery(tid: TerritoryId) {
-    if (!this.discoveredTerritories.has(tid)) {
-      this.discoveredTerritories.add(tid);
-      this.advanceQuest('discover_territories', undefined, this.discoveredTerritories.size);
+    this.discoveredTerritories.add(tid);
+    if (!this.tierTerritories.has(tid)) {
+      this.tierTerritories.add(tid);
+      this.advanceQuest('discover_territories', { absoluteVal: this.tierTerritories.size });
     }
   }
 
-  private advanceQuest(kind: (typeof QUESTS)[number]['kind'], mapId?: MapId, absoluteVal?: number) {
+  private advanceQuest(
+    kind: QuestDef['kind'],
+    opts?: { mapId?: MapId; amount?: number; absoluteVal?: number }
+  ) {
+    const mapSaga = opts?.mapId ? MAPS[opts.mapId]?.saga : undefined;
     for (const q of QUESTS) {
       const st = this.quests[q.id];
       if (!st || st.claimed || q.kind !== kind) continue;
-      if (q.mapId && q.mapId !== mapId) continue;
-      const wasDone = st.progress >= q.target;
-      if (absoluteVal !== undefined) st.progress = Math.min(q.target, Math.max(st.progress, absoluteVal));
-      else st.progress = Math.min(q.target, st.progress + 1);
-      if (!wasDone && st.progress >= q.target) {
+      if (q.mapId && q.mapId !== opts?.mapId) continue;
+      if (q.sagas && (!mapSaga || !q.sagas.includes(mapSaga))) continue;
+      const sq = getScaledQuest(q, this.questTier);
+      const wasDone = st.progress >= sq.target;
+      if (opts?.absoluteVal !== undefined) st.progress = Math.min(sq.target, Math.max(st.progress, opts.absoluteVal));
+      else st.progress = Math.min(sq.target, st.progress + (opts?.amount ?? 1));
+      if (!wasDone && st.progress >= sq.target) {
         this.audio.playLevelUp();
         this.onToast(`Quest Complete: ${q.title}! Press [J] to claim!`, 'level');
       }
@@ -2768,22 +2822,67 @@ export class GameEngine {
   claimQuest(id: string) {
     const q = QUESTS.find((x) => x.id === id);
     const st = this.quests[id];
-    if (!q || !st || st.claimed || st.progress < q.target) return;
+    if (!q || !st || st.claimed) return;
+    const sq = getScaledQuest(q, this.questTier);
+    if (st.progress < sq.target) return;
     st.claimed = true;
-    this.gainXp(q.xpReward);
-    if (q.passivePoints) this.unspentPassives += q.passivePoints;
-    if (q.currencyRewards) {
-      for (const [k, v] of Object.entries(q.currencyRewards)) {
+    this.totalQuestsCompleted += 1;
+    this.gainXp(sq.xpReward);
+    if (sq.passivePoints) this.unspentPassives += sq.passivePoints;
+    if (sq.currencyRewards) {
+      for (const [k, v] of Object.entries(sq.currencyRewards)) {
         if (v) this.currency[k as CurrencyType] += v;
       }
     }
-    if (q.itemReward) {
-      this.inventory.push(generateItem(Math.max(this.level, 1), q.itemReward.rarity, q.itemReward.slot, this.characterClass));
+    if (sq.itemReward) {
+      const itemLv = Math.max(this.level, 1) + (this.questTier - 1) * 3;
+      this.inventory.push(generateItem(itemLv, sq.itemReward.rarity, sq.itemReward.slot, this.characterClass));
     }
-    this.audio.playLoot('unique');
-    this.onToast(`Claimed: ${q.title} (${q.rewardText})`, 'unique');
+    const ascended = this.ascendQuestTierIfComplete(false);
+    if (!ascended) {
+      this.audio.playLoot('unique');
+      this.onToast(`Claimed: ${sq.title} (${sq.rewardText})`, 'unique');
+    }
     this.saveGame();
     this.onStateChange();
+  }
+
+  claimAllReadyQuests(): number {
+    let claimed = 0;
+    let ascended = false;
+    for (const q of QUESTS) {
+      const st = this.quests[q.id];
+      if (!st || st.claimed) continue;
+      const sq = getScaledQuest(q, this.questTier);
+      if (st.progress < sq.target) continue;
+      st.claimed = true;
+      this.totalQuestsCompleted += 1;
+      claimed += 1;
+      this.gainXp(sq.xpReward);
+      if (sq.passivePoints) this.unspentPassives += sq.passivePoints;
+      if (sq.currencyRewards) {
+        for (const [k, v] of Object.entries(sq.currencyRewards)) {
+          if (v) this.currency[k as CurrencyType] += v;
+        }
+      }
+      if (sq.itemReward) {
+        const itemLv = Math.max(this.level, 1) + (this.questTier - 1) * 3;
+        this.inventory.push(generateItem(itemLv, sq.itemReward.rarity, sq.itemReward.slot, this.characterClass));
+      }
+      if (this.ascendQuestTierIfComplete(false)) {
+        ascended = true;
+        break;
+      }
+    }
+    if (claimed > 0) {
+      if (!ascended) {
+        this.audio.playLoot('unique');
+        this.onToast(`Claimed ${claimed} quest reward${claimed === 1 ? '' : 's'}!`, 'unique');
+      }
+      this.saveGame();
+      this.onStateChange();
+    }
+    return claimed;
   }
 
   private announceTerritory(tid: TerritoryId) {
@@ -3508,6 +3607,7 @@ export class GameEngine {
     const res = applyCurrencyToItem(item, curr);
     if (res.ok) {
       this.currency[curr] -= 1;
+      this.advanceQuest('craft_item');
       this.recomputeStats();
       this.audio.playLoot(curr === 'chaos' ? 'unique' : 'rare');
       this.onToast(res.msg, curr === 'chaos' ? 'rare' : undefined);
@@ -5006,6 +5106,7 @@ export class GameEngine {
       if (p.type === 'map_portal') { this.onOpenPortalModal(); return; }
       if (p.type === 'chest' && !p.used) {
         p.used = true;
+        this.advanceQuest('open_chest');
         this.recordWorldMutation({ openedPropId: p.id });
         if (Math.random() < 0.05) {
           this.world.props = this.world.props.filter((x) => x.id !== p.id);
@@ -5020,6 +5121,7 @@ export class GameEngine {
       }
       if (p.type.startsWith('shrine_') && !p.used) {
         p.used = true;
+        this.advanceQuest('use_shrine');
         const readyAt = Date.now() + 120_000; // Synced 2-minute Energy Pole respawn cooldown!
         this.shrineCooldowns.set(p.id, readyAt);
         this.recordWorldMutation({ openedPropId: p.id, shrineReadyAt: readyAt });
@@ -5088,7 +5190,9 @@ export class GameEngine {
         this.spawnFloat(this.player.x, this.player.y - 24, `+ ${l.item.name}`, l.color, 0.85);
       }
     } else if (l.kind === 'currency' && l.currency) {
-      this.currency[l.currency] += l.amount ?? 1;
+      const amt = l.amount ?? 1;
+      this.currency[l.currency] += amt;
+      if (l.currency === 'void_shard') this.advanceQuest('collect_void_shards', { amount: amt });
       this.groundLoot.splice(idx, 1);
       this.audio.playLoot('currency');
       if (this.floatingTexts.length < 6) {
@@ -5372,6 +5476,10 @@ export class GameEngine {
       this.tryDropVoidShard(e.x, e.y, true);
       if (Math.random() < 0.35) this.dropSummonTomeAt(e.x, e.y);
       this.gainXp(Math.round((22 + e.level * 12) * 32 * this.world.modifier.xpMult));
+      this.advanceQuest('kill_ultra');
+      this.advanceQuest('kill_any');
+      this.advanceQuest('kill_map', { mapId: this.world.id });
+      this.advanceQuest('kill_saga', { mapId: this.world.id });
       this.audio.playLevelUp();
       this.audio.playLoot('unique');
       this.addShake(0.55, 5.2);
@@ -5390,12 +5498,17 @@ export class GameEngine {
     );
     this.gainXp(xpGain);
 
-    // Quest progress
-    this.advanceQuest('kill_map', this.world.id);
-    if (isMini) this.advanceQuest('kill_miniboss', this.world.id);
+    // Quest progress (tracks map, saga, global, rarity, night, ghosts, bosses & Void)
+    this.advanceQuest('kill_any');
+    this.advanceQuest('kill_map', { mapId: this.world.id });
+    this.advanceQuest('kill_saga', { mapId: this.world.id });
+    if (e.rarity === 'magic' || e.rarity === 'rare') this.advanceQuest('kill_rare');
+    if (e.isNightThreat || this.getDayNightState().isNight) this.advanceQuest('kill_night');
+    if (e.behavior === 'ghost' || !!e.ghostVariant) this.advanceQuest('kill_ghost');
+    if (isMini) this.advanceQuest('kill_miniboss', { mapId: this.world.id });
     if (isElite) {
-      if (this.world.id === 'void_sanctum') this.advanceQuest('void_boss', 'void_sanctum');
-      else this.advanceQuest('kill_elite', this.world.id);
+      if (this.world.id === 'void_sanctum') this.advanceQuest('void_boss', { mapId: 'void_sanctum' });
+      else this.advanceQuest('kill_elite', { mapId: this.world.id });
     }
 
     this.healPlayer(this.stats.lifeOnKill);
@@ -9839,20 +9952,25 @@ export class GameEngine {
     const mDef = MAPS[this.world.id];
     const lvStr = tDef.levelRange[0] === tDef.levelRange[1] ? `Lv.${tDef.levelRange[0]}` : `Lv.${tDef.levelRange[0]}-${tDef.levelRange[1]}`;
 
-    const claimable = QUESTS.filter((q) => {
-      const st = this.quests[q.id];
-      return st && !st.claimed && st.progress >= q.target;
-    }).length;
+    const scaledPairs = QUESTS.map((q) => {
+      const sq = getScaledQuest(q, this.questTier);
+      const st = this.quests[q.id] ?? { progress: 0, claimed: false };
+      return { sq, st, complete: st.progress >= sq.target };
+    });
 
-    const activeQuests = QUESTS.filter((q) => {
-      const st = this.quests[q.id];
-      return st && !st.claimed;
-    })
+    const claimable = scaledPairs.filter(({ st, complete }) => !st.claimed && complete).length;
+
+    const activeQuests = scaledPairs
+      .filter(({ st }) => !st.claimed)
+      .sort((a, b) => {
+        if (a.complete !== b.complete) return a.complete ? -1 : 1;
+        return (b.st.progress / Math.max(1, b.sq.target)) - (a.st.progress / Math.max(1, a.sq.target));
+      })
       .slice(0, 3)
-      .map((q) => ({
-        id: q.id, title: q.title,
-        progress: this.quests[q.id].progress, target: q.target,
-        complete: this.quests[q.id].progress >= q.target
+      .map(({ sq, st, complete }) => ({
+        id: sq.id, title: sq.title,
+        progress: st.progress, target: sq.target,
+        complete
       }));
 
     // Live Right-Side Status Icons (hover refreshes countdown every frame!)
@@ -9996,6 +10114,9 @@ export class GameEngine {
         nextSpawnSec: Math.max(0, Math.round(this.voidState.nextSpawnTimer))
       },
       claimableQuests: claimable,
+      questTier: this.questTier,
+      questTierName: getQuestTierInfo(this.questTier).name,
+      totalQuestsCompleted: this.totalQuestsCompleted,
       ownedSummonCount: Object.keys(this.summonLevels).length,
       activeQuests,
       statusIcons,

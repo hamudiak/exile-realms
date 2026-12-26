@@ -622,8 +622,27 @@ export interface QuestDef {
   title: string;
   description: string;
   mapId?: MapId;
-  kind: 'kill_map' | 'discover_territories' | 'kill_miniboss' | 'kill_elite' | 'void_boss' | 'obtain_summon';
+  sagas?: MapSaga[];
+  kind:
+    | 'kill_map'
+    | 'kill_any'
+    | 'kill_rare'
+    | 'kill_night'
+    | 'kill_ghost'
+    | 'kill_saga'
+    | 'discover_territories'
+    | 'kill_miniboss'
+    | 'kill_elite'
+    | 'kill_ultra'
+    | 'void_boss'
+    | 'obtain_summon'
+    | 'open_chest'
+    | 'use_shrine'
+    | 'craft_item'
+    | 'collect_void_shards';
   target: number;
+  descriptionTemplate?: string;
+  bonusCrypton?: boolean;
   rewardText: string;
   xpReward: number;
   passivePoints?: number;
@@ -791,6 +810,9 @@ export interface SaveData {
   summonLevels: Partial<Record<SummonSkillId, number>>;
   equippedSummons: (SummonSkillId | null)[];
   quests: Record<string, QuestProgressState>;
+  questTier?: number;
+  totalQuestsCompleted?: number;
+  tierTerritories?: TerritoryId[];
   discoveredTerritories: TerritoryId[];
   unlockedMaps: MapId[];
   defeatedBosses: MapId[];
