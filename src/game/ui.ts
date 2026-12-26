@@ -24,6 +24,7 @@ import {
 } from './supabase';
 import {
   CurrencyType,
+  EquipPreference,
   EquipSlot,
   EquipmentItem,
   ItemRarity,
@@ -671,7 +672,7 @@ export class GameUI {
     else if (this.activeModal === 'summons') this.renderSummonsModal();
     else if (this.activeModal === 'quests') this.renderQuestsModal();
     else if (this.activeModal === 'map') this.renderMapModal();
-    this.modalSubtitle.textContent = `PAUSED • ${this.modalSubtitle.textContent}`;
+    this.modalSubtitle.textContent = `LIVE • UNTARGETABLE • ${this.modalSubtitle.textContent}`;
   }
 
   private renderBagModal() {
@@ -697,7 +698,42 @@ export class GameUI {
     const st = this.engine.stats;
     const stats = document.createElement('div'); stats.className = 'stats-list';
     stats.innerHTML = `<span>Life: <b>${Math.round(st.maxHp)}</b></span><span>Mana: <b>${Math.round(st.maxMana)}</b></span><span>Phys: <b>${Math.round(st.physDmg)}</b></span><span>Ele: <b>${Math.round(st.fireDmg + st.coldDmg + st.lightDmg)}</b></span><span>Crit: <b>${st.critChance}%</b></span><span>Armour: <b>${Math.round(st.armor)}</b></span>`;
-    left.append(eqGrid, stats);
+
+    // Smart Equip Best Analyzer (reads Passive Tree + Skills + Preference!)
+    const profile = this.engine.getSmartBuildProfile();
+    const smartBox = document.createElement('div'); smartBox.className = 'smart-equip-box';
+    smartBox.innerHTML = `<div class="smart-head"><span>🧠 ${profile.label}</span><span style="color:#94a3b8;font-size:9.5px">${profile.topStats.join(' • ')}</span></div>`;
+    const prefRow = document.createElement('div'); prefRow.className = 'pref-row';
+    const prefs: { id: EquipPreference; label: string }[] = [
+      { id: 'auto', label: 'Auto' },
+      { id: 'dps', label: 'DPS' },
+      { id: 'tank', label: 'Tank' },
+      { id: 'elemental', label: 'Ele' },
+      { id: 'speed_mf', label: 'MF/Spd' }
+    ];
+    prefs.forEach((p) => {
+      const pb = document.createElement('button');
+      pb.className = `pref-btn ${this.engine.equipPreference === p.id ? 'active' : ''}`;
+      pb.textContent = p.label;
+      pb.addEventListener('click', () => {
+        this.engine.setEquipPreference(p.id);
+        this.renderModal();
+      });
+      prefRow.appendChild(pb);
+    });
+    const bestBtn = document.createElement('button');
+    bestBtn.id = 'btn-equip-best';
+    bestBtn.className = 'btn-primary';
+    bestBtn.style.cssText = 'width:100%;padding:7px 10px;font-size:12px;margin-top:6px;';
+    bestBtn.textContent = '✦ Equip Best';
+    bestBtn.setAttribute('data-tip-title', `Smart Equip Best (${profile.label})`);
+    bestBtn.setAttribute(
+      'data-tip-body',
+      `Analyzes your ${this.engine.allocatedPassives.size} allocated passive nodes, active skills & preference to equip highest-matching gear. Top weights: ${profile.topStats.join(', ')}.`
+    );
+    bestBtn.addEventListener('click', () => this.engine.equipBestGear());
+    smartBox.append(prefRow, bestBtn);
+    left.append(eqGrid, stats, smartBox);
 
     const right = document.createElement('div'); right.className = 'panel-box';
     right.innerHTML = `<div class="panel-title">Currency Orbs & Unlimited Backpack</div>`;
@@ -736,6 +772,12 @@ export class GameUI {
       const cell = document.createElement('div'); cell.className = `bag-slot r-${it.rarity}`;
       const ic = document.createElement('div'); ic.className = 'item-icon'; ic.appendChild(this.iconEl(it.iconKey));
       cell.appendChild(ic);
+      if (this.engine.isSmartUpgrade(it)) {
+        const up = document.createElement('span');
+        up.className = 'bag-upg-badge';
+        up.textContent = '▲';
+        cell.appendChild(up);
+      }
       cell.addEventListener('mousemove', (ev) => this.showItemTooltip(it, ev, this.selectedCurrency ? `Apply ${CURRENCY_INFO[this.selectedCurrency].short}` : 'LMB Equip • RMB Salvage'));
       cell.addEventListener('mouseleave', () => this.hideTooltip());
       cell.addEventListener('click', () => {

@@ -35,6 +35,7 @@ import {
   CurrencyType,
   DreadZone,
   Enemy,
+  EquipPreference,
   EquipSlot,
   EquipmentItem,
   FloatingText,
@@ -55,6 +56,7 @@ import {
   SkillSlotState,
   SocialRequest,
   StatusIconInfo,
+  StatKey,
   SummonSkillId,
   SummonUnit,
   SupportGemId,
@@ -144,6 +146,9 @@ export class GameEngine {
   world: WorldMap;
   started = false;
   paused = false;
+  get isGuiUntargetable(): boolean {
+    return this.paused || !!this.activeTrade;
+  }
   dead = false;
 
   // Player state
@@ -176,6 +181,7 @@ export class GameEngine {
   currency: Record<CurrencyType, number> = { transmutation: 3, alchemy: 1, chaos: 2, void_shard: 0 };
   gemStash: SupportGemId[] = ['gmp', 'added_fire', 'fork'];
   equippedSkills: SkillId[] = [...DEFAULT_EQUIPPED_SKILLS];
+  equipPreference: EquipPreference = 'auto';
   skillSlots: Record<SkillId, SkillSlotState> = Object.fromEntries(
     SKILL_ORDER.map((id) => [
       id,
@@ -318,6 +324,7 @@ export class GameEngine {
     this.net = new NetManager({
       onToast: (m, c) => this.onToast(m, c),
       onPvpHitReceived: (fromId, fromName, dmg, mutual) => this.handleIncomingPvpHit(fromId, fromName, dmg, mutual),
+      onBossHitReceived: (bossName, dmg, aff) => this.handleIncomingBossHit(bossName, dmg, aff),
       onEnemyFlagWarning: (_fromId, fromName, teamFlagged) => {
         this.onToast(
           teamFlagged
@@ -646,6 +653,7 @@ export class GameEngine {
       allocatedPassives: Array.from(this.allocatedPassives), equipped: this.equipped,
       inventory: this.inventory, currency: this.currency, gemStash: this.gemStash, skillGems,
       equippedSkills: [...this.equippedSkills],
+      equipPreference: this.equipPreference,
       summonLevels: this.summonLevels, equippedSummons: this.equippedSummons,
       quests: this.quests, discoveredTerritories: Array.from(this.discoveredTerritories),
       unlockedMaps: Array.from(this.unlockedMaps), defeatedBosses: Array.from(this.defeatedBosses),
@@ -676,6 +684,9 @@ export class GameEngine {
     } else {
       this.equippedSkills = [...DEFAULT_EQUIPPED_SKILLS];
     }
+    this.equipPreference = d.equipPreference && ['auto', 'dps', 'tank', 'elemental', 'speed_mf'].includes(d.equipPreference)
+      ? d.equipPreference
+      : 'auto';
     this.summonLevels = d.summonLevels || {};
     this.equippedSummons = d.equippedSummons?.length === 4 ? [...d.equippedSummons] : [null, null, null, null];
     this.quests = d.quests || {};
@@ -722,6 +733,7 @@ export class GameEngine {
     this.currency = { transmutation: 3, alchemy: 1, chaos: 2, void_shard: 0 };
     this.gemStash = ['gmp', 'added_fire', 'fork'];
     this.equippedSkills = [...DEFAULT_EQUIPPED_SKILLS];
+    this.equipPreference = 'auto';
     this.skillSlots = Object.fromEntries(
       SKILL_ORDER.map((id) => [
         id,
@@ -916,8 +928,87 @@ export class GameEngine {
     return droppedPayload;
   }
 
+  private handleIncomingBossHit(bossName: string, damage: number, affliction?: PlayerAfflictionPayload) {
+    if (this.dead || this.pvpProtectTimer > 0 || this.isGuiUntargetable) return;
+    void bossName;
+    this.damagePlayer(damage);
+    if (affliction) this.applyPlayerAffliction(affliction);
+  }
+
+  private remoteHitKey(id: string): number {
+    let h = 0;
+    for (let i = 0; i < id.length; i++) h = ((h << 5) - h + id.charCodeAt(i)) | 0;
+    return -(Math.abs(h) % 1000000) - 2;
+  }
+
+  private isAreaAuthority(x: number, y: number, range = 380): boolean {
+    const myId = this.net.userId || 'local';
+    const ids: string[] = [];
+    if (!this.dead && !this.isGuiUntargetable && Math.hypot(this.player.x - x, this.player.y - y) <= range) {
+      ids.push(myId);
+    }
+    for (const rp of this.net.remotePlayers.values()) {
+      if (rp.alive && !rp.pvpProtected && Math.hypot(rp.x - x, rp.y - y) <= range) {
+        ids.push(rp.id);
+      }
+    }
+    if (ids.length === 0) return false;
+    ids.sort();
+    return ids[0] === myId;
+  }
+
+  private getBossCombatTargets(e: Enemy) {
+    const myId = this.net.userId || 'local';
+    const maxR = e.aggroRange + 40;
+    const targets: { id: string; isLocal: boolean; x: number; y: number; vx: number; vy: number; dist: number }[] = [];
+    if (!this.dead && !this.isGuiUntargetable && this.pvpProtectTimer <= 0) {
+      const dist = Math.hypot(this.player.x - e.x, this.player.y - e.y);
+      if (dist <= maxR) {
+        targets.push({ id: myId, isLocal: true, x: this.player.x, y: this.player.y, vx: this.player.vx, vy: this.player.vy, dist });
+      }
+    }
+    for (const rp of this.net.remotePlayers.values()) {
+      if (!rp.alive || rp.pvpProtected) continue;
+      const dist = Math.hypot(rp.x - e.x, rp.y - e.y);
+      if (dist <= maxR) {
+        targets.push({ id: rp.id, isLocal: false, x: rp.x, y: rp.y, vx: 0, vy: 0, dist });
+      }
+    }
+    targets.sort((a, b) => a.dist - b.dist);
+    const authorityId = targets.length > 0 ? targets.map((t) => t.id).sort()[0] : '';
+    const isAuthority = authorityId === myId;
+    if (targets.length === 0) {
+      return { targets, tied: targets, primary: null, isEqualRange: false, isAuthority };
+    }
+    const closest = targets[0];
+    const tied = targets.filter((t) => Math.abs(t.dist - closest.dist) <= 26);
+    const isEqualRange = tied.length >= 2;
+    const primary = isEqualRange ? tied[Math.floor(Math.random() * tied.length)] : closest;
+    return { targets, tied, primary, isEqualRange, isAuthority };
+  }
+
+  private applyBossHitToTarget(
+    t: { id: string; isLocal: boolean; x: number; y: number },
+    bossName: string,
+    damage: number,
+    isAuthority: boolean,
+    affliction?: PlayerAfflictionPayload
+  ) {
+    if (t.isLocal) {
+      this.damagePlayer(damage);
+      if (affliction) this.applyPlayerAffliction(affliction);
+    } else {
+      const rp = this.net.remotePlayers.get(t.id);
+      if (rp) rp.hitFlash = 0.16;
+      this.burstParticles(t.x, t.y - 6, '#ff6666', 6);
+      if (isAuthority) {
+        this.net.broadcastBossHit(t.id, bossName, damage, affliction);
+      }
+    }
+  }
+
   private handleIncomingPvpHit(fromId: string, fromName: string, dmg: number, mutual: boolean) {
-    if (this.dead || this.pvpProtectTimer > 0) return;
+    if (this.dead || this.pvpProtectTimer > 0 || this.isGuiUntargetable) return;
     if (this.net.allies.has(fromId)) return; // Allies can never hurt each other
     const p = this.net.remotePlayers.get(fromId);
     if (this.net.teamId && p?.teamId === this.net.teamId) return; // Teammates never hurt each other
@@ -1316,7 +1407,7 @@ export class GameEngine {
       const k = e.key.toLowerCase();
       if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
       this.keys.add(k);
-      if (!this.started || this.dead || this.paused) return;
+      if (!this.started || this.dead || this.isGuiUntargetable) return;
       this.registerPlayerActivity();
 
       if (k === '1') this.useFlask(0);
@@ -1335,7 +1426,7 @@ export class GameEngine {
     window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
     this.canvas.addEventListener('mousemove', (e) => {
       this.updateMouseWorldFromClient(e.clientX, e.clientY);
-      if (this.started && !this.dead && !this.paused) {
+      if (this.started && !this.dead && !this.isGuiUntargetable) {
         if (
           this.lastMouseClient.x < 0 ||
           Math.hypot(e.clientX - this.lastMouseClient.x, e.clientY - this.lastMouseClient.y) > 4
@@ -1350,7 +1441,7 @@ export class GameEngine {
     this.canvas.addEventListener(
       'wheel',
       (e) => {
-        if (this.paused) return;
+        if (this.isGuiUntargetable) return;
         e.preventDefault();
         this.registerPlayerActivity();
         const delta = e.deltaY < 0 ? 0.14 : -0.14;
@@ -1361,7 +1452,7 @@ export class GameEngine {
     );
     this.canvas.addEventListener('mousedown', (e) => {
       this.audio.unlock();
-      if (!this.started || this.dead || this.paused) return;
+      if (!this.started || this.dead || this.isGuiUntargetable) return;
       this.registerPlayerActivity();
       this.updateMouseWorldFromClient(e.clientX, e.clientY);
       if (e.button === 0) {
@@ -1452,6 +1543,157 @@ export class GameEngine {
     this.audio.playClick();
     this.saveGame();
     this.onStateChange();
+  }
+
+  setEquipPreference(pref: EquipPreference) {
+    this.equipPreference = pref;
+    this.audio.playClick();
+    this.saveGame();
+    this.onStateChange();
+  }
+
+  getSmartBuildProfile(): { label: string; weights: Record<StatKey, number>; topStats: string[] } {
+    const w: Record<StatKey, number> = {
+      physDmg: 3.4, fireDmg: 3.4, coldDmg: 3.4, lightDmg: 3.4,
+      attackSpeed: 3.0, critChance: 4.4, extraProj: 42, aoeScale: 2.2,
+      cooldownRed: 2.6, lifeLeech: 8.5, maxHp: 0.95, armor: 0.85,
+      eleResist: 2.3, lifeRegen: 3.2, lifeOnKill: 2.6, maxMana: 0.65,
+      manaRegen: 2.4, moveSpeed: 2.4, itemRarity: 1.4, vaalChargeRate: 1.5
+    };
+    const wingCounts = { deadeye: 0, juggernaut: 0, elementalist: 0 };
+    const statHits: Partial<Record<StatKey, number>> = {};
+
+    // 1. Analyze Allocated Passive Tree Upgrades
+    for (const pid of this.allocatedPassives) {
+      const node = PASSIVE_MAP[pid];
+      if (!node) continue;
+      if (node.wing === 'deadeye') wingCounts.deadeye += 1;
+      else if (node.wing === 'juggernaut') wingCounts.juggernaut += 1;
+      else if (node.wing === 'elementalist') wingCounts.elementalist += 1;
+      for (const k of Object.keys(node.stats) as StatKey[]) {
+        statHits[k] = (statHits[k] ?? 0) + (node.tier === 'keystone' ? 3 : node.tier === 'notable' ? 2 : 1);
+      }
+    }
+    for (const [k, cnt] of Object.entries(statHits) as [StatKey, number][]) {
+      w[k] *= 1 + Math.min(1.5, cnt * 0.16);
+    }
+    if (wingCounts.deadeye > 0) {
+      const m = 1 + Math.min(0.65, wingCounts.deadeye * 0.05);
+      w.physDmg *= m; w.attackSpeed *= m; w.critChance *= m; w.moveSpeed *= m; w.extraProj *= m;
+    }
+    if (wingCounts.juggernaut > 0) {
+      const m = 1 + Math.min(0.65, wingCounts.juggernaut * 0.05);
+      w.maxHp *= m; w.armor *= m; w.eleResist *= m; w.lifeRegen *= m; w.lifeLeech *= m; w.lifeOnKill *= m;
+    }
+    if (wingCounts.elementalist > 0) {
+      const m = 1 + Math.min(0.65, wingCounts.elementalist * 0.05);
+      w.fireDmg *= m; w.coldDmg *= m; w.lightDmg *= m; w.maxMana *= m; w.manaRegen *= m; w.cooldownRed *= m; w.aoeScale *= m;
+    }
+
+    // 2. Analyze Equipped Active Skills
+    for (const sid of this.equippedSkills) {
+      const sd = SKILLS[sid];
+      if (!sd) continue;
+      if (sd.element === 'fire') w.fireDmg *= 1.18;
+      else if (sd.element === 'cold') w.coldDmg *= 1.18;
+      else if (sd.element === 'light') w.lightDmg *= 1.18;
+      else if (sd.element === 'phys') w.physDmg *= 1.15;
+      if (sd.category === 'aoe' || sd.category === 'area') { w.aoeScale *= 1.16; w.cooldownRed *= 1.1; }
+      if (sd.category === 'spell' || sd.category === 'support') { w.manaRegen *= 1.14; w.cooldownRed *= 1.14; }
+    }
+
+    // 3. Apply Player Preference Override
+    const pref = this.equipPreference;
+    let label = 'Auto • Balanced';
+    if (pref === 'dps') {
+      label = 'DPS Focus';
+      (['physDmg', 'fireDmg', 'coldDmg', 'lightDmg', 'attackSpeed', 'critChance', 'extraProj'] as StatKey[]).forEach((k) => { w[k] *= 2.1; });
+      w.aoeScale *= 1.4; w.lifeLeech *= 1.4;
+    } else if (pref === 'tank') {
+      label = 'Tank & Sustain';
+      (['maxHp', 'armor', 'eleResist', 'lifeRegen', 'lifeLeech', 'lifeOnKill'] as StatKey[]).forEach((k) => { w[k] *= 2.3; });
+    } else if (pref === 'elemental') {
+      label = 'Elemental & Caster';
+      (['fireDmg', 'coldDmg', 'lightDmg', 'maxMana', 'manaRegen', 'cooldownRed', 'aoeScale'] as StatKey[]).forEach((k) => { w[k] *= 2.2; });
+    } else if (pref === 'speed_mf') {
+      label = 'Speed & Loot (MF)';
+      (['moveSpeed', 'itemRarity', 'attackSpeed', 'vaalChargeRate', 'extraProj'] as StatKey[]).forEach((k) => { w[k] *= 2.3; });
+    } else {
+      const topWing = (Object.entries(wingCounts) as [string, number][]).sort((a, b) => b[1] - a[1])[0];
+      if (topWing && topWing[1] >= 1) {
+        label = `Auto • ${topWing[0][0].toUpperCase()}${topWing[0].slice(1)}`;
+      }
+    }
+
+    const nice: Record<StatKey, string> = {
+      physDmg: 'Phys Dmg', fireDmg: 'Fire Dmg', coldDmg: 'Cold Dmg', lightDmg: 'Light Dmg',
+      attackSpeed: 'Atk Speed', critChance: 'Crit %', extraProj: '+Proj', aoeScale: 'AoE',
+      cooldownRed: 'CDR', lifeLeech: 'Leech', maxHp: 'Max Life', armor: 'Armour',
+      eleResist: 'Ele Res', lifeRegen: 'Life Regen', lifeOnKill: 'Life/Kill', maxMana: 'Max Mana',
+      manaRegen: 'Mana Regen', moveSpeed: 'Move Spd', itemRarity: 'Rarity %', vaalChargeRate: 'Vaal Rate'
+    };
+    const topStats = (Object.keys(w) as StatKey[])
+      .sort((a, b) => (b === 'extraProj' ? w[b] * 0.14 : w[b]) - (a === 'extraProj' ? w[a] * 0.14 : w[a]))
+      .slice(0, 3)
+      .map((k) => nice[k]);
+    return { label, weights: w, topStats };
+  }
+
+  scoreItemForBuild(item: EquipmentItem, weights?: Record<StatKey, number>): number {
+    const w = weights ?? this.getSmartBuildProfile().weights;
+    let score = item.level * 1.2 + (item.rarity === 'unique' ? 18 : item.rarity === 'rare' ? 8 : item.rarity === 'magic' ? 3 : 0);
+    score += item.implicit.value * (w[item.implicit.stat] ?? 1);
+    for (const a of item.affixes) score += a.value * (w[a.stat] ?? 1);
+    return score;
+  }
+
+  isSmartUpgrade(item: EquipmentItem): boolean {
+    const cur = this.equipped[item.slot];
+    if (!cur) return true;
+    const w = this.getSmartBuildProfile().weights;
+    return this.scoreItemForBuild(item, w) > this.scoreItemForBuild(cur, w) + 0.5;
+  }
+
+  equipBestGear(): { changed: number; profileLabel: string } {
+    const profile = this.getSmartBuildProfile();
+    const w = profile.weights;
+    let changed = 0;
+
+    for (const slot of ['weapon', 'armor', 'helm', 'boots', 'ring', 'amulet'] as EquipSlot[]) {
+      const cur = this.equipped[slot];
+      const curScore = cur ? this.scoreItemForBuild(cur, w) : -1;
+      let bestIdx = -1;
+      let bestScore = curScore;
+
+      for (let i = 0; i < this.inventory.length; i++) {
+        const cand = this.inventory[i];
+        if (cand.slot !== slot) continue;
+        const sc = this.scoreItemForBuild(cand, w);
+        if (sc > bestScore + 0.5) {
+          bestScore = sc;
+          bestIdx = i;
+        }
+      }
+
+      if (bestIdx !== -1) {
+        const [winner] = this.inventory.splice(bestIdx, 1);
+        if (cur) this.inventory.push(cur);
+        this.equipped[slot] = winner;
+        changed += 1;
+      }
+    }
+
+    if (changed > 0) {
+      this.recomputeStats();
+      this.audio.playLevelUp();
+      this.onToast(`✦ Equipped ${changed} best ${changed === 1 ? 'upgrade' : 'upgrades'} (${profile.label})!`, 'level');
+      this.saveGame();
+      this.onStateChange();
+    } else {
+      this.audio.playClick();
+      this.onToast(`✓ Already wearing best gear for ${profile.label}!`, 'level');
+    }
+    return { changed, profileLabel: profile.label };
   }
 
   unequipSlot(slot: EquipSlot) {
@@ -1605,7 +1847,7 @@ export class GameEngine {
   }
 
   applyPlayerAffliction(aff: PlayerAfflictionPayload) {
-    if (this.dead || this.pvpProtectTimer > 0) return;
+    if (this.dead || this.pvpProtectTimer > 0 || this.isGuiUntargetable) return;
     this.playerDebuffs[aff.kind] = Math.max(this.playerDebuffs[aff.kind], aff.duration);
     if (aff.kind === 'poison') {
       this.playerPoisonDps = Math.max(this.playerPoisonDps, aff.poisonDps ?? 6);
@@ -2817,7 +3059,7 @@ export class GameEngine {
   }
 
   private damagePlayer(raw: number) {
-    if (this.player.iFrames > 0 || this.pvpProtectTimer > 0 || this.dead) return;
+    if (this.player.iFrames > 0 || this.pvpProtectTimer > 0 || this.isGuiUntargetable || this.dead) return;
     const armorMit = this.stats.armor / (this.stats.armor + 110);
     const resMit = Math.min(0.65, this.stats.eleResist / 100);
     const aegisMult = this.hasBuff('aegis') ? 0.55 : 1;
@@ -2927,7 +3169,8 @@ export class GameEngine {
     }
     if (this.zoomDisplayTimer > 0) this.zoomDisplayTimer = Math.max(0, this.zoomDisplayTimer - dt);
 
-    if (!this.paused) this.update(dt);
+    // Keep the world running live even when a GUI is open (player becomes untargetable/untouchable!)
+    this.update(dt);
     this.render();
 
     this.hudEmitTimer += dt;
@@ -3089,7 +3332,7 @@ export class GameEngine {
       x: this.player.x, y: this.player.y, facing: this.player.facing,
       moving: Math.hypot(this.player.vx, this.player.vy) > 5,
       hp: Math.round(this.player.hp), maxHp: this.player.maxHp, level: this.level,
-      pvpProtected: this.pvpProtectTimer > 0, alive: !this.dead
+      pvpProtected: this.pvpProtectTimer > 0 || this.isGuiUntargetable, alive: !this.dead
     });
 
     for (const s of SKILL_ORDER) this.skillSlots[s].cooldown = Math.max(0, this.skillSlots[s].cooldown - dt);
@@ -3107,7 +3350,7 @@ export class GameEngine {
     (Object.keys(this.playerDebuffs) as PlayerDebuffKind[]).forEach((dk) => {
       if (this.playerDebuffs[dk] > 0) this.playerDebuffs[dk] = Math.max(0, this.playerDebuffs[dk] - dt);
     });
-    if (this.playerDebuffs.poison > 0 && !this.dead) {
+    if (this.playerDebuffs.poison > 0 && !this.dead && !this.isGuiUntargetable) {
       this.playerPoisonTick += dt;
       if (this.playerPoisonTick >= 0.5) {
         this.playerPoisonTick = 0;
@@ -3133,8 +3376,10 @@ export class GameEngine {
     const manaMultRegen = this.hasBuff('clarity') ? 3.0 : 1;
     this.player.mana = Math.min(this.player.maxMana, this.player.mana + this.stats.manaRegen * manaMultRegen * dt);
 
-    // Player movement with dust & smooth directional facing
-    if (this.player.dashTimer > 0) {
+    // Player movement with dust & smooth directional facing (disabled while any GUI is open)
+    if (this.isGuiUntargetable) {
+      this.player.vx = 0; this.player.vy = 0; this.player.anim = 0;
+    } else if (this.player.dashTimer > 0) {
       this.player.dashTimer -= dt;
       const res = this.resolveSolidMove(this.player.x, this.player.y, this.player.dashVx * dt, this.player.dashVy * dt, 5);
       this.player.x = res.x; this.player.y = res.y;
@@ -3174,8 +3419,10 @@ export class GameEngine {
       this.announceTerritory(curTid);
     }
 
-    if (this.mouse.downL) this.castSkillSlot(0);
-    if (this.mouse.downR && !this.getRemotePlayerAtWorld(this.mouse.wx, this.mouse.wy)) this.castSkillSlot(1);
+    if (!this.isGuiUntargetable) {
+      if (this.mouse.downL) this.castSkillSlot(0);
+      if (this.mouse.downR && !this.getRemotePlayerAtWorld(this.mouse.wx, this.mouse.wy)) this.castSkillSlot(1);
+    }
 
     // Vaal Tempest
     if (this.tempestTimer > 0) {
@@ -3321,12 +3568,30 @@ export class GameEngine {
             hit = true; break;
           }
         }
-        if (!hit && Math.hypot(this.player.x - pr.x, this.player.y - 6 - pr.y) <= 6 + pr.radius) {
+        if (!hit && !this.isGuiUntargetable && !pr.hitIds.has(-1) && Math.hypot(this.player.x - pr.x, this.player.y - 6 - pr.y) <= 6 + pr.radius) {
+          pr.hitIds.add(-1);
           this.damagePlayer(pr.damage);
           if (pr.affliction) this.applyPlayerAffliction(pr.affliction);
           hit = true;
         }
-        if (hit) this.projectiles.splice(i, 1);
+        // Co-op multi-player AoE / boss orb projectile hit check for remote players!
+        const isAoEOrb = pr.kind === 'spore' || pr.kind === 'void_orb';
+        if (this.net.online && (!hit || isAoEOrb)) {
+          const auth = this.isAreaAuthority(pr.x, pr.y, 400);
+          for (const rp of this.net.remotePlayers.values()) {
+            if (!rp.alive || rp.pvpProtected) continue;
+            const rKey = this.remoteHitKey(rp.id);
+            if (pr.hitIds.has(rKey)) continue;
+            if (Math.hypot(rp.x - pr.x, rp.y - 6 - pr.y) <= (isAoEOrb ? 12 : 8) + pr.radius) {
+              pr.hitIds.add(rKey);
+              rp.hitFlash = 0.16;
+              this.burstParticles(rp.x, rp.y - 6, pr.color, 5);
+              if (auth) this.net.broadcastBossHit(rp.id, 'Boss Projectile', pr.damage, pr.affliction);
+              if (!isAoEOrb) { hit = true; break; }
+            }
+          }
+        }
+        if (hit && !isAoEOrb) this.projectiles.splice(i, 1);
       }
     }
 
@@ -3345,9 +3610,21 @@ export class GameEngine {
         } else if (tg.kind === 'boss_nova' || tg.kind === 'meteor' || tg.kind === 'void_beam' || tg.kind === 'shrine_ring') {
           this.burstParticles(tg.x, tg.y, tg.color, tg.kind === 'void_beam' ? 24 : 20);
           this.addShake(0.18, 3.0);
-          if (tg.damage > 0 && Math.hypot(this.player.x - tg.x, this.player.y - tg.y) <= tg.radius) {
+          if (tg.damage > 0 && !this.isGuiUntargetable && Math.hypot(this.player.x - tg.x, this.player.y - tg.y) <= tg.radius) {
             this.damagePlayer(tg.damage);
             if (tg.affliction) this.applyPlayerAffliction(tg.affliction);
+          }
+          // Multi-player AoE telegraph hits ALL remote players inside the radius!
+          if (tg.damage > 0 && this.net.online) {
+            const auth = this.isAreaAuthority(tg.x, tg.y, 380);
+            for (const rp of this.net.remotePlayers.values()) {
+              if (!rp.alive || rp.pvpProtected) continue;
+              if (Math.hypot(rp.x - tg.x, rp.y - tg.y) <= tg.radius) {
+                rp.hitFlash = 0.16;
+                this.burstParticles(rp.x, rp.y - 6, tg.color, 6);
+                if (auth) this.net.broadcastBossHit(rp.id, 'Boss AoE', tg.damage, tg.affliction);
+              }
+            }
           }
         }
         this.telegraphs.splice(i, 1);
@@ -3403,7 +3680,7 @@ export class GameEngine {
 
     // Cursed Dread Ambush Zones & fear vignette timer
     if (this.dreadPulseTimer > 0) this.dreadPulseTimer = Math.max(0, this.dreadPulseTimer - dt);
-    if (this.world.dreadZones) {
+    if (this.world.dreadZones && !this.isGuiUntargetable) {
       for (const z of this.world.dreadZones) {
         if (z.triggered) continue;
         if (Math.abs(z.x - this.player.x) < z.radius && Math.abs(z.y - this.player.y) < z.radius) {
@@ -3439,7 +3716,7 @@ export class GameEngine {
 
       const d = Math.hypot(this.player.x - e.x, this.player.y - e.y);
       if (d > 420) continue;
-      if (e.stealthCloak && !e.ghostAlerted && d < 125) {
+      if (e.stealthCloak && !e.ghostAlerted && !this.isGuiUntargetable && d < 125) {
         e.ghostAlerted = true;
         e.aggroRange = 285;
         this.audio.playHorrorShriek();
@@ -3454,8 +3731,13 @@ export class GameEngine {
       const spd = e.speed * (e.chillTimer > 0 ? 0.65 : 1);
       e.attackTimer = Math.max(0, e.attackTimer - dt);
 
-      if (d < e.aggroRange) {
-        const ang = Math.atan2(this.player.y - e.y, this.player.x - e.x);
+      const bossCtx = e.behavior === 'boss' ? this.getBossCombatTargets(e) : null;
+      const bossActive = !!(bossCtx && bossCtx.primary);
+
+      if (bossActive || (!this.isGuiUntargetable && d < e.aggroRange)) {
+        const ang = bossActive
+          ? Math.atan2(bossCtx!.primary!.y - e.y, bossCtx!.primary!.x - e.x)
+          : Math.atan2(this.player.y - e.y, this.player.x - e.x);
         e.facing = Math.cos(ang) < 0 ? -1 : 1;
 
         if (e.behavior === 'ranged' || e.behavior === 'caster') {
@@ -3476,20 +3758,33 @@ export class GameEngine {
               hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0
             });
           }
-        } else if (e.behavior === 'boss') {
+        } else if (e.behavior === 'boss' && bossCtx && bossCtx.primary) {
           const isVoidBoss = this.world.id === 'void_sanctum' || e.archetype === 'boss_azathul';
           const isElite = e.rarity === 'elite_boss';
           const enraged = e.hp < e.maxHp * 0.5;
           const bossSpd = spd * (enraged ? 1.21 : 1);
+          const focus = bossCtx.primary;
+          const focusDist = focus.dist;
+          const activeFighters = bossCtx.targets.filter((t) => t.dist <= 300);
+          const focusList = bossCtx.isEqualRange ? bossCtx.tied : [focus];
 
-          if (d > e.attackRange + 14) {
+          if (focusDist > e.attackRange + 14) {
             const res = this.resolveSolidMove(e.x, e.y, Math.cos(ang) * bossSpd * dt, Math.sin(ang) * bossSpd * dt, e.radius * 0.6);
             e.x = res.x; e.y = res.y;
           } else if (e.attackTimer <= 0) {
             e.attackTimer = e.attackCooldown * (enraged ? 0.8 : 1);
-            this.damagePlayer(e.damage);
-            if (Math.random() < 0.495) {
-              this.applyPlayerAffliction(this.pickBossMeleeAffliction(e));
+            if (bossCtx.isEqualRange) {
+              // 2+ players at equal range: simultaneous randomized dual strike hitting BOTH!
+              for (const t of bossCtx.targets) {
+                if (bossCtx.tied.includes(t) || t.dist <= e.attackRange + 26) {
+                  const aff = Math.random() < 0.495 ? this.pickBossMeleeAffliction(e) : undefined;
+                  this.applyBossHitToTarget(t, e.name, e.damage, bossCtx.isAuthority, aff);
+                }
+              }
+              this.spawnFloat(e.x, e.y - 26, 'DUAL STRIKE!', '#fb7185', 1.15);
+            } else {
+              const aff = Math.random() < 0.495 ? this.pickBossMeleeAffliction(e) : undefined;
+              this.applyBossHitToTarget(focus, e.name, e.damage, bossCtx.isAuthority, aff);
             }
           }
           e.bossPhaseTimer = (e.bossPhaseTimer ?? 3.5) - dt;
@@ -3503,7 +3798,7 @@ export class GameEngine {
             const poisonDps = Math.max(3, Math.round(e.damage * 0.215));
 
             if (e.bossPattern === 0) {
-              // 0: Spiral Venom / Frost Barrage (Poison or Slowness)
+              // 0: Spiral Venom / Frost Barrage (hits all players in 360° AoE path!)
               const cnt = isVoidBoss ? 16 : isElite ? 12 : 7;
               const aff: PlayerAfflictionPayload = e.archetype === 'boss_malakor'
                 ? { kind: 'slowness', duration: 4.0 }
@@ -3521,9 +3816,11 @@ export class GameEngine {
               }
               this.spawnFloat(e.x, e.y - 24, aff.kind === 'poison' ? 'VENOM SPIRAL!' : 'FROST BARRAGE!', col, 1.05);
             } else if (e.bossPattern === 1) {
-              // 1: Shadow-Shroud Blindness Nova
+              // 1: Shadow-Shroud Blindness Nova on EVERY player in focusList (+ boss center)
               const r = isVoidBoss ? 52 : isElite ? 43 : 34;
-              for (const [tx, ty] of [[this.player.x, this.player.y], [e.x, e.y]]) {
+              const spots: [number, number][] = [[e.x, e.y]];
+              for (const ft of focusList) spots.push([ft.x, ft.y]);
+              for (const [tx, ty] of spots) {
                 this.telegraphs.push({
                   id: this.nextEntityId++, kind: 'boss_nova', x: tx, y: ty,
                   radius: r, timer: 0, duration: enraged ? 0.9 : 1.08, color: '#94a3b8',
@@ -3531,20 +3828,21 @@ export class GameEngine {
                   affliction: { kind: 'blindness', duration: 3.5 }
                 });
               }
-              this.spawnFloat(e.x, e.y - 24, 'SHADOW SHROUD!', '#cbd5e1', 1.05);
+              this.spawnFloat(e.x, e.y - 24, bossCtx.isEqualRange ? 'DUAL SHADOW SHROUD!' : 'SHADOW SHROUD!', '#cbd5e1', 1.05);
             } else if (e.bossPattern === 2) {
-              // 2: Toxic Meteor Storm (Nausea / Slowness)
+              // 2: Toxic Meteor Storm distributed across ALL active fighters!
               const mCount = isVoidBoss ? 6 : isElite ? 4 : 3;
-              const leadX = this.player.vx * 0.35;
-              const leadY = this.player.vy * 0.35;
               for (let m = 0; m < mCount; m++) {
+                const tgt = activeFighters.length > 0 ? activeFighters[m % activeFighters.length] : focus;
+                const leadX = tgt.vx * 0.35;
+                const leadY = tgt.vy * 0.35;
                 const aff: PlayerAfflictionPayload = m % 2 === 0
                   ? { kind: 'nausea', duration: 4.0 }
                   : { kind: 'slowness', duration: 4.0 };
                 this.telegraphs.push({
                   id: this.nextEntityId++, kind: 'meteor',
-                  x: this.player.x + leadX + (Math.random() - 0.5) * 110,
-                  y: this.player.y + leadY + (Math.random() - 0.5) * 110,
+                  x: tgt.x + leadX + (Math.random() - 0.5) * 110,
+                  y: tgt.y + leadY + (Math.random() - 0.5) * 110,
                   radius: 27, timer: 0, duration: 0.88 + m * 0.17, color: aff.kind === 'nausea' ? '#86efac' : '#7dd3fc',
                   damage: Math.round(e.damage * 1.1), fromPlayer: false,
                   affliction: aff
@@ -3552,27 +3850,31 @@ export class GameEngine {
               }
               this.spawnFloat(e.x, e.y - 24, 'PLAGUE METEORS!', '#86efac', 1.05);
             } else if (e.bossPattern === 3) {
-              // 3: Arcane Suppression Pulse (2.0s Skill SILENCE!)
-              this.telegraphs.push({
-                id: this.nextEntityId++, kind: 'void_beam', x: this.player.x, y: this.player.y,
-                radius: isVoidBoss ? 50 : 40, timer: 0, duration: enraged ? 0.86 : 1.01, color: '#e879f9',
-                damage: Math.round(e.damage * 1.035), fromPlayer: false,
-                affliction: { kind: 'silenced', duration: 2.0 }
-              });
-              this.spawnFloat(e.x, e.y - 24, 'SILENCE PULSE!', '#e879f9', 1.1);
-            } else if (e.bossPattern === 4) {
-              // 4: Hemomancy Curse Wave (No Healing 5.0s)
-              const cnt = isVoidBoss ? 8 : isElite ? 6 : 4;
-              const baseA = Math.atan2(this.player.y - e.y, this.player.x - e.x);
-              for (let k = 0; k < cnt; k++) {
-                const a = baseA + (k - (cnt - 1) / 2) * 0.2;
-                this.projectiles.push({
-                  id: this.nextEntityId++, fromPlayer: false, kind: 'void_orb',
-                  x: e.x, y: e.y - 8, vx: Math.cos(a) * 130, vy: Math.sin(a) * 130,
-                  damage: Math.round(e.damage * 0.855), crit: false, life: 2.0, maxLife: 2.0, radius: 5, color: '#fb7185',
-                  hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0,
-                  affliction: { kind: 'no_healing', duration: 5.0 }
+              // 3: Arcane Suppression Pulse (2.0s Silence on focusList / both tied players!)
+              for (const ft of focusList) {
+                this.telegraphs.push({
+                  id: this.nextEntityId++, kind: 'void_beam', x: ft.x, y: ft.y,
+                  radius: isVoidBoss ? 50 : 40, timer: 0, duration: enraged ? 0.86 : 1.01, color: '#e879f9',
+                  damage: Math.round(e.damage * 1.035), fromPlayer: false,
+                  affliction: { kind: 'silenced', duration: 2.0 }
                 });
+              }
+              this.spawnFloat(e.x, e.y - 24, bossCtx.isEqualRange ? 'DUAL SILENCE!' : 'SILENCE PULSE!', '#e879f9', 1.1);
+            } else if (e.bossPattern === 4) {
+              // 4: Hemomancy Curse Wave aimed at EVERY player in focusList (both if tied!)
+              const cnt = isVoidBoss ? 8 : isElite ? 6 : 4;
+              for (const ft of focusList) {
+                const baseA = Math.atan2(ft.y - e.y, ft.x - e.x);
+                for (let k = 0; k < cnt; k++) {
+                  const a = baseA + (k - (cnt - 1) / 2) * 0.2;
+                  this.projectiles.push({
+                    id: this.nextEntityId++, fromPlayer: false, kind: 'void_orb',
+                    x: e.x, y: e.y - 8, vx: Math.cos(a) * 130, vy: Math.sin(a) * 130,
+                    damage: Math.round(e.damage * 0.855), crit: false, life: 2.0, maxLife: 2.0, radius: 5, color: '#fb7185',
+                    hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0,
+                    affliction: { kind: 'no_healing', duration: 5.0 }
+                  });
+                }
               }
               this.telegraphs.push({
                 id: this.nextEntityId++, kind: 'boss_nova', x: e.x, y: e.y,
@@ -3582,22 +3884,24 @@ export class GameEngine {
               });
               this.spawnFloat(e.x, e.y - 24, 'CURSE: NO HEAL!', '#fb7185', 1.05);
             } else if (e.bossPattern === 5) {
-              // 5: Phantom Blink Ambush & Concussive Slam (Dizziness — reversed controls!)
+              // 5: Phantom Blink Ambush & Concussive Slam (hits all players in slam AoE, dual slam if tied!)
               this.burstParticles(e.x, e.y - 6, bCol, 14);
               const bAng = Math.random() * Math.PI * 2;
-              const tx = this.player.x + Math.cos(bAng) * 34;
-              const ty = this.player.y + Math.sin(bAng) * 34;
+              const tx = focus.x + Math.cos(bAng) * 34;
+              const ty = focus.y + Math.sin(bAng) * 34;
               if (isTileWalkable(this.world, Math.floor(tx / 16), Math.floor(ty / 16))) {
                 e.x = tx; e.y = ty;
               }
               this.burstParticles(e.x, e.y - 6, '#fde047', 16);
-              this.telegraphs.push({
-                id: this.nextEntityId++, kind: 'boss_nova', x: this.player.x, y: this.player.y,
-                radius: isVoidBoss ? 45 : 36, timer: 0, duration: 0.88, color: '#fde047',
-                damage: Math.round(e.damage * 1.215), fromPlayer: false,
-                affliction: { kind: 'dizziness', duration: 3.0 }
-              });
-              this.spawnFloat(e.x, e.y - 24, 'PHANTOM SLAM!', '#fde047', 1.1);
+              for (const ft of focusList) {
+                this.telegraphs.push({
+                  id: this.nextEntityId++, kind: 'boss_nova', x: ft.x, y: ft.y,
+                  radius: isVoidBoss ? 45 : 36, timer: 0, duration: 0.88, color: '#fde047',
+                  damage: Math.round(e.damage * 1.215), fromPlayer: false,
+                  affliction: { kind: 'dizziness', duration: 3.0 }
+                });
+              }
+              this.spawnFloat(e.x, e.y - 24, bossCtx.isEqualRange ? 'DUAL SLAM!' : 'PHANTOM SLAM!', '#fde047', 1.1);
             } else if (e.bossPattern === 6) {
               // 6: Sweeping Void Laser Cross (4-arm Elite / 8-arm Void Boss!)
               const arms = isVoidBoss ? 8 : 4;
@@ -4306,11 +4610,13 @@ export class GameEngine {
           ctx.lineWidth = 2;
           ctx.beginPath(); ctx.ellipse(dx, dy - 9, 10, 12, 0, 0, Math.PI * 2); ctx.stroke();
         }
-        if (this.pvpProtectTimer > 0) {
-          ctx.strokeStyle = 'rgba(90, 230, 255, 0.85)';
-          ctx.lineWidth = 1.5;
-          ctx.beginPath(); ctx.arc(dx, dy - 10, 14, 0, Math.PI * 2); ctx.stroke();
+        if (this.pvpProtectTimer > 0 || this.isGuiUntargetable) {
+          const pulse = 0.72 + Math.sin(this.time * 6) * 0.22;
+          ctx.strokeStyle = this.isGuiUntargetable ? `rgba(56, 189, 248, ${pulse.toFixed(2)})` : 'rgba(90, 230, 255, 0.85)';
+          ctx.lineWidth = this.isGuiUntargetable ? 2.2 : 1.5;
+          ctx.beginPath(); ctx.arc(dx, dy - 10, this.isGuiUntargetable ? 15 + Math.sin(this.time * 4) * 1.2 : 14, 0, Math.PI * 2); ctx.stroke();
         }
+        if (this.isGuiUntargetable) ctx.globalAlpha = 0.72;
         if (this.player.hitFlash > 0) ctx.filter = 'brightness(2.4)';
         ctx.translate(dx, dy);
         ctx.transform(recoil, 0, lean, breathY, 0, 0);
@@ -4586,6 +4892,10 @@ export class GameEngine {
     if (!this.world.worldHazards) return;
     for (const h of this.world.worldHazards) {
       if (Math.abs(h.x - this.player.x) > 320 || Math.abs(h.y - this.player.y) > 320) continue;
+      if (this.isGuiUntargetable) {
+        h.active = false; h.charge = 0;
+        continue;
+      }
       if (h.cooldown > 0) {
         h.cooldown = Math.max(0, h.cooldown - dt);
         h.active = false; h.charge = 0;
@@ -4981,7 +5291,7 @@ export class GameEngine {
   }
 
   private updateAfkSystem(dt: number) {
-    if (!this.started || this.dead || this.paused) return;
+    if (!this.started || this.dead || this.isGuiUntargetable) return;
 
     if (!this.afkEvent) {
       this.afkTimer += dt;
@@ -5297,7 +5607,7 @@ export class GameEngine {
     }
 
     // Untriggered Cursed Dread Ambush Zones (pulsing crimson-violet skull dots)
-    if (this.world.dreadZones) {
+    if (this.world.dreadZones && !this.isGuiUntargetable) {
       mc.fillStyle = Math.sin(this.time * 5) > 0 ? '#f43f5e' : '#c084fc';
       for (const z of this.world.dreadZones) {
         if (z.triggered) continue;
@@ -5393,6 +5703,14 @@ export class GameEngine {
 
     // Live Right-Side Status Icons (hover refreshes countdown every frame!)
     const statusIcons: StatusIconInfo[] = [];
+    if (this.isGuiUntargetable) {
+      statusIcons.push({
+        id: 'gui_untargetable', icon: '🛡', label: 'GUI Safe',
+        remainingSec: 1, color: '#38bdf8',
+        tooltipTitle: 'Untargetable (GUI Open)',
+        tooltipBody: 'The world continues running live while you are completely untouchable until you close the GUI.'
+      });
+    }
     if (this.pvpProtectTimer > 0) {
       statusIcons.push({
         id: 'pvp_shield', icon: '🛡', label: `${Math.ceil(this.pvpProtectTimer)}s`,

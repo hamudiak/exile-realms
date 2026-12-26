@@ -646,6 +646,8 @@ export interface ComputedStats {
   aoeScale: number; cooldownRed: number; lifeLeech: number; vaalChargeRate: number;
 }
 
+export type EquipPreference = 'auto' | 'dps' | 'tank' | 'elemental' | 'speed_mf';
+
 export interface SaveData {
   level: number;
   xp: number;
@@ -657,6 +659,7 @@ export interface SaveData {
   gemStash: SupportGemId[];
   skillGems: Record<SkillId, SupportGemId[]>;
   equippedSkills?: SkillId[];
+  equipPreference?: EquipPreference;
   summonLevels: Partial<Record<SummonSkillId, number>>;
   equippedSummons: (SummonSkillId | null)[];
   quests: Record<string, QuestProgressState>;

@@ -1,11 +1,12 @@
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { TEAM_COLORS } from './mapCatalog';
 import { supabase } from './supabase';
-import { CurrencyType, EquipmentItem, MapId, RemotePlayer, ServerWorldState, SocialRequest, TradeOffer } from './types';
+import { CurrencyType, EquipmentItem, MapId, PlayerAfflictionPayload, RemotePlayer, ServerWorldState, SocialRequest, TradeOffer } from './types';
 
 export interface NetCallbacks {
   onToast: (msg: string, cls?: string) => void;
   onPvpHitReceived: (fromId: string, fromName: string, damage: number, mutual: boolean) => void;
+  onBossHitReceived: (bossName: string, damage: number, affliction?: PlayerAfflictionPayload) => void;
   onEnemyFlagWarning: (fromId: string, fromName: string, teamFlagged: boolean) => void;
   onSocialRequest: (req: SocialRequest) => void;
   onFriendAccepted: (peerId: string, peerName: string) => void;
@@ -231,6 +232,11 @@ export class NetManager {
       this.cb.onPvpHitReceived(payload.fromId, payload.fromName, payload.damage, !!payload.mutual);
     });
 
+    ch.on('broadcast', { event: 'boss_hit' }, ({ payload }) => {
+      if (!payload || payload.toId !== this.userId) return;
+      this.cb.onBossHitReceived(payload.bossName || 'Boss', payload.damage || 0, payload.affliction);
+    });
+
     ch.on('broadcast', { event: 'trade_upd' }, ({ payload }) => {
       if (!payload || payload.toId !== this.userId) return;
       this.cb.onTradeUpdate(payload.tradeId, payload.offer);
@@ -448,6 +454,15 @@ export class NetManager {
         damage,
         mutual: this.isMutualEnemy(toId)
       }
+    }).catch(() => {});
+  }
+
+  broadcastBossHit(toId: string, bossName: string, damage: number, affliction?: PlayerAfflictionPayload) {
+    if (!this.channel || !this.online || !toId || toId === this.userId) return;
+    this.channel.send({
+      type: 'broadcast',
+      event: 'boss_hit',
+      payload: { toId, bossName, damage, affliction }
     }).catch(() => {});
   }
 
