@@ -77,16 +77,32 @@ export class GameUI {
       setTimeout(() => b.classList.add('hidden'), 1050);
     };
 
-    // Detect Password Recovery redirect from Supabase email link
-    supabase.auth.onAuthStateChange((event) => {
+    // Detect Password Recovery or Email Confirmation redirect from Supabase email link
+    let handledAutoLogin = false;
+    const autoEnterFromSession = async (session: { user: { id: string; email?: string; user_metadata?: { username?: string } }; access_token: string }) => {
+      if (handledAutoLogin || this.engine.started) return;
+      handledAutoLogin = true;
+      if (window.location.hash) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+      this.setAuthMsg('Email confirmed! Entering Exile Realms...', true);
+      const fallbackName = session.user.user_metadata?.username || session.user.email?.split('@')[0] || 'Exile';
+      await this.enterGameOnline(session.user.id, fallbackName, session.access_token);
+    };
+
+    supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'PASSWORD_RECOVERY') {
         this.showAuthForm('newpw');
+      } else if (event === 'SIGNED_IN' && session && !window.location.hash.includes('type=recovery')) {
+        autoEnterFromSession(session);
       }
     });
-    // Check existing session automatically
     supabase.auth.getSession().then(({ data }) => {
-      if (data.session && window.location.hash.includes('type=recovery')) {
+      if (!data.session) return;
+      if (window.location.hash.includes('type=recovery')) {
         this.showAuthForm('newpw');
+      } else if (window.location.hash.includes('access_token=') || window.location.hash.includes('type=signup')) {
+        autoEnterFromSession(data.session);
       }
     });
   }

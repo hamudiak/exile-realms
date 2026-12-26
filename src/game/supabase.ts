@@ -3,6 +3,10 @@ import { SaveData, WorldDropPayloadItem } from './types';
 
 export const SUPABASE_URL = 'https://muauaahwjhazumiarfkm.supabase.co';
 export const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_dALdfyZOiNG4-h_mM0xOcw_0G2Srdpw';
+export const SITE_URL =
+  window.location.hostname === 'localhost'
+    ? window.location.origin + window.location.pathname
+    : 'https://hamudiak.github.io/exile-realms/';
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
   auth: {
@@ -55,7 +59,7 @@ export async function signUpAccount(
   const { data, error } = await supabase.auth.signUp({
     email: mail,
     password,
-    options: { data: { username: uname } }
+    options: { data: { username: uname }, emailRedirectTo: SITE_URL }
   });
 
   if (error) return { session: null, needsConfirm: false, error: error.message };
@@ -109,8 +113,7 @@ export async function signInAccount(
 }
 
 export async function sendPasswordResetEmail(email: string): Promise<{ ok: boolean; error?: string }> {
-  const redirectTo = window.location.origin + window.location.pathname;
-  const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), { redirectTo });
+  const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), { redirectTo: SITE_URL });
   if (error) return { ok: false, error: error.message };
   return { ok: true };
 }
