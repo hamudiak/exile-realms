@@ -53,7 +53,7 @@ export const DRAGONS: Record<DragonId, DragonDef> = {
     glowColor: '#ff7a18',
     styleTag: 'OBSIDIAN • VOLCANIC • APEX',
     description:
-      'Armored volcanic drake cracked with molten magma veins and a spiked lava tail. Flies over water, evades ground-only melee units, and moves at 1.5× speed.',
+      'Armored volcanic drake cracked with molten magma veins and a spiked lava tail. Flies over all obstacles & water, evades ground-only melee units, and moves at 1.5× speed.',
     skill1: {
       id: 'fire_charge',
       name: 'Fire Charge',
@@ -97,7 +97,7 @@ export const DRAGONS: Record<DragonId, DragonDef> = {
     glowColor: '#facc15',
     styleTag: 'SOLAR • EMBER • SCORCHER',
     description:
-      'Blazing winged wyrm fringed with living golden fire and a flame-tufted tail. Flies over water, avoids ground melee units, and moves at 1.5× speed.',
+      'Blazing winged wyrm fringed with living golden fire and a flame-tufted tail. Flies over all obstacles & water, avoids ground melee units, and moves at 1.5× speed.',
     skill1: {
       id: 'solar_blaze',
       name: 'Solar Blaze',
@@ -141,7 +141,7 @@ export const DRAGONS: Record<DragonId, DragonDef> = {
     glowColor: '#67e8f9',
     styleTag: 'LEVIATHAN • FROST • STORM',
     description:
-      'Midnight-navy serpentine dragon crowned with luminous icy-cyan fins and glowing eyes. Flies over water, avoids ground melee units, and moves at 1.5× speed.',
+      'Midnight-navy serpentine dragon crowned with luminous icy-cyan fins and glowing eyes. Flies over all obstacles & water, avoids ground melee units, and moves at 1.5× speed.',
     skill1: {
       id: 'frost_torrent',
       name: 'Abyssal Frost Torrent',

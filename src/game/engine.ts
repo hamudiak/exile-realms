@@ -2042,11 +2042,48 @@ export class GameEngine {
     this.onStateChange();
   }
 
+  private ensureSafeDismountPosition() {
+    const ts = this.world.tileSize;
+    const isClear = (wx: number, wy: number) => {
+      if (!isTileWalkable(this.world, Math.floor(wx / ts), Math.floor(wy / ts), false)) return false;
+      for (const p of this.world.props) {
+        if (!p.solid) continue;
+        if (Math.abs(p.x - wx) > 48 || Math.abs(p.y - wy) > 48) continue;
+        if (Math.hypot(p.x - wx, p.y - wy) < p.radius + 5) return false;
+      }
+      return true;
+    };
+    if (isClear(this.player.x, this.player.y)) return;
+    const tx = Math.floor(this.player.x / ts);
+    const ty = Math.floor(this.player.y / ts);
+    for (let r = 1; r <= 28; r++) {
+      for (let a = 0; a < 24; a++) {
+        const ang = (a / 24) * Math.PI * 2;
+        const ntx = tx + Math.round(Math.cos(ang) * r);
+        const nty = ty + Math.round(Math.sin(ang) * r);
+        const wx = ntx * ts + 8;
+        const wy = nty * ts + 8;
+        if (isClear(wx, wy)) {
+          this.player.x = wx;
+          this.player.y = wy;
+          return;
+        }
+      }
+    }
+    this.player.x = this.world.spawnX;
+    this.player.y = this.world.spawnY;
+  }
+
   unequipMount() {
     if (!this.equippedMountId) return;
+    const wasMounted = this.isMounted;
     this.isMounted = false;
     this.dragonBreathState = null;
     this.equippedMountId = null;
+    if (wasMounted) {
+      this.ensureSafeDismountPosition();
+      this.flushDragonPos(true);
+    }
     this.recomputeStats();
     this.audio.playClick();
     this.saveGame();
@@ -2069,25 +2106,9 @@ export class GameEngine {
       this.audio.playBossRoar();
       this.burstParticles(this.player.x, this.player.y - 10, DRAGONS[m.dragonId].glowColor, 26);
       this.addShake(0.22, 2.8);
-      this.onToast(`🐉 Mounted ${m.name} (Lv.${m.level})! ${ds.flySpeedMult}× Flight Speed • Flies over water • Ground units cannot hit you!`, 'unique');
+      this.onToast(`🐉 Mounted ${m.name} (Lv.${m.level})! ${ds.flySpeedMult}× Flight Speed • Flies over all obstacles & water • Ground units cannot hit you!`, 'unique');
     } else {
-      const tx = Math.floor(this.player.x / 16), ty = Math.floor(this.player.y / 16);
-      if (!isTileWalkable(this.world, tx, ty, false)) {
-        for (let r = 1; r <= 12; r++) {
-          let found = false;
-          for (let a = 0; a < 12; a++) {
-            const ang = (a / 12) * Math.PI * 2;
-            const ntx = tx + Math.round(Math.cos(ang) * r);
-            const nty = ty + Math.round(Math.sin(ang) * r);
-            if (isTileWalkable(this.world, ntx, nty, false)) {
-              this.player.x = ntx * 16 + 8;
-              this.player.y = nty * 16 + 8;
-              found = true; break;
-            }
-          }
-          if (found) break;
-        }
-      }
+      this.ensureSafeDismountPosition();
       this.audio.playClick();
       this.onToast(`Dismounted ${m.name}.`);
     }
@@ -6219,7 +6240,7 @@ export class GameEngine {
       this.player.vx = 0; this.player.vy = 0; this.player.anim = 0;
     } else if (this.player.dashTimer > 0) {
       this.player.dashTimer -= dt;
-      const res = this.resolveSolidMove(this.player.x, this.player.y, this.player.dashVx * dt, this.player.dashVy * dt, 5);
+      const res = this.resolveSolidMove(this.player.x, this.player.y, this.player.dashVx * dt, this.player.dashVy * dt, 5, this.isMounted);
       this.player.x = res.x; this.player.y = res.y;
       if (Math.hypot(this.player.dashVx, this.player.dashVy) > 2) {
         this.playerMoveAngle = Math.atan2(this.player.dashVy, this.player.dashVx);
@@ -7749,7 +7770,7 @@ export class GameEngine {
       const cullPad = rp.mountedDragonId ? 96 : 40;
       if (!rp.alive || rp.x < cx - cullPad || rp.x > cx + this.logicalW + cullPad || rp.y < cy - cullPad || rp.y > cy + this.logicalH + cullPad) continue;
       drawList.push({
-        y: rp.y,
+        y: rp.mountedDragonId ? rp.y + 10000 : rp.y,
         draw: () => {
           const walkFrame = rp.moving ? Math.floor(rp.anim) % 4 : 0;
           const spr = this.sprites.hero[rp.facing][walkFrame];
@@ -7812,7 +7833,7 @@ export class GameEngine {
 
     // Alive Hero (breathing scale + directional lean + 4-frame stride + bow recoil + team/shield outline!)
     drawList.push({
-      y: this.player.y,
+      y: this.isMounted && this.getEquippedMount() ? this.player.y + 10000 : this.player.y,
       draw: () => {
         for (const a of this.afterimages) {
           const spr = this.sprites.hero[a.facing][0];

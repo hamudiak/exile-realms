@@ -1073,8 +1073,8 @@ export function generateWorld(
 
 export function isTileWalkable(world: WorldMap, tx: number, ty: number, flying = false): boolean {
   if (tx < 0 || ty < 0 || tx >= world.width || ty >= world.height) return false;
+  if (flying) return tx >= 2 && ty >= 2 && tx < world.width - 2 && ty < world.height - 2;
   const t = world.tiles[ty * world.width + tx];
-  if (flying) return t !== 'cliff';
   return t !== 'water' && t !== 'cliff';
 }
 
