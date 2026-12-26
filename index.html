@@ -40,6 +40,15 @@
         <span id="void-banner-text">VOID BREACH OPEN</span>
       </div>
 
+      <!-- Ultra Mythical Boss Global Warning Banner -->
+      <div id="ultra-boss-banner" class="hidden">
+        <span class="ub-flame">🔥</span>
+        <div class="ub-text">
+          <div class="ub-title" id="ub-title">ULTRA MYTHICAL BOSS SPAWNED</div>
+          <div class="ub-sub" id="ub-sub">Check flashing volcanic beacon on minimap • 100% Crypton (50–200)!</div>
+        </div>
+      </div>
+
       <!-- Trade Successful Fading Banner -->
       <div id="trade-success-banner" class="hidden">Trade Successful</div>
 
@@ -121,11 +130,13 @@
         <div id="hud-topright">
           <div class="hud-buttons">
             <button class="hud-btn" id="btn-bag" data-tip-title="Inventory & Crafting (B)" data-tip-body="Unlimited backpack! Equip items, filter by rarity, salvage gear, or craft with Currency Orbs."><span>🎒</span><span class="hb-key">B</span></button>
-            <button class="hud-btn" id="btn-tree" data-tip-title="Passive Skill Tree (T)" data-tip-body="1,100+ upgrades across 3 massive constellation wings, Cluster Wheels & outer Keystones."><span>✦</span><span class="hb-key">T</span><span class="hb-badge hidden" id="tree-badge">0</span></button>
+            <button class="hud-btn" id="btn-tree" data-tip-title="Passive Skill Tree (T)" data-tip-body="1,271 upgrades across 3 combat wings + 100 Dragonrider / Ridables nodes, Cluster Wheels & outer Keystones."><span>✦</span><span class="hb-key">T</span><span class="hb-badge hidden" id="tree-badge">0</span></button>
             <button class="hud-btn" id="btn-gems" data-tip-title="Support Gems (G)" data-tip-body="Link Support Gems to your active combat skills."><span>◆</span><span class="hb-key">G</span></button>
             <button class="hud-btn" id="btn-summons" data-tip-title="Summons & Legions (U)" data-tip-body="8 earnable Summoning Races dropped by Bosses (10% / 20%). Keys 4–7."><span>♛</span><span class="hb-key">U</span><span class="hb-badge hidden" id="summon-badge" style="background:#7c3aed">0</span></button>
             <button class="hud-btn" id="btn-quests" data-tip-title="Quest Log (J)" data-tip-body="Track and claim quest rewards."><span>📜</span><span class="hb-key">J</span><span class="hb-badge hidden" id="quest-badge" style="background:#059669">0</span></button>
             <button class="hud-btn" id="btn-map" data-tip-title="Atlas Maps — 180 Realms (M)" data-tip-body="Explore 179 Atlas maps across 10 Sagas plus the scaling Co-op Void Sanctum! Search, filter & open Void Breaches with 100 Void Shards."><span>🗺</span><span class="hb-key">M</span></button>
+            <button class="hud-btn shop-hud-btn" id="btn-shop" data-tip-title="Mythical Crypton Shop (P)" data-tip-body="Spend volcanic Crypton (100% drop: 50–200 from Ultra Mythical Bosses) on Ridable Dragons, Lv.1–10 Upgrades, Mythic Skills & Gear!"><span>🔥</span><span class="hb-key">P</span></button>
+            <button class="hud-btn ride-hud-btn" id="btn-ride" data-tip-title="Mount / Dismount Dragon (H)" data-tip-body="Fly over water at 1.5× speed! Ground-only melee units cannot hit you. Replaces LMB & RMB/Q with Dragon Skills."><span>🐉</span><span class="hb-key">H</span></button>
             <button class="hud-btn" id="btn-audio" data-tip-title="Toggle Audio (N)" data-tip-body="Mute/unmute ambient music, boss themes & SFX."><span>🔊</span><span class="hb-key">N</span></button>
             <button class="hud-btn" id="btn-guide" data-tip-title="UI Guide / Tour" data-tip-body="Show labeled explanations over the HUD."><span>?</span><span class="hb-key">UI</span></button>
             <button class="hud-btn mobile-only-btn hidden" id="btn-fullscreen" data-tip-title="Fullscreen Mode" data-tip-body="Enter or exit fullscreen mode on mobile/tablet."><span>⛶</span><span class="hb-key" id="fs-key-lbl">FS</span></button>
@@ -188,6 +199,7 @@
             <button class="touch-btn" id="tb-dash">DASH</button>
             <button class="touch-btn" id="tb-rain">RAIN</button>
             <button class="touch-btn" id="tb-vaal">VAAL</button>
+            <button class="touch-btn touch-ride-btn" id="tb-ride">🐉</button>
             <button class="touch-btn" id="tb-interact">USE</button>
           </div>
         </div>

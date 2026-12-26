@@ -95,11 +95,15 @@ export function drawPoEClusterBackdrop(
   view?: { minX: number; maxX: number; minY: number; maxY: number },
   zoom = 1
 ) {
-  // 3 Vast Cosmic colored wing nebulae spanning the entire Atlas
+  // 4 Vast Cosmic colored wing nebulae spanning the entire Atlas
   const nebulae: [number, number, number, string][] = [
     [620, -360, 980, 'rgba(34, 197, 94, 0.08)'],
     [-620, -360, 980, 'rgba(59, 130, 246, 0.09)'],
-    [0, 680, 960, 'rgba(239, 68, 68, 0.09)']
+    [0, 680, 960, 'rgba(239, 68, 68, 0.09)'],
+    [0, -2040, 520, 'rgba(249, 115, 22, 0.09)'],
+    [2040, 0, 520, 'rgba(249, 115, 22, 0.09)'],
+    [0, 2040, 520, 'rgba(245, 158, 11, 0.09)'],
+    [-2040, 0, 520, 'rgba(234, 88, 12, 0.09)']
   ];
   for (const [nx, ny, nr, col] of nebulae) {
     const g = ctx.createRadialGradient(nx, ny, 30, nx, ny, nr);
@@ -120,7 +124,7 @@ export function drawPoEClusterBackdrop(
     if (view && (w.x + w.r < view.minX || w.x - w.r > view.maxX || w.y + w.r < view.minY || w.y - w.r > view.maxY)) {
       continue;
     }
-    const col = w.wing === 'deadeye' ? '#4ee083' : w.wing === 'elementalist' ? '#5ea8ff' : '#f0645b';
+    const col = w.wing === 'deadeye' ? '#4ee083' : w.wing === 'elementalist' ? '#5ea8ff' : w.wing === 'dragonrider' ? '#f97316' : '#f0645b';
     drawClusterWheel(ctx, w.x, w.y, w.r, w.r * 0.46, detailed ? 8 : 0, col);
   }
 
@@ -164,6 +168,7 @@ export function drawPoEClusterBackdrop(
     drawWingCrest(ctx, 'DEADEYE', 'RANGER • 380+ NODES', 980, -680, '#4ee083');
     drawWingCrest(ctx, 'ELEMENTALIST', 'WITCH • 380+ NODES', -980, -680, '#5ea8ff');
     drawWingCrest(ctx, 'JUGGERNAUT', 'MARAUDER • 380+ NODES', 0, 1260, '#f0645b');
+    drawWingCrest(ctx, 'DRAGONRIDER', 'RIDABLES • +100 NODES', 0, -2420, '#f97316');
   }
 }
 
@@ -720,6 +725,67 @@ export function drawPassiveIcon(
       ctx.stroke();
       ctx.fillStyle = '#fde68a';
       ctx.beginPath(); ctx.arc(0, 0, s * 0.25, 0, Math.PI * 2); ctx.fill();
+      break;
+    }
+    case 'dragon_wing': {
+      ctx.fillStyle = main;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.15, s * 0.55);
+      ctx.quadraticCurveTo(-s * 0.9, -s * 0.3, -s * 0.95, -s * 0.78);
+      ctx.lineTo(-s * 0.15, -s * 0.2);
+      ctx.lineTo(s * 0.95, -s * 0.78);
+      ctx.quadraticCurveTo(s * 0.9, -s * 0.3, s * 0.15, s * 0.55);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+      break;
+    }
+    case 'dragon_claw': {
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = Math.max(1.8, r * 0.15);
+      for (const ox of [-0.5, 0, 0.5]) {
+        ctx.beginPath();
+        ctx.moveTo(ox * s * 0.9, s * 0.75);
+        ctx.quadraticCurveTo(ox * s * 1.1, -s * 0.1, ox * s * 0.55, -s * 0.85);
+        ctx.stroke();
+      }
+      break;
+    }
+    case 'dragon_flame': {
+      ctx.fillStyle = main;
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.95);
+      ctx.quadraticCurveTo(s * 0.8, -s * 0.1, s * 0.55, s * 0.6);
+      ctx.quadraticCurveTo(0, s * 0.95, -s * 0.55, s * 0.6);
+      ctx.quadraticCurveTo(-s * 0.8, -s * 0.1, 0, -s * 0.95);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.arc(0, s * 0.22, s * 0.34, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case 'crypton_core': {
+      ctx.fillStyle = '#dc2626';
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.95);
+      ctx.lineTo(s * 0.68, -s * 0.18);
+      ctx.lineTo(s * 0.42, s * 0.85);
+      ctx.lineTo(-s * 0.42, s * 0.85);
+      ctx.lineTo(-s * 0.68, -s * 0.18);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#facc15';
+      ctx.beginPath();
+      ctx.moveTo(0, -s * 0.55);
+      ctx.lineTo(s * 0.32, s * 0.12);
+      ctx.lineTo(0, s * 0.55);
+      ctx.lineTo(-s * 0.32, s * 0.12);
+      ctx.closePath();
+      ctx.fill();
       break;
     }
   }

@@ -357,7 +357,12 @@ export const STAT_META: Record<string, { label: string; suffix: string }> = {
   aoeScale: { label: 'Area of Effect', suffix: '%' },
   cooldownRed: { label: 'Cooldown Recovery', suffix: '%' },
   lifeLeech: { label: 'Life Leech', suffix: '%' },
-  vaalChargeRate: { label: 'Vaal Charge Rate', suffix: '%' }
+  vaalChargeRate: { label: 'Vaal Charge Rate', suffix: '%' },
+  mountHp: { label: 'Mount Bonus HP', suffix: '%' },
+  mountDmg: { label: 'Dragon Attack Power', suffix: '%' },
+  mountSpeed: { label: 'Dragon Flight Speed', suffix: '%' },
+  mountManaEff: { label: 'Dragon Mana Cost Reduction', suffix: '%' },
+  cryptonFind: { label: 'Crypton Drop Bonus', suffix: '%' }
 };
 
 export const STAT_DISPLAY_LABELS: Record<string, (v: number) => string> = Object.fromEntries(
@@ -778,6 +783,190 @@ function expandAtlasPassiveTree() {
 }
 
 expandAtlasPassiveTree();
+
+// ============ +100 RIDABLES / DRAGONRIDER CONSTELLATION NODES (1,271 TOTAL) ============
+function expandDragonriderTree() {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const pt = (r: number, deg: number) => ({
+    x: Math.round(Math.cos(toRad(deg)) * r),
+    y: Math.round(Math.sin(toRad(deg)) * r)
+  });
+
+  const findNearestOuter = (x: number, y: number): PassiveNode => {
+    let best = PASSIVE_NODES[0];
+    let bestD = Infinity;
+    for (const n of PASSIVE_NODES) {
+      if (n.wing === 'dragonrider') continue;
+      if (Math.hypot(n.x, n.y) < 1400) continue;
+      const d = Math.hypot(n.x - x, n.y - y);
+      if (d < bestD) { bestD = d; best = n; }
+    }
+    return best;
+  };
+
+  const added: PassiveNode[] = [];
+  const makeDr = (
+    id: string,
+    name: string,
+    tier: PassiveNode['tier'],
+    icon: PassiveIconId,
+    x: number,
+    y: number,
+    stats: Partial<Record<StatKey, number>>,
+    summary: string,
+    connections: string[],
+    isKeystone = false
+  ): PassiveNode => {
+    const statLines = formatStatLines(stats);
+    const n: PassiveNode = {
+      id, name, wing: 'dragonrider', tier, icon, x, y, isKeystone, stats, statLines,
+      summary, description: statLines.join(', '), connections
+    };
+    added.push(n);
+    return n;
+  };
+
+  const packs: { title: string; stat: StatKey; val: number; notable: Partial<Record<StatKey, number>>; icon: PassiveIconId; summary: string }[] = [
+    { title: 'Wyrmscale Hide', stat: 'mountHp', val: 4, notable: { mountHp: 12, maxHp: 45 }, icon: 'dragon_wing', summary: 'Hardens your dragon’s armored hide and amplifies bonus mount HP.' },
+    { title: 'Molten Maw', stat: 'mountDmg', val: 3, notable: { mountDmg: 10, fireDmg: 16 }, icon: 'dragon_flame', summary: 'Fuels Fire Charge, Solar Blaze, and Abyssal Frost Torrent.' },
+    { title: 'Gale Wingbeat', stat: 'mountSpeed', val: 2, notable: { mountSpeed: 6, moveSpeed: 6 }, icon: 'dragon_wing', summary: 'Accelerates aerial flight speed across vast realms and oceans.' },
+    { title: 'Obsidian Talon', stat: 'mountDmg', val: 4, notable: { mountDmg: 12, critChance: 5 }, icon: 'dragon_claw', summary: 'Boosts dragon tail-whip Abomination & Maelstrom strike fury.' },
+    { title: 'Crypton Hunger', stat: 'cryptonFind', val: 3, notable: { cryptonFind: 12, itemRarity: 14 }, icon: 'crypton_core', summary: 'Increases volcanic Crypton drops from Ultra Mythical Bosses.' },
+    { title: 'Breath Discipline', stat: 'mountManaEff', val: 2, notable: { mountManaEff: 7, manaRegen: 6 }, icon: 'dragon_flame', summary: 'Lowers mana drain during dragon breath and tail-whip ultimates.' }
+  ];
+
+  // 4 symmetrical 25-node Dragonrider Constellation Wings = EXACTLY 100 nodes!
+  const wings: { deg: number; title: string; keystone?: { name: string; icon: PassiveIconId; stats: Partial<Record<StatKey, number>>; summary: string } }[] = [
+    {
+      deg: -90,
+      title: 'Abyssal Drake Crown',
+      keystone: { name: 'Wyrmlord Sovereign', icon: 'dragon_claw', stats: { mountHp: 45, mountDmg: 40, mountSpeed: 15 }, summary: 'DRAGONRIDER KEYSTONE: Apex volcanic synergy — massively empowers all ridable dragons!' }
+    },
+    {
+      deg: 0,
+      title: 'Inferno Wing Arc',
+      keystone: { name: 'Volcanic Heart', icon: 'dragon_flame', stats: { mountDmg: 35, mountManaEff: 25, cryptonFind: 30 }, summary: 'DRAGONRIDER KEYSTONE: Relentless breath uptime & huge Crypton rewards from Ultra Bosses!' }
+    },
+    {
+      deg: 90,
+      title: 'Nemesis Sky Vault',
+      keystone: { name: 'Skybound Apex', icon: 'dragon_wing', stats: { mountSpeed: 25, mountHp: 30, cooldownRed: 20 }, summary: 'DRAGONRIDER KEYSTONE: Blazing supersonic flight with rapid dragon skill cooldowns!' }
+    },
+    {
+      deg: 180,
+      title: 'Crypton Vault Wheel',
+      keystone: { name: 'Crypton Sovereign', icon: 'crypton_core', stats: { cryptonFind: 40, mountDmg: 28, mountHp: 28 }, summary: 'DRAGONRIDER KEYSTONE: Massive bonus Crypton from Ultra Mythical Boss kills!' }
+    }
+  ];
+
+  wings.forEach((w, wIdx) => {
+    const center = pt(2040, w.deg);
+    const anchor = findNearestOuter(pt(1520, w.deg).x, pt(1520, w.deg).y);
+    CLUSTER_WHEELS.push({ x: center.x, y: center.y, r: 165, wing: 'dragonrider', title: w.title });
+
+    // 4 bridge nodes from Ring 4 to inner wheel
+    let prevId = anchor.id;
+    for (let b = 1; b <= 4; b++) {
+      const rr = 1585 + (b - 1) * 86;
+      const p = pt(rr, w.deg);
+      const pk = packs[(wIdx + b) % packs.length];
+      const bn = makeDr(
+        `dr_b_${wIdx}_${b}`,
+        `Dragon Path ${ROMAN[b - 1]}`,
+        b === 4 ? 'notable' : 'minor',
+        pk.icon,
+        p.x,
+        p.y,
+        b === 4 ? pk.notable : { [pk.stat]: pk.val },
+        pk.summary,
+        [prevId]
+      );
+      prevId = bn.id;
+    }
+
+    // 14-node inner dragon wheel
+    const innerWheel: PassiveNode[] = [];
+    for (let i = 0; i < 14; i++) {
+      const ang = toRad(w.deg + 180) + (i * Math.PI * 2) / 14;
+      const x = Math.round(center.x + Math.cos(ang) * 95);
+      const y = Math.round(center.y + Math.sin(ang) * 95);
+      const pk = packs[(wIdx * 2 + i) % packs.length];
+      const isNot = i % 3 === 0;
+      const wn = makeDr(
+        `dr_w_${wIdx}_${i}`,
+        isNot ? `${pk.title} ${ROMAN[(i + wIdx) % ROMAN.length]}` : `${STAT_META[pk.stat]?.label ?? pk.stat} +${pk.val}`,
+        isNot ? 'notable' : 'minor',
+        pk.icon,
+        x,
+        y,
+        isNot ? pk.notable : { [pk.stat]: pk.val },
+        pk.summary,
+        []
+      );
+      innerWheel.push(wn);
+    }
+    for (let i = 0; i < 14; i++) innerWheel[i].connections.push(innerWheel[(i + 1) % 14].id);
+    innerWheel[0].connections.push(prevId);
+
+    // 6-node outer crest arc branching from apex (index 7) + 1 apex Keystone = 25 total per wing! (4*25 = 100!)
+    const crest: PassiveNode[] = [];
+    for (let c = 0; c < 6; c++) {
+      const offDeg = (c - 2.5) * 4.5;
+      const rr = 2210 + (c === 2 || c === 3 ? 35 : 0);
+      const p = pt(rr, w.deg + offDeg);
+      const pk = packs[(wIdx + c) % packs.length];
+      const isNot = c === 0 || c === 5;
+      crest.push(makeDr(
+        `dr_c_${wIdx}_${c}`,
+        isNot ? `Grand ${pk.title}` : `${STAT_META[pk.stat]?.label ?? pk.stat} +${pk.val + 1}`,
+        isNot ? 'notable' : 'minor',
+        pk.icon,
+        p.x,
+        p.y,
+        isNot ? pk.notable : { [pk.stat]: pk.val + 1 },
+        pk.summary,
+        []
+      ));
+    }
+    for (let c = 0; c < 5; c++) crest[c].connections.push(crest[c + 1].id);
+    crest[2].connections.push(innerWheel[6].id);
+    crest[3].connections.push(innerWheel[8].id);
+
+    const ksPt = pt(2340, w.deg);
+    const ks = w.keystone!;
+    makeDr(
+      `dr_ks_${wIdx}`,
+      ks.name,
+      'keystone',
+      ks.icon,
+      ksPt.x,
+      ksPt.y,
+      ks.stats,
+      ks.summary,
+      [crest[2].id, crest[3].id],
+      true
+    );
+  });
+
+  // Register and symmetrize connections
+  for (const n of added) {
+    PASSIVE_NODES.push(n);
+    PASSIVE_MAP[n.id] = n;
+  }
+  const edgeSets: Record<string, Set<string>> = {};
+  for (const n of PASSIVE_NODES) edgeSets[n.id] = new Set();
+  for (const n of PASSIVE_NODES) {
+    for (const cid of n.connections) {
+      if (PASSIVE_MAP[cid] && cid !== n.id) {
+        edgeSets[n.id].add(cid);
+        edgeSets[cid].add(n.id);
+      }
+    }
+  }
+  for (const n of PASSIVE_NODES) n.connections = Array.from(edgeSets[n.id]);
+}
+
+expandDragonriderTree();
 
 // Precompute unique edge pairs once for locked-60 FPS viewport-culled rendering
 export const PASSIVE_EDGES: [PassiveNode, PassiveNode][] = (() => {

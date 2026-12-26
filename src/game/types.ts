@@ -51,6 +51,7 @@ export type PropType =
   | 'cattail'
   | 'shrine_regen'
   | 'shrine_haste'
+  | 'shrine_invis'
   | 'shrine_fortune'
   | 'chest'
   | 'waypoint'
@@ -68,7 +69,8 @@ export type StatKey =
   | 'attackSpeed' | 'critChance' | 'moveSpeed' | 'armor' | 'eleResist'
   | 'lifeOnKill' | 'itemRarity' | 'manaRegen' | 'lifeRegen' | 'extraProj'
   | 'aoeScale' | 'cooldownRed' | 'lifeLeech' | 'vaalChargeRate'
-  | 'healPower' | 'shieldPower' | 'auraEffect' | 'threatWard';
+  | 'healPower' | 'shieldPower' | 'auraEffect' | 'threatWard'
+  | 'mountHp' | 'mountDmg' | 'mountSpeed' | 'mountManaEff' | 'cryptonFind';
 
 export interface ItemAffix {
   stat: StatKey;
@@ -90,7 +92,28 @@ export interface EquipmentItem {
   itemClass?: CharacterClass;
 }
 
-export type CurrencyType = 'transmutation' | 'alchemy' | 'chaos' | 'void_shard';
+export type CurrencyType = 'transmutation' | 'alchemy' | 'chaos' | 'void_shard' | 'crypton';
+
+export type DragonId = 'abyssal_drake' | 'inferno_dragon' | 'nemesis_dragon';
+
+export interface MountItem {
+  id: string;
+  dragonId: DragonId;
+  name: string;
+  level: number;
+}
+
+export type UltraBossId =
+  | 'aboleth'
+  | 'arch_hag'
+  | 'blob_annihilation'
+  | 'twin_fiends'
+  | 'medusa'
+  | 'mummy_lord'
+  | 'performer'
+  | 'planetar'
+  | 'slaad_overlord'
+  | 'sphinx';
 
 export type SupportGemId =
   | 'gmp' | 'fork' | 'chain' | 'added_fire'
@@ -145,6 +168,7 @@ export interface SkillDef {
   dmgMult?: number;
   radius?: number;
   duration?: number;
+  mythicShopCost?: number;
   zoneKind?: 'consecrated' | 'blizzard' | 'magma' | 'miasma' | 'storm' | 'gravity' | 'bramble' | 'runic' | 'aegis_dome' | 'renewal_lotus' | 'shadow_sanctuary';
   buffKind?: 'aegis' | 'fury' | 'clarity' | 'vampiric' | 'chrono';
   element?: 'phys' | 'fire' | 'cold' | 'light' | 'poison' | 'chaos' | 'holy';
@@ -232,7 +256,7 @@ export interface SummonUnit {
   dead?: boolean;
 }
 
-export type PassiveWing = 'origin' | 'deadeye' | 'juggernaut' | 'elementalist';
+export type PassiveWing = 'origin' | 'deadeye' | 'juggernaut' | 'elementalist' | 'dragonrider';
 
 export type PassiveIconId =
   | 'atlas_star'
@@ -257,7 +281,11 @@ export type PassiveIconId =
   | 'frost_crystal'
   | 'rune_hourglass'
   | 'tri_element'
-  | 'arcane_star';
+  | 'arcane_star'
+  | 'dragon_wing'
+  | 'dragon_claw'
+  | 'dragon_flame'
+  | 'crypton_core';
 
 export interface PassiveNode {
   id: string;
@@ -318,6 +346,10 @@ export interface Enemy {
   ghostAlerted?: boolean;
   phaseTimer?: number;
   chestBoss?: boolean;
+  ultraBossId?: UltraBossId;
+  isUltraMythical?: boolean;
+  respawnSec?: number;
+  dormant?: boolean;
   animTimer: number;
   hitFlash: number;
   chillTimer: number;
@@ -662,6 +694,7 @@ export interface ComputedStats {
   lifeOnKill: number; itemRarity: number; manaRegen: number; lifeRegen: number; extraProj: number;
   aoeScale: number; cooldownRed: number; lifeLeech: number; vaalChargeRate: number;
   healPower: number; shieldPower: number; auraEffect: number; threatWard: number;
+  mountHp: number; mountDmg: number; mountSpeed: number; mountManaEff: number; cryptonFind: number;
 }
 
 export type EquipPreference = 'auto' | 'dps' | 'tank' | 'elemental' | 'speed_mf' | 'support';
@@ -679,6 +712,9 @@ export interface SaveData {
   skillGems: Record<SkillId, SupportGemId[]>;
   equippedSkills?: SkillId[];
   equipPreference?: EquipPreference;
+  ownedMounts?: MountItem[];
+  equippedMountId?: string | null;
+  unlockedMythicSkills?: SkillId[];
   summonLevels: Partial<Record<SummonSkillId, number>>;
   equippedSummons: (SummonSkillId | null)[];
   quests: Record<string, QuestProgressState>;
@@ -716,6 +752,11 @@ export interface RemotePlayer {
   hitFlash: number;
   platform?: PlayerPlatform;
   characterClass?: CharacterClass;
+  mountedDragonId?: DragonId | null;
+  mountLevel?: number;
+  dragonBreathAngle?: number;
+  dragonBreathing?: boolean;
+  dragonTailWhip?: number;
 }
 
 export interface ServerPlayerInfo {
@@ -748,6 +789,7 @@ export interface SocialRequest {
 
 export interface TradeOffer {
   items: EquipmentItem[];
+  mounts?: MountItem[];
   currency: Record<CurrencyType, number>;
   agreed: boolean;
 }
@@ -783,6 +825,60 @@ export interface ServerWorldState {
   openedProps: number[];
   slainBosses: number[];
   bossDefeated: boolean;
+  shrineCooldowns?: { propId: number; readyAt: number }[];
+  respawnTimers?: { id: number; respawnAt: number }[];
+  activeUltraBoss?: {
+    id: number;
+    ultraBossId: UltraBossId;
+    x: number;
+    y: number;
+    hp: number;
+    maxHp: number;
+    level: number;
+    damage: number;
+  } | null;
+  lastUltraBossAt?: number;
+  nextUltraBossAt?: number;
+}
+
+export interface EnemyHitSyncPayload {
+  fromId: string;
+  enemyId: number;
+  hp: number;
+  maxHp: number;
+  damage: number;
+  crit: boolean;
+}
+
+export interface EnemyKillSyncPayload {
+  fromId: string;
+  enemyId: number;
+  isUltraMythical?: boolean;
+  respawnAt?: number;
+  nextUltraBossAt?: number;
+}
+
+export interface EnemyRespawnSyncPayload {
+  fromId: string;
+  enemyId: number;
+  x?: number;
+  y?: number;
+  hp?: number;
+  maxHp?: number;
+}
+
+export interface UltraBossSpawnPayload {
+  fromId: string;
+  id: number;
+  ultraBossId: UltraBossId;
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
+  level: number;
+  damage: number;
+  mapId: MapId;
+  nextUltraBossAt: number;
 }
 
 export interface RemoteSkillFxPayload {

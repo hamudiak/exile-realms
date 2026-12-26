@@ -869,3 +869,78 @@ html, body {
   .atlas-grid { grid-template-columns: repeat(2, 1fr); }
   .inv-layout { grid-template-columns: 240px minmax(0, 1fr); }
 }
+
+/* ============ Ultra Mythical Boss Banner, Crypton Shop & Dragon Mount UI ============ */
+#ultra-boss-banner {
+  position: fixed; top: 82px; left: 50%; transform: translateX(-50%); z-index: 65;
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 20px; border-radius: 12px;
+  background: linear-gradient(135deg, rgba(69, 10, 10, 0.94), rgba(124, 45, 18, 0.94));
+  border: 2px solid #fb923c;
+  box-shadow: 0 0 28px rgba(255, 109, 0, 0.65), 0 8px 24px rgba(0, 0, 0, 0.7);
+  animation: ubPulse 1.1s ease-in-out infinite alternate;
+  pointer-events: none;
+}
+@keyframes ubPulse {
+  from { border-color: #fb923c; box-shadow: 0 0 18px rgba(255, 109, 0, 0.55); }
+  to { border-color: #fef08a; box-shadow: 0 0 34px rgba(250, 204, 21, 0.8); }
+}
+.ub-flame { font-size: 22px; }
+.ub-title { font-family: var(--font-display); font-size: 14px; font-weight: 700; color: #fef08a; letter-spacing: 0.8px; }
+.ub-sub { font-size: 10.5px; color: #fed7aa; font-weight: 600; }
+
+.shop-hud-btn { border-color: rgba(249, 115, 22, 0.65) !important; background: rgba(67, 20, 7, 0.85) !important; }
+.ride-hud-btn.active {
+  border-color: #facc15 !important;
+  background: rgba(124, 45, 18, 0.92) !important;
+  box-shadow: 0 0 14px rgba(250, 204, 21, 0.55);
+}
+.touch-ride-btn.active {
+  border-color: #facc15 !important;
+  background: rgba(154, 52, 18, 0.92) !important;
+  box-shadow: 0 0 14px rgba(250, 204, 21, 0.55);
+}
+
+.crypton-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 12px; border-radius: 999px; font-weight: 700; font-size: 13px;
+  background: linear-gradient(135deg, #450a0a, #9a3412);
+  border: 1.5px solid #fb923c; color: #fef08a;
+  box-shadow: 0 0 14px rgba(255, 109, 0, 0.4);
+}
+.shop-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(235px, 1fr)); gap: 10px; margin-top: 10px; }
+.shop-card {
+  background: rgba(14, 17, 28, 0.94); border: 1.5px solid rgba(249, 115, 22, 0.38);
+  border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 6px;
+}
+.shop-card.owned { border-color: rgba(74, 222, 128, 0.55); }
+.shop-card-head { display: flex; align-items: center; gap: 10px; }
+.shop-card-head .item-icon { width: 34px; height: 34px; flex-shrink: 0; }
+.shop-name { font-family: var(--font-display); font-size: 14px; font-weight: 700; color: #fef3c7; }
+.shop-tag { font-size: 9.5px; font-weight: 700; letter-spacing: 0.5px; color: #fb923c; }
+.shop-stats { display: flex; flex-wrap: wrap; gap: 6px; font-size: 10.5px; color: #cbd5e1; }
+.shop-stats b { color: #fde68a; }
+.mount-slot-box {
+  margin-top: 8px; padding: 8px; border-radius: 8px;
+  background: rgba(38, 16, 16, 0.65); border: 1px solid rgba(249, 115, 22, 0.45);
+}
+.mount-slot-head { display: flex; justify-content: space-between; align-items: center; font-size: 10.5px; font-weight: 700; color: #fdba74; margin-bottom: 5px; }
+.mount-owned-list { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+.mount-row {
+  display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 6px;
+  background: rgba(12, 14, 22, 0.85); border: 1px solid rgba(249, 115, 22, 0.25); font-size: 10.5px;
+}
+.mount-row.eq { border-color: #facc15; background: rgba(67, 20, 7, 0.72); }
+.mount-row .item-icon { width: 22px; height: 22px; flex-shrink: 0; }
+.trade-mounts-strip { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.trade-mount-chip {
+  padding: 2px 7px; border-radius: 6px; font-size: 10px; font-weight: 700;
+  background: rgba(124, 45, 18, 0.85); border: 1px solid #fb923c; color: #fef08a; cursor: pointer;
+}
+
+@media (max-height: 540px), (pointer: coarse) {
+  #ultra-boss-banner { top: 64px; padding: 5px 12px; gap: 6px; }
+  .ub-title { font-size: 11px; }
+  .ub-sub { font-size: 8.5px; }
+  .shop-grid { grid-template-columns: repeat(2, 1fr); }
+}

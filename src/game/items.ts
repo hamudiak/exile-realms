@@ -1,3 +1,4 @@
+import { MYTHICAL_GEAR_CATALOG } from './dragons';
 import {
   CharacterClass,
   CurrencyType,
@@ -44,6 +45,12 @@ export const CURRENCY_INFO: Record<
     short: 'Void Shard',
     desc: '10% drop (3–5) from mobs & chests • 25% drop (10–50) from Bosses. Collect 100 to open a Void Breach.',
     iconKey: 'orb_void_shard'
+  },
+  crypton: {
+    name: 'Crypton',
+    short: 'Crypton',
+    desc: 'Volcanic mythic currency (100% drop: 50–200 from Ultra Mythical Bosses). Spend in the Mythical Shop [P] on Ridable Dragons, Mythic Skills & Gear!',
+    iconKey: 'orb_crypton'
   }
 };
 
@@ -785,6 +792,41 @@ export function rollChestBossUltraRare(level: number, characterClass: CharacterC
     ],
     flavor: 'Every fallen foe feeds another hoard into its bottomless lining.'
   };
+}
+
+export function createMythicShopItem(gearId: string, level: number, _cls: CharacterClass): EquipmentItem | null {
+  const def = MYTHICAL_GEAR_CATALOG.find((g) => g.id === gearId);
+  if (!def) return null;
+  return {
+    id: makeItemId('mythic'),
+    name: def.name,
+    baseName: def.baseName,
+    slot: def.slot,
+    rarity: 'unique',
+    level: Math.max(10, Math.round(level)),
+    iconKey: `slot_${def.slot}`,
+    itemClass: def.classTag === 'support' ? 'support' : undefined,
+    implicit: { ...def.implicit },
+    affixes: def.affixes.map((a) => ({ ...a })),
+    flavor: def.flavor
+  };
+}
+
+export function rollUltraMythicalGear(level: number, cls: CharacterClass): EquipmentItem {
+  const pool = MYTHICAL_GEAR_CATALOG.filter((g) => g.classTag === 'both' || g.classTag === cls);
+  const pick = pool[Math.floor(Math.random() * pool.length)] ?? MYTHICAL_GEAR_CATALOG[0];
+  const base = createMythicShopItem(pick.id, Math.max(15, level), cls)!;
+  const boost = 1 + Math.min(0.45, Math.max(0, level - 12) * 0.02);
+  base.implicit.value = Math.round(base.implicit.value * boost);
+  base.affixes = base.affixes.map((a) => {
+    const val = a.stat === 'extraProj' ? a.value : Math.round(a.value * boost);
+    return {
+      ...a,
+      value: val,
+      label: a.label.replace(/\d+/, String(val))
+    };
+  });
+  return base;
 }
 
 export function createStarterGear(characterClass: CharacterClass = 'damage_dealer'): Partial<Record<EquipSlot, EquipmentItem>> {

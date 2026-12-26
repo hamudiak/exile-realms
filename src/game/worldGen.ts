@@ -774,13 +774,14 @@ export function generateWorld(
   addProp({ id: propId++, type: useBrazier ? 'brazier' : 'lantern_post', x: portalX - 24, y: portalY + 8, solid: true, radius: 4, variant: 0, territory: mapDef.territories[0], glowColor: '#ffb444', glowRadius: 48 });
   addProp({ id: propId++, type: useBrazier ? 'brazier' : 'lantern_post', x: portalX + 24, y: portalY + 8, solid: true, radius: 4, variant: 0, territory: mapDef.territories[0], glowColor: '#ffb444', glowRadius: 48 });
 
-  // 9 Shrines across the 10x map
+  // 12 Energy Poles (Shrines) across the 10x map — synced 2-minute respawn cooldown!
   const shrineTypes: { type: PropType; glow: string }[] = [
     { type: 'shrine_regen', glow: '#54eb7e' },
     { type: 'shrine_haste', glow: '#4db8ff' },
+    { type: 'shrine_invis', glow: '#c084fc' },
     { type: 'shrine_fortune', glow: '#ffcf54' }
   ];
-  for (let i = 0; i < 9; i++) {
+  for (let i = 0; i < 12; i++) {
     for (let tries = 0; tries < 30; tries++) {
       const tx = 18 + Math.floor(rng() * (width - 36));
       const ty = 18 + Math.floor(rng() * (height - 36));
@@ -1036,10 +1037,32 @@ export function generateWorld(
   };
 }
 
-export function isTileWalkable(world: WorldMap, tx: number, ty: number): boolean {
+export function isTileWalkable(world: WorldMap, tx: number, ty: number, flying = false): boolean {
   if (tx < 0 || ty < 0 || tx >= world.width || ty >= world.height) return false;
   const t = world.tiles[ty * world.width + tx];
+  if (flying) return t !== 'cliff';
   return t !== 'water' && t !== 'cliff';
+}
+
+export function findRandomWalkablePoint(
+  world: WorldMap,
+  minDistFromSpawn = 26
+): { x: number; y: number; territory: TerritoryId } {
+  const ts = world.tileSize;
+  const spawnTx = Math.floor(world.spawnX / ts);
+  const spawnTy = Math.floor(world.spawnY / ts);
+  for (let tries = 0; tries < 120; tries++) {
+    const tx = 16 + Math.floor(Math.random() * Math.max(1, world.width - 32));
+    const ty = 16 + Math.floor(Math.random() * Math.max(1, world.height - 32));
+    if (!isTileWalkable(world, tx, ty, false)) continue;
+    if (Math.hypot(tx - spawnTx, ty - spawnTy) < minDistFromSpawn) continue;
+    const t = world.tiles[ty * world.width + tx];
+    if (t === 'bridge') continue;
+    const wx = tx * ts + 8;
+    const wy = ty * ts + 8;
+    return { x: wx, y: wy, territory: getTerritoryAt(world, wx, wy) };
+  }
+  return { x: world.bossArenaX, y: world.bossArenaY + 48, territory: getTerritoryAt(world, world.bossArenaX, world.bossArenaY) };
 }
 
 export function getTerritoryAt(world: WorldMap, wx: number, wy: number): TerritoryId {

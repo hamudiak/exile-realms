@@ -1,7 +1,7 @@
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { TEAM_COLORS } from './mapCatalog';
 import { supabase } from './supabase';
-import { CharacterClass, ChatMessagePayload, CurrencyType, EquipmentItem, MapId, PlayerAfflictionPayload, PlayerPlatform, RemotePlayer, RemoteSkillFxPayload, ServerPlayerInfo, ServerWorldState, SocialRequest, TeamMemberVitals, TeamSupportPayload, TradeOffer } from './types';
+import { CharacterClass, ChatMessagePayload, CurrencyType, DragonId, EnemyHitSyncPayload, EnemyKillSyncPayload, EnemyRespawnSyncPayload, EquipmentItem, MapId, PlayerAfflictionPayload, PlayerPlatform, RemotePlayer, RemoteSkillFxPayload, ServerPlayerInfo, ServerWorldState, SocialRequest, TeamMemberVitals, TeamSupportPayload, TradeOffer, UltraBossSpawnPayload } from './types';
 
 export interface NetCallbacks {
   onToast: (msg: string, cls?: string) => void;
@@ -30,9 +30,14 @@ export interface NetCallbacks {
     ownerName: string;
     isBoss: boolean;
     items: EquipmentItem[];
+    cryptonAmount?: number;
   }) => void;
   onShardSynced: (info: { mapId: MapId; shardId: number; peerCount: number; isRelogin: boolean }) => void;
-  onWorldStateDelta: (delta: { openedPropId?: number; slainBossId?: number; bossDefeated?: boolean }) => void;
+  onWorldStateDelta: (delta: { openedPropId?: number; shrineReadyAt?: number; slainBossId?: number; bossDefeated?: boolean }) => void;
+  onEnemyHitReceived: (data: EnemyHitSyncPayload) => void;
+  onEnemyKillReceived: (data: EnemyKillSyncPayload) => void;
+  onEnemyRespawnReceived: (data: EnemyRespawnSyncPayload) => void;
+  onUltraBossSpawnReceived: (data: UltraBossSpawnPayload) => void;
   onWorldStateSyncReceived: (state: ServerWorldState) => void;
   getLocalWorldState: () => ServerWorldState;
   onStateChange: () => void;
@@ -559,6 +564,11 @@ export class NetManager {
         existing.alive = payload.alive !== false;
         existing.platform = payload.platform === 'mobile' ? 'mobile' : 'pc';
         existing.characterClass = payload.characterClass === 'support' ? 'support' : 'damage_dealer';
+        existing.mountedDragonId = payload.mountedDragonId ?? null;
+        existing.mountLevel = payload.mountLevel ?? 1;
+        existing.dragonBreathing = !!payload.dragonBreathing;
+        existing.dragonBreathAngle = payload.dragonBreathAngle ?? 0;
+        existing.dragonTailWhip = payload.dragonTailWhip ?? 0;
         existing.lastSeen = now;
       } else {
         this.remotePlayers.set(payload.id, {
@@ -582,6 +592,11 @@ export class NetManager {
           alive: payload.alive !== false,
           platform: payload.platform === 'mobile' ? 'mobile' : 'pc',
           characterClass: payload.characterClass === 'support' ? 'support' : 'damage_dealer',
+          mountedDragonId: payload.mountedDragonId ?? null,
+          mountLevel: payload.mountLevel ?? 1,
+          dragonBreathing: !!payload.dragonBreathing,
+          dragonBreathAngle: payload.dragonBreathAngle ?? 0,
+          dragonTailWhip: payload.dragonTailWhip ?? 0,
           lastSeen: now,
           anim: 0,
           hitFlash: 0
@@ -715,6 +730,26 @@ export class NetManager {
       this.cb.onWorldStateDelta(payload);
     });
 
+    ch.on('broadcast', { event: 'enemy_hit' }, ({ payload }) => {
+      if (!payload || payload.fromId === this.userId) return;
+      this.cb.onEnemyHitReceived(payload as EnemyHitSyncPayload);
+    });
+
+    ch.on('broadcast', { event: 'enemy_kill' }, ({ payload }) => {
+      if (!payload || payload.fromId === this.userId) return;
+      this.cb.onEnemyKillReceived(payload as EnemyKillSyncPayload);
+    });
+
+    ch.on('broadcast', { event: 'enemy_respawn' }, ({ payload }) => {
+      if (!payload || payload.fromId === this.userId) return;
+      this.cb.onEnemyRespawnReceived(payload as EnemyRespawnSyncPayload);
+    });
+
+    ch.on('broadcast', { event: 'ultra_boss_spawn' }, ({ payload }) => {
+      if (!payload || payload.fromId === this.userId) return;
+      this.cb.onUltraBossSpawnReceived(payload as UltraBossSpawnPayload);
+    });
+
     ch.on('broadcast', { event: 'world_sync_req' }, ({ payload }) => {
       if (!payload || payload.fromId === this.userId) return;
       ch.send({
@@ -755,9 +790,51 @@ export class NetManager {
     });
   }
 
-  broadcastWorldDelta(delta: { openedPropId?: number; slainBossId?: number; bossDefeated?: boolean }) {
+  broadcastWorldDelta(delta: { openedPropId?: number; shrineReadyAt?: number; slainBossId?: number; bossDefeated?: boolean }) {
     if (!this.channel || !this.online) return;
     this.channel.send({ type: 'broadcast', event: 'world_delta', payload: delta }).catch(() => {});
+  }
+
+  private lastEnemyHitSent = new Map<number, number>();
+  broadcastEnemyHit(enemyId: number, hp: number, maxHp: number, damage: number, crit: boolean) {
+    if (!this.channel || !this.online) return;
+    const now = performance.now();
+    const prev = this.lastEnemyHitSent.get(enemyId) ?? 0;
+    if (now - prev < 75 && hp > 0) return;
+    this.lastEnemyHitSent.set(enemyId, now);
+    this.channel.send({
+      type: 'broadcast',
+      event: 'enemy_hit',
+      payload: { fromId: this.userId, enemyId, hp, maxHp, damage, crit }
+    }).catch(() => {});
+  }
+
+  broadcastEnemyKill(enemyId: number, isUltraMythical = false, respawnAt?: number, nextUltraBossAt?: number) {
+    if (!this.channel || !this.online) return;
+    this.lastEnemyHitSent.delete(enemyId);
+    this.channel.send({
+      type: 'broadcast',
+      event: 'enemy_kill',
+      payload: { fromId: this.userId, enemyId, isUltraMythical, respawnAt, nextUltraBossAt }
+    }).catch(() => {});
+  }
+
+  broadcastEnemyRespawn(enemyId: number, x?: number, y?: number, hp?: number, maxHp?: number) {
+    if (!this.channel || !this.online) return;
+    this.channel.send({
+      type: 'broadcast',
+      event: 'enemy_respawn',
+      payload: { fromId: this.userId, enemyId, x, y, hp, maxHp }
+    }).catch(() => {});
+  }
+
+  broadcastUltraBossSpawn(data: Omit<UltraBossSpawnPayload, 'fromId'>) {
+    if (!this.channel || !this.online) return;
+    this.channel.send({
+      type: 'broadcast',
+      event: 'ultra_boss_spawn',
+      payload: { fromId: this.userId, ...data }
+    }).catch(() => {});
   }
 
   requestWorldSync() {
@@ -773,6 +850,8 @@ export class NetManager {
     x: number; y: number; facing: number; moving: boolean;
     hp: number; maxHp: number; mana: number; maxMana: number; shield: number;
     level: number; pvpProtected: boolean; alive: boolean;
+    mountedDragonId?: DragonId | null; mountLevel?: number;
+    dragonBreathing?: boolean; dragonBreathAngle?: number; dragonTailWhip?: number;
   }) {
     if (!this.channel || !this.online) return;
     const now = performance.now();
@@ -996,7 +1075,7 @@ export class NetManager {
     }).catch(() => {});
   }
 
-  broadcastBossDrop(x: number, y: number, level: number, items: EquipmentItem[]) {
+  broadcastBossDrop(x: number, y: number, level: number, items: EquipmentItem[], cryptonAmount = 0) {
     this.channel?.send({
       type: 'broadcast',
       event: 'boss_drop',
@@ -1007,7 +1086,8 @@ export class NetManager {
         ownerTeamId: this.teamId,
         ownerName: this.username,
         isBoss: true,
-        items
+        items,
+        cryptonAmount
       }
     }).catch(() => {});
   }
@@ -1045,7 +1125,7 @@ export class NetManager {
 
   // Helper to compute currency swap delta
   static emptyOffer(): TradeOffer {
-    return { items: [], currency: { transmutation: 0, alchemy: 0, chaos: 0, void_shard: 0 }, agreed: false };
+    return { items: [], mounts: [], currency: { transmutation: 0, alchemy: 0, chaos: 0, void_shard: 0, crypton: 0 }, agreed: false };
   }
 
   static sanitizeCurrency(c: Record<CurrencyType, number>): Record<CurrencyType, number> {
@@ -1053,7 +1133,8 @@ export class NetManager {
       transmutation: Math.max(0, Math.floor(c.transmutation || 0)),
       alchemy: Math.max(0, Math.floor(c.alchemy || 0)),
       chaos: Math.max(0, Math.floor(c.chaos || 0)),
-      void_shard: Math.max(0, Math.floor(c.void_shard || 0))
+      void_shard: Math.max(0, Math.floor(c.void_shard || 0)),
+      crypton: Math.max(0, Math.floor(c.crypton || 0))
     };
   }
 }

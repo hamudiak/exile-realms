@@ -1,4 +1,5 @@
 import { MAPS, MAP_ORDER, SAGA_INFO, TERRITORIES } from './biomes';
+import { DRAGONS, DRAGON_ORDER, MYTHICAL_GEAR_CATALOG, getDragonStats } from './dragons';
 import { GameEngine, HudSnapshot } from './engine';
 import { CURRENCY_INFO, SUPPORT_GEMS } from './items';
 import { drawPoEClusterBackdrop, drawPoENodeFrame } from './passiveIcons';
@@ -41,11 +42,12 @@ import {
   TradeSession
 } from './types';
 
-type ModalId = 'bag' | 'tree' | 'gems' | 'summons' | 'quests' | 'map' | null;
+type ModalId = 'bag' | 'tree' | 'gems' | 'summons' | 'quests' | 'map' | 'shop' | null;
 
 export class GameUI {
   engine: GameEngine;
   activeModal: ModalId = null;
+  shopTab: 'dragons' | 'skills' | 'gear' = 'dragons';
   selectedCurrency: CurrencyType | null = null;
   selectedSkill: SkillId = 'split_arrow';
   skillCatFilter: 'all' | SkillCategory = 'all';
@@ -58,7 +60,7 @@ export class GameUI {
 
   treeOffset = { x: 0, y: 12 };
   treeZoom = 0.88;
-  treeFilter: 'all' | 'deadeye' | 'juggernaut' | 'elementalist' | 'keystones' = 'all';
+  treeFilter: 'all' | 'deadeye' | 'juggernaut' | 'elementalist' | 'dragonrider' | 'keystones' = 'all';
   treeSearch = '';
   selectedPassiveId = 'origin';
   treeDragging = false;
@@ -115,6 +117,13 @@ export class GameUI {
     engine.onTeamDismissed = () => this.showTeamDismissedBanner();
     engine.onChatMessage = (msg) => this.pushChatFeedMessage(msg);
     engine.onServerPortalTransition = (phase, title, sub) => this.updateServerPortalOverlay(phase, title, sub);
+    engine.onUltraBossAlert = (bossName, bossTitle, mapName) => {
+      const b = document.getElementById('ultra-boss-banner')!;
+      document.getElementById('ub-title')!.textContent = `☠ ${bossName.toUpperCase()} — ${mapName.toUpperCase()}!`;
+      document.getElementById('ub-sub')!.textContent = `${bossTitle} • Check flashing volcanic beacon on minimap • 100% Crypton (50–200)!`;
+      b.classList.remove('hidden');
+      setTimeout(() => b.classList.add('hidden'), 11000);
+    };
 
     // Detect Password Recovery or Email Confirmation redirect from Supabase email link
     let handledAutoLogin = false;
@@ -485,7 +494,8 @@ export class GameUI {
     document.getElementById('trade-their-name')!.textContent = `${tr.partnerName} ${tr.theirOffer.agreed ? '✓ AGREED' : ''}`;
 
     const myItems = document.getElementById('trade-my-items')!;
-    myItems.innerHTML = tr.myOffer.items.length ? '' : '<span style="font-size:11px;color:#94a3b8">No items offered</span>';
+    const offeredMounts = tr.myOffer.mounts ?? [];
+    myItems.innerHTML = tr.myOffer.items.length || offeredMounts.length ? '' : '<span style="font-size:11px;color:#94a3b8">No items/dragons offered</span>';
     tr.myOffer.items.forEach((it) => {
       const chip = document.createElement('span');
       chip.className = `trade-chip rarity-${it.rarity}`;
@@ -493,10 +503,17 @@ export class GameUI {
       chip.addEventListener('click', () => this.engine.tradeRemoveItem(it.id));
       myItems.appendChild(chip);
     });
+    offeredMounts.forEach((m) => {
+      const chip = document.createElement('span');
+      chip.className = 'trade-mount-chip';
+      chip.textContent = `🐉 ${m.name} Lv.${m.level} ✕`;
+      chip.addEventListener('click', () => this.engine.tradeRemoveMount(m.id));
+      myItems.appendChild(chip);
+    });
 
     const myCurr = document.getElementById('trade-my-curr')!;
     myCurr.innerHTML = '';
-    (['transmutation', 'alchemy', 'chaos', 'void_shard'] as CurrencyType[]).forEach((c) => {
+    (['transmutation', 'alchemy', 'chaos', 'void_shard', 'crypton'] as CurrencyType[]).forEach((c) => {
       const lab = document.createElement('label');
       const have = this.engine.currency[c] || 0;
       lab.innerHTML = `${CURRENCY_INFO[c].short} (max ${have})`;
@@ -508,6 +525,13 @@ export class GameUI {
 
     const bag = document.getElementById('trade-my-bag')!;
     bag.innerHTML = '';
+    this.engine.ownedMounts.forEach((m) => {
+      const chip = document.createElement('span');
+      chip.className = 'trade-mount-chip';
+      chip.textContent = `🐉 ${m.name} Lv.${m.level}`;
+      chip.addEventListener('click', () => this.engine.tradeAddMount(m.id));
+      bag.appendChild(chip);
+    });
     this.engine.inventory.slice(0, 20).forEach((it) => {
       const chip = document.createElement('span');
       chip.className = `trade-chip rarity-${it.rarity}`;
@@ -517,12 +541,17 @@ export class GameUI {
     });
 
     const theirItems = document.getElementById('trade-their-items')!;
-    theirItems.innerHTML = tr.theirOffer.items.length
-      ? tr.theirOffer.items.map((it) => `<span class="trade-chip rarity-${it.rarity}">${it.name}</span>`).join('')
-      : '<span style="font-size:11px;color:#94a3b8">Nothing offered yet</span>';
+    const theirMounts = tr.theirOffer.mounts ?? [];
+    theirItems.innerHTML =
+      tr.theirOffer.items.length || theirMounts.length
+        ? [
+            ...theirMounts.map((m) => `<span class="trade-mount-chip">🐉 ${m.name} Lv.${m.level}</span>`),
+            ...tr.theirOffer.items.map((it) => `<span class="trade-chip rarity-${it.rarity}">${it.name}</span>`)
+          ].join('')
+        : '<span style="font-size:11px;color:#94a3b8">Nothing offered yet</span>';
 
     document.getElementById('trade-their-curr')!.innerHTML =
-      `<div style="font-size:11px;color:#e8c780">Transmute: ${tr.theirOffer.currency.transmutation} • Alchemy: ${tr.theirOffer.currency.alchemy} • Chaos: ${tr.theirOffer.currency.chaos} • Shards: ${tr.theirOffer.currency.void_shard || 0}</div>`;
+      `<div style="font-size:11px;color:#e8c780">Transmute: ${tr.theirOffer.currency.transmutation} • Alchemy: ${tr.theirOffer.currency.alchemy} • Chaos: ${tr.theirOffer.currency.chaos} • Shards: ${tr.theirOffer.currency.void_shard || 0} • <b style="color:#fb923c">Crypton: ${tr.theirOffer.currency.crypton || 0}</b></div>`;
     document.getElementById('trade-their-status')!.textContent = tr.theirOffer.agreed ? '✓ Partner Agreed!' : 'Waiting for agreement...';
     document.getElementById('trade-countdown-label')!.textContent =
       tr.status === 'countdown' && tr.countdown !== null ? `Completing trade in ${Math.max(0, tr.countdown).toFixed(1)}s...` : '';
@@ -666,6 +695,11 @@ export class GameUI {
     bindSlotBtn('tb-dash', 2);
     bindSlotBtn('tb-rain', 3);
     bindSlotBtn('tb-vaal', 4);
+    document.getElementById('tb-ride')?.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      this.engine.audio.unlock();
+      this.engine.toggleMount();
+    }, { passive: false });
     document.getElementById('tb-interact')!.addEventListener('touchstart', (e) => {
       e.preventDefault();
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f' }));
@@ -699,6 +733,8 @@ export class GameUI {
     document.getElementById('btn-quests')!.addEventListener('click', () => this.toggleModal('quests'));
     document.getElementById('quest-tracker')!.addEventListener('click', () => this.toggleModal('quests'));
     document.getElementById('btn-map')!.addEventListener('click', () => this.toggleModal('map'));
+    document.getElementById('btn-shop')?.addEventListener('click', () => this.toggleModal('shop'));
+    document.getElementById('btn-ride')?.addEventListener('click', () => this.engine.toggleMount());
     document.getElementById('btn-audio')!.addEventListener('click', () => this.showToast(this.engine.audio.toggleMute() ? 'Audio muted' : 'Audio enabled'));
     document.getElementById('btn-guide')!.addEventListener('click', () => this.toggleGuideOverlay());
     document.getElementById('btn-close-guide')!.addEventListener('click', () => this.toggleGuideOverlay(false));
@@ -762,6 +798,8 @@ export class GameUI {
       else if (k === 'u') this.toggleModal('summons');
       else if (k === 'j') this.toggleModal('quests');
       else if (k === 'm') this.toggleModal('map');
+      else if (k === 'p') this.toggleModal('shop');
+      else if (k === 'h') this.engine.toggleMount();
       else if (k === 'n') this.showToast(this.engine.audio.toggleMute() ? 'Audio muted' : 'Audio enabled');
     });
     window.addEventListener('keyup', (e) => {
@@ -1020,6 +1058,19 @@ export class GameUI {
     document.getElementById('skill-group')!.classList.toggle('silenced-lock', snap.silenced);
     document.getElementById('summon-group')!.classList.toggle('silenced-lock', snap.silenced);
 
+    document.getElementById('btn-ride')?.classList.toggle('active', snap.isMounted);
+    document.getElementById('tb-ride')?.classList.toggle('active', snap.isMounted);
+    const tbFire = document.getElementById('tb-fire');
+    const tbArc = document.getElementById('tb-arc');
+    if (snap.isMounted && snap.equippedMount) {
+      const dd = DRAGONS[snap.equippedMount.dragonId];
+      if (tbFire) tbFire.textContent = dd.skill1.shortLabel;
+      if (tbArc) tbArc.textContent = dd.skill2.shortLabel;
+    } else {
+      if (tbFire) tbFire.textContent = 'ATK';
+      if (tbArc) tbArc.textContent = 'ARC';
+    }
+
     snap.skills.forEach((s) => {
       const se = document.getElementById(`skill-slot-${s.slotIndex}`);
       const ico = document.getElementById(`skill-ico-${s.slotIndex}`);
@@ -1027,6 +1078,28 @@ export class GameUI {
       const sk = document.getElementById(`skill-sock-${s.slotIndex}`);
       const def = SKILLS[s.id];
       if (!se || !ico || !ce || !sk || !def) return;
+
+      // Dynamically swap Slots 0 & 1 to Ridable Dragon Skills when flying!
+      if (snap.isMounted && snap.equippedMount && (s.slotIndex === 0 || s.slotIndex === 1)) {
+        const dd = DRAGONS[snap.equippedMount.dragonId];
+        const ds = s.slotIndex === 0 ? dd.skill1 : dd.skill2;
+        const dKey = `dragon_${snap.equippedMount.dragonId}_${s.slotIndex}`;
+        if (ico.getAttribute('data-sid') !== dKey) {
+          ico.innerHTML = '';
+          ico.appendChild(this.iconEl(`mount_${snap.equippedMount.dragonId}`));
+          ico.setAttribute('data-sid', dKey);
+          se.setAttribute('data-tip-title', `🐉 ${ds.name} (${s.keyLabel})`);
+          se.setAttribute('data-tip-body', ds.description);
+          se.style.borderColor = ds.color;
+        }
+        const dcd = snap.dragonSkillCds[s.slotIndex];
+        se.classList.remove('vaal-ready');
+        if (dcd > 0.12) { ce.classList.remove('hidden'); ce.textContent = dcd.toFixed(1); }
+        else ce.classList.add('hidden');
+        sk.innerHTML = '';
+        return;
+      }
+
       if (ico.getAttribute('data-sid') !== s.id) {
         ico.innerHTML = '';
         ico.appendChild(this.iconEl(`skill_${s.id}`));
@@ -1123,6 +1196,7 @@ export class GameUI {
     else if (this.activeModal === 'summons') this.renderSummonsModal();
     else if (this.activeModal === 'quests') this.renderQuestsModal();
     else if (this.activeModal === 'map') this.renderMapModal();
+    else if (this.activeModal === 'shop') this.renderShopModal();
     this.modalSubtitle.textContent = `LIVE • UNTARGETABLE • ${this.modalSubtitle.textContent}`;
   }
 
@@ -1188,15 +1262,56 @@ export class GameUI {
     );
     bestBtn.addEventListener('click', () => this.engine.equipBestGear());
     smartBox.append(prefRow, bestBtn);
-    left.append(eqGrid, stats, smartBox);
+
+    // Ridable Dragon Mount Slot (Cannot drop on death • Tradable!)
+    const mountBox = document.createElement('div');
+    mountBox.className = 'mount-slot-box';
+    const eqMount = this.engine.getEquippedMount();
+    mountBox.innerHTML = `<div class="mount-slot-head"><span>🐉 RIDABLE MOUNT SLOT</span><span style="font-size:9px;color:#86efac">No Drop • Tradable</span></div>`;
+    if (eqMount) {
+      const ds = getDragonStats(eqMount.dragonId, eqMount.level, this.engine.stats);
+      const mr = document.createElement('div');
+      mr.className = 'mount-row eq';
+      const ic = document.createElement('div'); ic.className = 'item-icon'; ic.appendChild(this.iconEl(`mount_${eqMount.dragonId}`));
+      const info = document.createElement('div'); info.style.flex = '1';
+      info.innerHTML = `<b style="color:#fef08a">${eqMount.name} • Lv.${eqMount.level}/10</b><div style="font-size:9.5px;color:#cbd5e1">HP +${ds.hp} • ATK ${ds.atk} • ${ds.flySpeedMult}× Spd</div>`;
+      const rideBtn = document.createElement('button');
+      rideBtn.className = this.engine.isMounted ? 'btn-primary' : 'btn-secondary';
+      rideBtn.style.cssText = 'padding:3px 7px;font-size:10px;';
+      rideBtn.textContent = this.engine.isMounted ? 'Land' : 'Fly [H]';
+      rideBtn.addEventListener('click', () => { this.engine.toggleMount(); this.renderModal(); });
+      mr.append(ic, info, rideBtn);
+      mountBox.appendChild(mr);
+    } else {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'font-size:10.5px;color:#94a3b8;text-align:center;padding:4px;';
+      empty.textContent = 'Empty — Acquire a Dragon in Mythical Shop [P]';
+      mountBox.appendChild(empty);
+    }
+    if (this.engine.ownedMounts.length > 0) {
+      const list = document.createElement('div'); list.className = 'mount-owned-list';
+      this.engine.ownedMounts.forEach((m) => {
+        if (m.id === eqMount?.id) return;
+        const row = document.createElement('div'); row.className = 'mount-row';
+        const ic = document.createElement('div'); ic.className = 'item-icon'; ic.appendChild(this.iconEl(`mount_${m.dragonId}`));
+        const txt = document.createElement('span'); txt.style.flex = '1'; txt.textContent = `${m.name} (Lv.${m.level}/10)`;
+        const eb = document.createElement('button'); eb.className = 'btn-secondary'; eb.style.cssText = 'padding:2px 6px;font-size:9.5px;'; eb.textContent = 'Equip';
+        eb.addEventListener('click', () => this.engine.equipMount(m.id));
+        row.append(ic, txt, eb);
+        list.appendChild(row);
+      });
+      mountBox.appendChild(list);
+    }
+    left.append(eqGrid, stats, smartBox, mountBox);
 
     const right = document.createElement('div'); right.className = 'panel-box';
     right.innerHTML = `<div class="panel-title">Currency Orbs & Unlimited Backpack</div>`;
     const cBar = document.createElement('div'); cBar.className = 'currency-bar';
-    (['transmutation', 'alchemy', 'chaos', 'void_shard'] as CurrencyType[]).forEach((c) => {
+    (['transmutation', 'alchemy', 'chaos', 'void_shard', 'crypton'] as CurrencyType[]).forEach((c) => {
       const btn = document.createElement('button');
       btn.className = `curr-btn ${this.selectedCurrency === c ? 'selected' : ''}`;
       if (c === 'void_shard') btn.style.borderColor = '#c026d3';
+      if (c === 'crypton') { btn.style.borderColor = '#fb923c'; btn.style.background = 'rgba(124,45,18,0.6)'; }
       btn.setAttribute('data-tip-title', CURRENCY_INFO[c].name);
       btn.setAttribute('data-tip-body', CURRENCY_INFO[c].desc);
       const ic = document.createElement('span'); ic.className = 'item-icon'; ic.appendChild(this.iconEl(CURRENCY_INFO[c].iconKey));
@@ -1204,6 +1319,10 @@ export class GameUI {
       btn.addEventListener('click', () => {
         if (c === 'void_shard') {
           this.showToast(`Void Shards (${this.engine.currency.void_shard || 0}/100): Open a Void Breach Portal in Atlas [M].`, 'void');
+          return;
+        }
+        if (c === 'crypton') {
+          this.openModal('shop');
           return;
         }
         this.selectedCurrency = this.selectedCurrency === c ? null : c;
@@ -1287,14 +1406,128 @@ export class GameUI {
     this.modalBody.appendChild(list);
   }
 
+  private renderShopModal() {
+    const have = this.engine.currency.crypton ?? 0;
+    this.modalTitle.textContent = 'Mythical Crypton Shop';
+    this.modalSubtitle.textContent = 'Crypton drops 100% (50–200) from Ultra Mythical Bosses (1/hour • shared with team!)';
+
+    const topBar = document.createElement('div');
+    topBar.style.cssText = 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;';
+    const tabs = document.createElement('div'); tabs.className = 'filter-tabs'; tabs.style.margin = '0';
+    ([
+      ['dragons', '🐉 Ridable Dragons'],
+      ['skills', '✦ Mythical Skills'],
+      ['gear', '⚔ Mythic Equipment']
+    ] as const).forEach(([id, lbl]) => {
+      const b = document.createElement('button');
+      b.className = `filter-tab ${this.shopTab === id ? 'active' : ''}`;
+      b.textContent = lbl;
+      b.addEventListener('click', () => { this.shopTab = id; this.renderModal(); });
+      tabs.appendChild(b);
+    });
+    const pill = document.createElement('div');
+    pill.className = 'crypton-pill';
+    const cIcon = document.createElement('span'); cIcon.style.cssText = 'width:18px;height:18px;display:inline-flex;'; cIcon.appendChild(this.iconEl('orb_crypton'));
+    pill.append(cIcon, document.createTextNode(`${have.toLocaleString()} Crypton`));
+    topBar.append(tabs, pill);
+    this.modalBody.appendChild(topBar);
+
+    const grid = document.createElement('div'); grid.className = 'shop-grid';
+    if (this.shopTab === 'dragons') {
+      DRAGON_ORDER.forEach((did) => {
+        const def = DRAGONS[did];
+        const ownedInstances = this.engine.ownedMounts.filter((m) => m.dragonId === did);
+        const st = getDragonStats(did, 1, this.engine.stats);
+        const card = document.createElement('div');
+        card.className = `shop-card ${ownedInstances.length ? 'owned' : ''}`;
+        card.innerHTML = `
+          <div class="shop-card-head">
+            <div class="item-icon"></div>
+            <div><div class="shop-name" style="color:${def.glowColor}">${def.name}</div><div class="shop-tag">${def.styleTag}</div></div>
+          </div>
+          <div style="font-size:11px;color:#cbd5e1">${def.description}</div>
+          <div class="shop-stats"><span>HP: <b>${st.hp}</b></span><span>ATK: <b>${st.atk}</b></span><span>Fly: <b>${st.flySpeedMult}×</b></span><span>Max: <b>Lv.10</b></span></div>
+          <div style="font-size:10px;color:#fde68a"><b>[LMB] ${def.skill1.name}:</b> ${def.skill1.cooldown}s CD • 20% MP</div>
+          <div style="font-size:10px;color:#fed7aa"><b>[RMB/Q] ${def.skill2.name}:</b> ${def.skill2.cooldown}s CD • 35% MP</div>
+        `;
+        card.querySelector('.item-icon')!.appendChild(this.iconEl(`mount_${did}`));
+        const buyBtn = document.createElement('button');
+        buyBtn.className = have >= def.priceCrypton ? 'btn-primary' : 'btn-secondary';
+        buyBtn.style.cssText = 'margin-top:auto;padding:6px;font-size:11.5px;';
+        buyBtn.textContent = `Buy for ${def.priceCrypton} Crypton`;
+        buyBtn.addEventListener('click', () => this.engine.buyDragon(did));
+        card.appendChild(buyBtn);
+
+        ownedInstances.forEach((inst) => {
+          const ist = getDragonStats(inst.dragonId, inst.level, this.engine.stats);
+          const upBtn = document.createElement('button');
+          upBtn.className = 'btn-secondary';
+          upBtn.style.cssText = 'padding:5px;font-size:10.5px;border-color:#fb923c;';
+          upBtn.textContent = inst.level >= 10
+            ? `★ Lv.10/10 MAX (HP ${ist.hp} • ATK ${ist.atk})`
+            : `Upgrade Lv.${inst.level}→${inst.level + 1} (${ist.upgradeCost} Crypton)`;
+          upBtn.disabled = inst.level >= 10;
+          upBtn.addEventListener('click', () => this.engine.upgradeDragon(inst.id));
+          card.appendChild(upBtn);
+        });
+        grid.appendChild(card);
+      });
+    } else if (this.shopTab === 'skills') {
+      SKILL_ORDER.filter((sid) => !!SKILLS[sid].mythicShopCost).forEach((sid) => {
+        const def = SKILLS[sid];
+        const unlocked = this.engine.unlockedMythicSkills.has(sid);
+        const card = document.createElement('div');
+        card.className = `shop-card ${unlocked ? 'owned' : ''}`;
+        card.innerHTML = `
+          <div class="shop-card-head">
+            <div class="item-icon"></div>
+            <div><div class="shop-name" style="color:${def.color}">${def.name}</div><div class="shop-tag">MYTHICAL • ${def.category.toUpperCase()} • ${def.baseCooldown}s CD</div></div>
+          </div>
+          <div style="font-size:11px;color:#cbd5e1">${def.description}</div>
+        `;
+        card.querySelector('.item-icon')!.appendChild(this.iconEl(`skill_${sid}`));
+        const btn = document.createElement('button');
+        btn.className = unlocked ? 'btn-secondary' : 'btn-primary';
+        btn.style.cssText = 'margin-top:auto;padding:6px;font-size:11.5px;';
+        btn.textContent = unlocked ? '✓ Unlocked (Equip in Skills [G])' : `Unlock for ${def.mythicShopCost} Crypton`;
+        btn.disabled = unlocked;
+        btn.addEventListener('click', () => this.engine.buyMythicSkill(sid));
+        card.appendChild(btn);
+        grid.appendChild(card);
+      });
+    } else {
+      MYTHICAL_GEAR_CATALOG.forEach((g) => {
+        const card = document.createElement('div');
+        card.className = 'shop-card';
+        card.innerHTML = `
+          <div class="shop-card-head">
+            <div class="item-icon"></div>
+            <div><div class="shop-name" style="color:#ff922b">${g.name}</div><div class="shop-tag">${g.slot.toUpperCase()} • ${g.classTag.toUpperCase()}</div></div>
+          </div>
+          <div style="font-size:11px;color:#e2e8f0">${g.summary}</div>
+          <div style="font-size:10px;color:#94a3b8;font-style:italic">"${g.flavor}"</div>
+        `;
+        card.querySelector('.item-icon')!.appendChild(this.iconEl(`slot_${g.slot}`));
+        const btn = document.createElement('button');
+        btn.className = have >= g.priceCrypton ? 'btn-primary' : 'btn-secondary';
+        btn.style.cssText = 'margin-top:auto;padding:6px;font-size:11.5px;';
+        btn.textContent = `Buy for ${g.priceCrypton} Crypton`;
+        btn.addEventListener('click', () => this.engine.buyMythicGear(g.id));
+        card.appendChild(btn);
+        grid.appendChild(card);
+      });
+    }
+    this.modalBody.appendChild(grid);
+  }
+
   private renderTreeModal() {
     this.modalTitle.textContent = `Atlas Passive Skill Tree — ${PASSIVE_NODES.length.toLocaleString()} Upgrades`;
-    this.modalSubtitle.textContent = `${this.engine.unspentPassives} ${this.engine.unspentPassives === 1 ? 'Point' : 'Points'} Available • 4 Highway Rings • 30 Cluster Wheels • Outer Keystones`;
+    this.modalSubtitle.textContent = `${this.engine.unspentPassives} ${this.engine.unspentPassives === 1 ? 'Point' : 'Points'} Available • 4 Highway Rings • 34 Cluster Wheels • +100 Ridables Nodes`;
 
     const wingCol = (w: string) =>
-      w === 'deadeye' ? '#4ee083' : w === 'juggernaut' ? '#f0645b' : w === 'elementalist' ? '#5ea8ff' : '#f2cf72';
+      w === 'deadeye' ? '#4ee083' : w === 'juggernaut' ? '#f0645b' : w === 'elementalist' ? '#5ea8ff' : w === 'dragonrider' ? '#f97316' : '#f2cf72';
     const wingLabel = (w: string) =>
-      w === 'deadeye' ? 'Deadeye (Ranger)' : w === 'juggernaut' ? 'Juggernaut (Marauder)' : w === 'elementalist' ? 'Elementalist (Witch)' : 'Atlas Origin';
+      w === 'deadeye' ? 'Deadeye (Ranger)' : w === 'juggernaut' ? 'Juggernaut (Marauder)' : w === 'elementalist' ? 'Elementalist (Witch)' : w === 'dragonrider' ? 'Dragonrider (Ridables)' : 'Atlas Origin';
 
     // Wide deterministic starfield spanning full 1,171-node Atlas
     const stars = Array.from({ length: 180 }, (_, i) => ({
@@ -1314,10 +1547,10 @@ export class GameUI {
     ptPill.textContent = `✦ ${this.engine.unspentPassives} Pts`;
     leftTools.appendChild(ptPill);
 
-    (['all', 'deadeye', 'juggernaut', 'elementalist', 'keystones'] as const).forEach((f) => {
+    (['all', 'deadeye', 'juggernaut', 'elementalist', 'dragonrider', 'keystones'] as const).forEach((f) => {
       const btn = document.createElement('button');
       btn.className = `filter-tab ${this.treeFilter === f ? 'active' : ''}`;
-      btn.textContent = f === 'all' ? 'All' : f === 'keystones' ? '◆ Keystones' : f.charAt(0).toUpperCase() + f.slice(1);
+      btn.textContent = f === 'all' ? 'All' : f === 'dragonrider' ? '🐉 Ridables' : f === 'keystones' ? '◆ Keystones' : f.charAt(0).toUpperCase() + f.slice(1);
       btn.addEventListener('click', () => {
         this.treeFilter = f;
         toolbar.querySelectorAll('.filter-tab').forEach((el) => el.classList.remove('active'));
@@ -1418,7 +1651,7 @@ export class GameUI {
       zLbl.textContent = `${Math.round(this.treeZoom * 100)}%`;
     };
     const fitFullAtlas = () => {
-      this.treeZoom = +Math.max(0.16, Math.min(0.32, Math.min(cssW / 3820, cssH / 3820) * 0.96)).toFixed(2);
+      this.treeZoom = +Math.max(0.12, Math.min(0.28, Math.min(cssW / 4900, cssH / 4900) * 0.96)).toFixed(2);
       this.treeOffset = { x: 0, y: 0 };
       zLbl.textContent = `${Math.round(this.treeZoom * 100)}%`;
     };
@@ -1984,6 +2217,7 @@ export class GameUI {
       const list = SKILL_ORDER.filter((sid) => {
         const d = SKILLS[sid];
         if (d.classRestriction && d.classRestriction !== this.engine.characterClass) return false;
+        if (d.mythicShopCost && !this.engine.unlockedMythicSkills.has(sid)) return false;
         if (this.skillCatFilter !== 'all' && d.category !== this.skillCatFilter) return false;
         if (q && !`${d.name} ${d.description} ${d.category} ${d.element ?? ''}`.toLowerCase().includes(q)) return false;
         return true;

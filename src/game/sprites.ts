@@ -449,9 +449,11 @@ function buildEnemySprite(arch: EnemyArchetype, frame: number): HTMLCanvasElemen
     px(ctx, cx + 3, 8 + bob, 6, 6, '#121318');
     px(ctx, cx + 4, 9 + bob, 4, 4, coat.m);
     px(ctx, cx + 6, 10 + bob, 1, 1, coat.eye);
+    px(ctx, cx + 7, 10 + bob, 1, 1, '#ffffff');
     const leg = frame === 1 ? 1 : 0;
     px(ctx, cx - 5, 16 + leg, 2, 3, coat.d);
     px(ctx, cx + 3, 16 - leg, 2, 3, coat.d);
+    px(ctx, cx - 6, 12 + bob, 10, 1, '#090b0f'); // 3D under-jaw depth shadow
     return c;
   }
 
@@ -801,6 +803,49 @@ function buildIcon(key: string): HTMLCanvasElement {
       px(ctx, 7, 4, 1, 5, '#f5d0fe');
       px(ctx, 8, 8, 1, 3, '#e879f9');
       break;
+    case 'orb_crypton':
+      // Volcanic fiery Crypton crystal!
+      px(ctx, 6, 1, 4, 2, '#2a0805');
+      px(ctx, 4, 3, 8, 10, '#2a0805');
+      px(ctx, 6, 13, 4, 2, '#2a0805');
+      px(ctx, 5, 4, 6, 8, '#dc2626');
+      px(ctx, 6, 2, 4, 12, '#ea580c');
+      px(ctx, 7, 3, 2, 9, '#facc15');
+      px(ctx, 7, 4, 1, 4, '#fffbeb');
+      px(ctx, 5, 6, 1, 3, '#ff9800');
+      px(ctx, 10, 8, 1, 3, '#ff9800');
+      break;
+    case 'slot_mount':
+      outlineCircle(ctx, 8, 8, 6, '#3b1d2a', o);
+      px(ctx, 3, 5, 4, 3, '#ff6d00');
+      px(ctx, 9, 5, 4, 3, '#ff6d00');
+      px(ctx, 6, 6, 4, 5, '#facc15');
+      px(ctx, 7, 7, 2, 3, '#fffbeb');
+      break;
+    case 'mount_abyssal_drake':
+      px(ctx, 2, 4, 12, 8, '#1a0c12');
+      px(ctx, 2, 3, 5, 5, '#b91c1c');
+      px(ctx, 9, 3, 5, 5, '#b91c1c');
+      px(ctx, 5, 5, 6, 6, '#2d1c24');
+      px(ctx, 6, 6, 4, 4, '#ff521b');
+      px(ctx, 7, 7, 2, 2, '#fef08a');
+      break;
+    case 'mount_inferno_dragon':
+      px(ctx, 2, 4, 12, 8, '#451a03');
+      px(ctx, 2, 3, 5, 5, '#f59e0b');
+      px(ctx, 9, 3, 5, 5, '#f59e0b');
+      px(ctx, 5, 5, 6, 6, '#ea580c');
+      px(ctx, 6, 6, 4, 4, '#fde047');
+      px(ctx, 7, 7, 2, 2, '#fffbeb');
+      break;
+    case 'mount_nemesis_dragon':
+      px(ctx, 2, 4, 12, 8, '#0f172a');
+      px(ctx, 2, 3, 5, 5, '#0ea5e9');
+      px(ctx, 9, 3, 5, 5, '#0ea5e9');
+      px(ctx, 5, 5, 6, 6, '#13203d');
+      px(ctx, 6, 6, 4, 4, '#67e8f9');
+      px(ctx, 7, 7, 2, 2, '#ffffff');
+      break;
     case 'gem_support':
       px(ctx, 4, 3, 8, 10, o);
       px(ctx, 5, 4, 6, 8, '#38c7a9');
@@ -1043,6 +1088,7 @@ export class SpriteBank {
     this.props.cattail = [buildSmallProp('cattail')];
     this.props.shrine_regen = [buildShrine('#3ec464', '#b8ffcb')];
     this.props.shrine_haste = [buildShrine('#3da8f5', '#c2ebff')];
+    this.props.shrine_invis = [buildShrine('#94a3b8', '#e9d5ff')];
     this.props.shrine_fortune = [buildShrine('#e8b83a', '#fff2a6')];
     this.props.chest = [buildChest(false)];
     this.chestOpen = buildChest(true);
@@ -1072,7 +1118,8 @@ export class SpriteBank {
 
     const iconKeys = [
       'slot_weapon', 'slot_armor', 'slot_helm', 'slot_boots', 'slot_ring', 'slot_amulet',
-      'orb_transmute', 'orb_alchemy', 'orb_chaos', 'orb_void_shard', 'gem_support',
+      'orb_transmute', 'orb_alchemy', 'orb_chaos', 'orb_void_shard', 'orb_crypton', 'gem_support',
+      'slot_mount', 'mount_abyssal_drake', 'mount_inferno_dragon', 'mount_nemesis_dragon',
       'flask_life', 'flask_mana', 'flask_quick',
       'skill_split_arrow', 'skill_arc_shot', 'skill_whirling_dash', 'skill_rain_of_arrows', 'skill_vaal_tempest',
       'summon_tome'

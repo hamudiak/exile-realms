@@ -1,14 +1,27 @@
 import { SoundEngine } from './audio';
 import { DEFAULT_UNLOCKED_MAPS, MAPS, MAP_ORDER, NORMAL_MAP_MOD, TERRITORIES, rollMapModifier } from './biomes';
 import {
+  DRAGONS,
+  DRAGON_ORDER,
+  MYTHICAL_GEAR_CATALOG,
+  drawDragonBreathStream,
+  drawDragonSkillStrike,
+  drawMountedDragon,
+  getDragonStats,
+  makeMountItem
+} from './dragons';
+import {
   ALL_SUPPORT_GEM_IDS,
   CURRENCY_INFO,
   SUPPORT_GEMS,
   applyCurrencyToItem,
+  createMythicShopItem,
   createStarterGear,
   generateItem,
-  rollChestBossUltraRare
+  rollChestBossUltraRare,
+  rollUltraMythicalGear
 } from './items';
+import { ULTRA_BOSS_CATALOG, ULTRA_BOSS_ORDER, createUltraMythicalBoss, renderUltraMythicalBoss } from './ultraBosses';
 import { NetManager } from './net';
 import { PASSIVE_MAP, canAllocateNode } from './passives';
 import { QUESTS } from './quests';
@@ -45,8 +58,11 @@ import {
   ChatMessagePayload,
   ComputedStats,
   CurrencyType,
+  DragonId,
   DreadZone,
   Enemy,
+  EnemyArchetype,
+  EnemyRarity,
   EquipPreference,
   EquipSlot,
   EquipmentItem,
@@ -56,6 +72,7 @@ import {
   LightningArc,
   MapId,
   MapModifier,
+  MountItem,
   Particle,
   PlayerAfflictionPayload,
   PlayerDebuffKind,
@@ -80,12 +97,13 @@ import {
   TerritoryId,
   TradeOffer,
   TradeSession,
+  UltraBossId,
   VoidPortalState,
   WorldDropPayloadItem,
   WorldHazard,
   WorldMap
 } from './types';
-import { MAX_PLAYERS_PER_SERVER, SERVER_SHARD_COUNT, drawWorldTerrain, generateVoidSanctum, generateWorld, getFixedMapSeed, getTerritoryAt, isTileWalkable } from './worldGen';
+import { MAX_PLAYERS_PER_SERVER, SERVER_SHARD_COUNT, drawWorldTerrain, findRandomWalkablePoint, generateVoidSanctum, generateWorld, getFixedMapSeed, getTerritoryAt, isTileWalkable } from './worldGen';
 
 const SAVE_KEY = 'exile_realms_save_v2';
 const SHARD_KEY = 'exile_last_shards_v1';
@@ -151,6 +169,13 @@ export interface HudSnapshot {
   isTeamLeader: boolean;
   teamLeaderName: string;
   silenced: boolean;
+  crypton: number;
+  isMounted: boolean;
+  equippedMount: MountItem | null;
+  ownedMounts: MountItem[];
+  dragonSkillCds: [number, number];
+  dragonBreathing: boolean;
+  ultraBossAlert: { name: string; title: string; active: boolean; nextSpawnSec: number; hpPct: number } | null;
 }
 
 export class GameEngine {
@@ -210,10 +235,28 @@ export class GameEngine {
   allocatedPassives = new Set<string>(['origin']);
   equipped: Partial<Record<EquipSlot, EquipmentItem>> = createStarterGear();
   inventory: EquipmentItem[] = [];
-  currency: Record<CurrencyType, number> = { transmutation: 3, alchemy: 1, chaos: 2, void_shard: 0 };
+  currency: Record<CurrencyType, number> = { transmutation: 3, alchemy: 1, chaos: 2, void_shard: 0, crypton: 0 };
   gemStash: SupportGemId[] = ['gmp', 'added_fire', 'fork'];
   equippedSkills: SkillId[] = [...DEFAULT_EQUIPPED_SKILLS];
   equipPreference: EquipPreference = 'auto';
+  ownedMounts: MountItem[] = [];
+  equippedMountId: string | null = null;
+  unlockedMythicSkills: Set<SkillId> = new Set();
+  isMounted = false;
+  dragonSkillCooldowns: [number, number] = [0, 0];
+  dragonBreathState: { active: boolean; remaining: number; maxDur: number; tickTimer: number; angle: number; dragonId: DragonId } | null = null;
+  dragonTailWhipTimer = 0;
+  dragonStrikes: { x: number; y: number; timer: number; duration: number; dragonId: DragonId; damage: number; hit: boolean; visualOnly?: boolean }[] = [];
+  shrineCooldowns = new Map<number, number>();
+  private shrineCheckTimer = 0;
+  respawnQueue = new Map<number, { respawnAt: number; archetype: EnemyArchetype; name: string; level: number; rarity: EnemyRarity; territory: TerritoryId; homeX: number; homeY: number; mods: string[] }>();
+  private respawnCheckTimer = 0;
+  private bossesDormant = false;
+  private miniBossWakeAt = 0;
+  private eliteBossWakeAt = 0;
+  private ultraBossSpawnAt = 0;
+  private lastUltraBossAt = 0;
+  private activeUltraBossId: number | null = null;
   skillSlots: Record<SkillId, SkillSlotState> = Object.fromEntries(
     SKILL_ORDER.map((id) => [
       id,
@@ -309,7 +352,8 @@ export class GameEngine {
     attackSpeed: 0, critChance: 8, moveSpeed: 0, armor: 18, eleResist: 0,
     lifeOnKill: 2, itemRarity: 0, manaRegen: 4, lifeRegen: 1, extraProj: 0,
     aoeScale: 0, cooldownRed: 0, lifeLeech: 0, vaalChargeRate: 0,
-    healPower: 0, shieldPower: 0, auraEffect: 0, threatWard: 0
+    healPower: 0, shieldPower: 0, auraEffect: 0, threatWard: 0,
+    mountHp: 0, mountDmg: 0, mountSpeed: 0, mountManaEff: 0, cryptonFind: 0
   };
 
   projectiles: Projectile[] = [];
@@ -356,6 +400,7 @@ export class GameEngine {
   onTeamDismissed: () => void = () => {};
   onChatMessage: (msg: ChatMessagePayload) => void = () => {};
   onServerPortalTransition: (phase: 'start' | 'arrive' | 'end', title: string, sub: string) => void = () => {};
+  onUltraBossAlert: (bossName: string, bossTitle: string, mapName: string) => void = () => {};
 
   chatBubbles = new Map<string, { text: string; createdAt: number; duration: number; isQuick: boolean }>();
   quickWheelOpen = false;
@@ -476,11 +521,26 @@ export class GameEngine {
             isBossDrop: true, protectedUntil: Date.now() + 20000
           });
         }
+        if (d.cryptonAmount && d.cryptonAmount > 0 && d.ownerTeamId && d.ownerTeamId === this.net.teamId) {
+          const a = Math.random() * Math.PI * 2;
+          this.groundLoot.push({
+            id: this.nextEntityId++, kind: 'currency',
+            x: d.x + Math.cos(a) * 16, y: d.y + Math.sin(a) * 16,
+            z: 8, vz: 78, vx: Math.cos(a) * 22, vy: Math.sin(a) * 22,
+            currency: 'crypton', amount: d.cryptonAmount,
+            label: `🔥 ${d.cryptonAmount} Crypton`, color: '#ff9800', beamColor: '#ff3d00',
+            life: 120, landedTimer: 0,
+            ownerId: d.ownerId, ownerTeamId: d.ownerTeamId, ownerName: d.ownerName,
+            isBossDrop: true, protectedUntil: Date.now() + 30000
+          });
+          this.onToast(`🔥 Shared Team Ultra Drop: ${d.cryptonAmount} Crypton!`, 'unique');
+        }
       },
       onShardSynced: ({ mapId, shardId, peerCount, isRelogin }) => {
         if (mapId !== this.world.id || shardId !== this.serverShard) return;
         const key = `${mapId}:${shardId}`;
         if (peerCount > 0) {
+          this.bossesDormant = false;
           fetchMapServerState(mapId, shardId).then((st) => {
             if (st && mapId === this.world.id && shardId === this.serverShard) {
               this.applyServerWorldState(st);
@@ -493,28 +553,37 @@ export class GameEngine {
               'level'
             );
           }
-        } else if (isRelogin) {
-          resetMapServerState(mapId, shardId).catch(() => {});
-          this.sessionShardStates.delete(key);
-          this.onToast(
-            this.enteredNewServerOnLogin
-              ? `✦ Lucky! Joined fresh Server #${shardId} on ${MAPS[mapId].name} (bosses & chests reset!)`
-              : `Server #${shardId} reset after logoff — bosses & chests refreshed!`,
-            'level'
-          );
         } else {
-          fetchMapServerState(mapId, shardId).then((st) => {
-            if (st && mapId === this.world.id && shardId === this.serverShard) {
-              this.applyServerWorldState(st);
-            }
-          }).catch(() => {});
+          // Empty server: wake boss/ultra-boss timers ONLY when first player enters!
+          this.startEmptyServerSpawnTimers();
+          if (isRelogin) {
+            resetMapServerState(mapId, shardId).catch(() => {});
+            this.sessionShardStates.delete(key);
+            this.onToast(
+              this.enteredNewServerOnLogin
+                ? `✦ Joined fresh Server #${shardId} — boss & Ultra Mythical counters started!`
+                : `Server #${shardId} awakened — boss & Ultra Mythical counters started!`,
+              'level'
+            );
+          } else {
+            fetchMapServerState(mapId, shardId).then((st) => {
+              if (st && mapId === this.world.id && shardId === this.serverShard) {
+                this.applyServerWorldState(st);
+              }
+            }).catch(() => {});
+          }
         }
         this.onStateChange();
       },
       onWorldStateDelta: (delta) => {
         if (delta.openedPropId !== undefined) {
           const prop = this.world.props.find((p) => p.id === delta.openedPropId);
-          if (prop) prop.used = true;
+          if (prop) {
+            prop.used = true;
+            if (delta.shrineReadyAt && prop.type.startsWith('shrine_')) {
+              this.shrineCooldowns.set(prop.id, delta.shrineReadyAt);
+            }
+          }
         }
         if (delta.slainBossId !== undefined) {
           const boss = this.world.enemies.find((e) => e.id === delta.slainBossId);
@@ -524,6 +593,46 @@ export class GameEngine {
           this.applyBossDefeatedState();
         }
         this.sessionShardStates.set(`${this.world.id}:${this.serverShard}`, this.getLocalWorldState());
+      },
+      onEnemyHitReceived: (data) => {
+        const e = this.world.enemies.find((x) => x.id === data.enemyId);
+        if (!e || e.dead) return;
+        e.hp = Math.max(0, Math.min(e.maxHp, data.hp));
+        e.hitFlash = 0.1;
+        this.burstParticles(e.x, e.y - 6, data.crit ? '#ffe066' : '#cbd5e1', 2);
+      },
+      onEnemyKillReceived: (data) => {
+        const e = this.world.enemies.find((x) => x.id === data.enemyId);
+        if (!e || e.dead) return;
+        e.dead = true; e.hp = 0;
+        if (data.isUltraMythical) {
+          this.activeUltraBossId = null;
+          this.lastUltraBossAt = Date.now();
+          if (data.nextUltraBossAt) this.ultraBossSpawnAt = data.nextUltraBossAt;
+          this.onToast(`☠ ${e.name} was slain! Next Ultra Mythical Boss in ~45–60m.`, 'unique');
+        } else if (data.respawnAt) {
+          this.respawnQueue.set(e.id, {
+            respawnAt: data.respawnAt, archetype: e.archetype, name: e.name,
+            level: e.level, rarity: e.rarity, territory: e.territory,
+            homeX: e.homeX, homeY: e.homeY, mods: [...e.mods]
+          });
+        }
+      },
+      onEnemyRespawnReceived: (data) => {
+        this.respawnQueue.delete(data.enemyId);
+        const e = this.world.enemies.find((x) => x.id === data.enemyId);
+        if (e) {
+          e.dead = false;
+          e.dormant = false;
+          e.x = data.x ?? e.homeX;
+          e.y = data.y ?? e.homeY;
+          e.hp = data.hp ?? e.maxHp;
+          this.burstParticles(e.x, e.y - 6, '#38bdf8', 8);
+        }
+      },
+      onUltraBossSpawnReceived: (data) => {
+        if (data.mapId !== this.world.id) return;
+        this.spawnUltraBossLocal(data.id, data.ultraBossId, data.x, data.y, data.hp, data.maxHp, data.level, data.damage, data.nextUltraBossAt);
       },
       onWorldStateSyncReceived: (state) => {
         this.applyServerWorldState(state);
@@ -586,9 +695,32 @@ export class GameEngine {
   getLocalWorldState(): ServerWorldState {
     const openedProps = this.world.props.filter((p) => p.used).map((p) => p.id);
     const slainBosses = this.world.enemies
-      .filter((e) => (e.rarity === 'miniboss' || e.rarity === 'elite_boss') && e.dead)
+      .filter((e) => (e.rarity === 'miniboss' || e.rarity === 'elite_boss') && e.dead && !e.isUltraMythical)
       .map((e) => e.id);
-    return { openedProps, slainBosses, bossDefeated: this.world.bossDefeated };
+    const shrineCooldowns: { propId: number; readyAt: number }[] = [];
+    const now = Date.now();
+    for (const [propId, readyAt] of this.shrineCooldowns.entries()) {
+      if (readyAt > now) shrineCooldowns.push({ propId, readyAt });
+    }
+    const respawnTimers: { id: number; respawnAt: number }[] = [];
+    for (const [id, info] of this.respawnQueue.entries()) {
+      if (info.respawnAt > now) respawnTimers.push({ id, respawnAt: info.respawnAt });
+    }
+    const ub = this.activeUltraBossId !== null
+      ? this.world.enemies.find((e) => e.id === this.activeUltraBossId && !e.dead && e.isUltraMythical)
+      : undefined;
+    return {
+      openedProps,
+      slainBosses,
+      bossDefeated: this.world.bossDefeated,
+      shrineCooldowns,
+      respawnTimers,
+      activeUltraBoss: ub
+        ? { id: ub.id, ultraBossId: ub.ultraBossId!, x: ub.x, y: ub.y, hp: ub.hp, maxHp: ub.maxHp, level: ub.level, damage: ub.damage }
+        : null,
+      lastUltraBossAt: this.lastUltraBossAt,
+      nextUltraBossAt: this.ultraBossSpawnAt
+    };
   }
 
   private applyBossDefeatedState() {
@@ -613,10 +745,24 @@ export class GameEngine {
 
   applyServerWorldState(state: ServerWorldState) {
     if (!state) return;
+    const now = Date.now();
     if (Array.isArray(state.openedProps) && state.openedProps.length > 0) {
       const set = new Set(state.openedProps);
       for (const p of this.world.props) {
         if (set.has(p.id)) p.used = true;
+      }
+    }
+    if (Array.isArray(state.shrineCooldowns)) {
+      for (const sc of state.shrineCooldowns) {
+        const p = this.world.props.find((x) => x.id === sc.propId && x.type.startsWith('shrine_'));
+        if (!p) continue;
+        if (sc.readyAt > now) {
+          p.used = true;
+          this.shrineCooldowns.set(sc.propId, sc.readyAt);
+        } else {
+          p.used = false;
+          this.shrineCooldowns.delete(sc.propId);
+        }
       }
     }
     if (Array.isArray(state.slainBosses) && state.slainBosses.length > 0) {
@@ -628,19 +774,125 @@ export class GameEngine {
         }
       }
     }
+    if (Array.isArray(state.respawnTimers)) {
+      for (const rt of state.respawnTimers) {
+        if (rt.respawnAt <= now) continue;
+        const e = this.world.enemies.find((x) => x.id === rt.id);
+        if (e) {
+          e.dead = true; e.hp = 0;
+          this.respawnQueue.set(e.id, {
+            respawnAt: rt.respawnAt, archetype: e.archetype, name: e.name,
+            level: e.level, rarity: e.rarity, territory: e.territory,
+            homeX: e.homeX, homeY: e.homeY, mods: [...e.mods]
+          });
+        }
+      }
+    }
+    if (state.lastUltraBossAt) this.lastUltraBossAt = Math.max(this.lastUltraBossAt, state.lastUltraBossAt);
+    if (state.nextUltraBossAt) this.ultraBossSpawnAt = state.nextUltraBossAt;
+    if (state.activeUltraBoss && !this.world.enemies.some((e) => e.id === state.activeUltraBoss!.id && !e.dead)) {
+      const ab = state.activeUltraBoss;
+      this.spawnUltraBossLocal(ab.id, ab.ultraBossId, ab.x, ab.y, ab.hp, ab.maxHp, ab.level, ab.damage, state.nextUltraBossAt || this.ultraBossSpawnAt);
+    }
     if (state.bossDefeated) {
       this.applyBossDefeatedState();
     }
     this.sessionShardStates.set(`${this.world.id}:${this.serverShard}`, this.getLocalWorldState());
   }
 
-  private recordWorldMutation(delta: { openedPropId?: number; slainBossId?: number; bossDefeated?: boolean }) {
+  private recordWorldMutation(delta: { openedPropId?: number; shrineReadyAt?: number; slainBossId?: number; bossDefeated?: boolean }) {
     const state = this.getLocalWorldState();
     this.sessionShardStates.set(`${this.world.id}:${this.serverShard}`, state);
     if (this.net.online) {
       this.net.broadcastWorldDelta(delta);
       saveMapServerState(this.world.id, this.serverShard, state).catch(() => {});
     }
+  }
+
+  private startEmptyServerSpawnTimers() {
+    if (this.world.id === 'void_sanctum') return;
+    const now = Date.now();
+    this.bossesDormant = true;
+    this.miniBossWakeAt = now + 6000;
+    this.eliteBossWakeAt = now + 10000;
+    // Empty servers have NO spawned Ultra Boss until a player joins, then schedule within 45–60m (first spawn 25s if none in last hour)!
+    if (this.activeUltraBossId === null && (this.lastUltraBossAt === 0 || now - this.lastUltraBossAt >= 2700_000)) {
+      this.ultraBossSpawnAt = now + 25_000;
+    } else if (this.ultraBossSpawnAt <= now) {
+      this.ultraBossSpawnAt = Math.max(this.lastUltraBossAt + 3600_000, now + 2700_000);
+    }
+    for (const e of this.world.enemies) {
+      if ((e.rarity === 'miniboss' || e.rarity === 'elite_boss') && !e.dead && !e.isUltraMythical && !e.chestBoss) {
+        e.dormant = true;
+      }
+    }
+  }
+
+  private spawnUltraBossLocal(
+    id: number,
+    ultraBossId: UltraBossId,
+    x: number,
+    y: number,
+    hp: number,
+    maxHp: number,
+    level: number,
+    damage: number,
+    nextUltraBossAt: number
+  ) {
+    // Strictly prevent 2 overlapping Ultra Mythical Bosses on one map!
+    if (this.activeUltraBossId !== null && this.world.enemies.some((e) => e.id === this.activeUltraBossId && !e.dead)) {
+      return;
+    }
+    const def = ULTRA_BOSS_CATALOG[ultraBossId];
+    const boss = createUltraMythicalBoss(
+      id, ultraBossId, x, y, getTerritoryAt(this.world, x, y),
+      MAPS[this.world.id], Math.max(this.level, level - 5), this.world.modifier
+    );
+    boss.hp = hp;
+    boss.maxHp = maxHp;
+    boss.level = level;
+    boss.damage = damage;
+    this.world.enemies.push(boss);
+    this.activeUltraBossId = boss.id;
+    this.ultraBossSpawnAt = nextUltraBossAt;
+    this.audio.playReaperToll();
+    this.audio.playBossRoar();
+    this.dreadPulseTimer = 5.0;
+    this.onUltraBossAlert(def.name, def.title, MAPS[this.world.id].name);
+    this.onToast(`☠ ULTRA MYTHICAL BOSS SPAWNED: ${def.name}! Check the flashing volcanic beacon on the minimap!`, 'unique');
+    this.onStateChange();
+  }
+
+  triggerUltraMythicalBossSpawn() {
+    if (this.world.id === 'void_sanctum') return;
+    if (this.activeUltraBossId !== null && this.world.enemies.some((e) => e.id === this.activeUltraBossId && !e.dead)) {
+      return;
+    }
+    const pt = findRandomWalkablePoint(this.world, 28);
+    const ubId = ULTRA_BOSS_ORDER[Math.floor(Math.random() * ULTRA_BOSS_ORDER.length)];
+    const boss = createUltraMythicalBoss(
+      this.nextEntityId++, ubId, pt.x, pt.y, pt.territory,
+      MAPS[this.world.id], this.level, this.world.modifier
+    );
+    const nextAt = Date.now() + 3600_000; // 1 an hour max
+    this.world.enemies.push(boss);
+    this.activeUltraBossId = boss.id;
+    this.ultraBossSpawnAt = nextAt;
+    const def = ULTRA_BOSS_CATALOG[ubId];
+    this.audio.playReaperToll();
+    this.audio.playBossRoar();
+    this.dreadPulseTimer = 5.0;
+    this.onUltraBossAlert(def.name, def.title, MAPS[this.world.id].name);
+    this.onToast(`☠ ULTRA MYTHICAL BOSS: ${def.name} appeared on ${MAPS[this.world.id].name}! (100% 50–200 Crypton!)`, 'unique');
+    if (this.net.online && !this.soloServerMode) {
+      this.net.broadcastUltraBossSpawn({
+        id: boss.id, ultraBossId: ubId, x: pt.x, y: pt.y,
+        hp: boss.hp, maxHp: boss.maxHp, level: boss.level, damage: boss.damage,
+        mapId: this.world.id, nextUltraBossAt: nextAt
+      });
+      saveMapServerState(this.world.id, this.serverShard, this.getLocalWorldState()).catch(() => {});
+    }
+    this.onStateChange();
   }
 
   async connectToPublicServer(mapId: MapId) {
@@ -965,6 +1217,9 @@ export class GameEngine {
       inventory: this.inventory, currency: this.currency, gemStash: this.gemStash, skillGems,
       equippedSkills: [...this.equippedSkills],
       equipPreference: this.equipPreference,
+      ownedMounts: this.ownedMounts.map((m) => ({ ...m })),
+      equippedMountId: this.equippedMountId,
+      unlockedMythicSkills: Array.from(this.unlockedMythicSkills),
       summonLevels: this.summonLevels, equippedSummons: this.equippedSummons,
       quests: this.quests, discoveredTerritories: Array.from(this.discoveredTerritories),
       unlockedMaps: Array.from(this.unlockedMaps), defeatedBosses: Array.from(this.defeatedBosses),
@@ -988,8 +1243,16 @@ export class GameEngine {
       transmutation: d.currency?.transmutation ?? 2,
       alchemy: d.currency?.alchemy ?? 1,
       chaos: d.currency?.chaos ?? 1,
-      void_shard: d.currency?.void_shard ?? 0
+      void_shard: d.currency?.void_shard ?? 0,
+      crypton: d.currency?.crypton ?? 0
     };
+    this.ownedMounts = Array.isArray(d.ownedMounts) ? d.ownedMounts.map((m) => ({ ...m })) : [];
+    this.equippedMountId = d.equippedMountId && this.ownedMounts.some((m) => m.id === d.equippedMountId)
+      ? d.equippedMountId
+      : (this.ownedMounts[0]?.id ?? null);
+    this.unlockedMythicSkills = new Set(Array.isArray(d.unlockedMythicSkills) ? d.unlockedMythicSkills : []);
+    this.isMounted = false;
+    this.dragonBreathState = null;
     this.gemStash = d.gemStash || [];
     for (const s of SKILL_ORDER) {
       this.skillSlots[s] = { id: s, cooldown: 0, gems: d.skillGems?.[s] ? [...d.skillGems[s]] : [] };
@@ -1045,7 +1308,12 @@ export class GameEngine {
     this.allocatedPassives = new Set(['origin']);
     this.equipped = createStarterGear(this.characterClass);
     this.inventory = [];
-    this.currency = { transmutation: 3, alchemy: 1, chaos: 2, void_shard: 0 };
+    this.currency = { transmutation: 3, alchemy: 1, chaos: 2, void_shard: 0, crypton: 0 };
+    this.ownedMounts = [];
+    this.equippedMountId = null;
+    this.unlockedMythicSkills.clear();
+    this.isMounted = false;
+    this.dragonBreathState = null;
     this.gemStash = ['gmp', 'added_fire', 'fork'];
     this.equippedSkills = getDefaultSkillsForClass(this.characterClass);
     this.equipPreference = this.characterClass === 'support' ? 'support' : 'auto';
@@ -1259,22 +1527,207 @@ export class GameEngine {
   private completeTrade() {
     if (!this.activeTrade) return;
     const t = this.activeTrade;
-    // Remove my offered items & currency
+    // Remove my offered items, mounts & currency
     const offeredIds = new Set(t.myOffer.items.map((x) => x.id));
     this.inventory = this.inventory.filter((it) => !offeredIds.has(it.id));
-    (['transmutation', 'alchemy', 'chaos', 'void_shard'] as CurrencyType[]).forEach((c) => {
+    const offeredMountIds = new Set((t.myOffer.mounts ?? []).map((m) => m.id));
+    if (offeredMountIds.size > 0) {
+      if (this.equippedMountId && offeredMountIds.has(this.equippedMountId)) {
+        this.isMounted = false;
+        this.dragonBreathState = null;
+        this.equippedMountId = null;
+      }
+      this.ownedMounts = this.ownedMounts.filter((m) => !offeredMountIds.has(m.id));
+    }
+    (['transmutation', 'alchemy', 'chaos', 'void_shard', 'crypton'] as CurrencyType[]).forEach((c) => {
       this.currency[c] = Math.max(0, (this.currency[c] || 0) - (t.myOffer.currency[c] || 0));
       this.currency[c] += t.theirOffer.currency[c] || 0;
     });
-    // Receive their offered items
+    // Receive their offered items & mounts
     for (const it of t.theirOffer.items) this.inventory.push(it);
+    for (const m of t.theirOffer.mounts ?? []) {
+      this.ownedMounts.push({ ...m });
+      if (!this.equippedMountId) this.equippedMountId = m.id;
+    }
     this.activeTrade = null;
     this.tradeSuccessTimer = 1.0;
+    this.recomputeStats();
     this.onTradeChange(null);
     this.onTradeSuccess();
     this.audio.playLoot('unique');
     this.saveGame();
     this.onStateChange();
+  }
+
+  tradeAddMount(mountId: string) {
+    if (!this.activeTrade || this.activeTrade.status === 'countdown') return;
+    const m = this.ownedMounts.find((x) => x.id === mountId);
+    if (!m) return;
+    if (!this.activeTrade.myOffer.mounts) this.activeTrade.myOffer.mounts = [];
+    if (this.activeTrade.myOffer.mounts.some((x) => x.id === mountId)) return;
+    if (this.equippedMountId === mountId && this.isMounted) {
+      this.isMounted = false;
+      this.dragonBreathState = null;
+    }
+    this.activeTrade.myOffer.mounts.push({ ...m });
+    this.activeTrade.myOffer.agreed = false;
+    this.syncTradeOffer();
+  }
+
+  tradeRemoveMount(mountId: string) {
+    if (!this.activeTrade || this.activeTrade.status === 'countdown') return;
+    this.activeTrade.myOffer.mounts = (this.activeTrade.myOffer.mounts ?? []).filter((x) => x.id !== mountId);
+    this.activeTrade.myOffer.agreed = false;
+    this.syncTradeOffer();
+  }
+
+  // ================= Ridable Dragons & Mythical Crypton Shop =================
+  getEquippedMount(): MountItem | null {
+    if (!this.equippedMountId) return null;
+    return this.ownedMounts.find((m) => m.id === this.equippedMountId) ?? null;
+  }
+
+  equipMount(mountId: string) {
+    const m = this.ownedMounts.find((x) => x.id === mountId);
+    if (!m) return;
+    this.equippedMountId = m.id;
+    this.recomputeStats();
+    this.audio.playClick();
+    this.onToast(`Equipped ${m.name} (Lv.${m.level}) in Mount Slot! Press [H] or 🐉 to fly.`, 'level');
+    this.saveGame();
+    this.onStateChange();
+  }
+
+  unequipMount() {
+    if (!this.equippedMountId) return;
+    this.isMounted = false;
+    this.dragonBreathState = null;
+    this.equippedMountId = null;
+    this.recomputeStats();
+    this.audio.playClick();
+    this.saveGame();
+    this.onStateChange();
+  }
+
+  toggleMount() {
+    if (this.dead || !this.started) return;
+    const m = this.getEquippedMount();
+    if (!m) {
+      this.onToast('No Dragon equipped! Visit the Mythical Shop [P] to acquire a flying dragon with Crypton.', 'rare');
+      return;
+    }
+    this.isMounted = !this.isMounted;
+    this.dragonBreathState = null;
+    this.recomputeStats();
+    if (this.isMounted) {
+      const ds = getDragonStats(m.dragonId, m.level, this.stats);
+      this.player.hp = Math.min(this.player.maxHp, this.player.hp + Math.round(ds.hp * 0.25));
+      this.audio.playBossRoar();
+      this.burstParticles(this.player.x, this.player.y - 10, DRAGONS[m.dragonId].glowColor, 26);
+      this.addShake(0.22, 2.8);
+      this.onToast(`🐉 Mounted ${m.name} (Lv.${m.level})! ${ds.flySpeedMult}× Flight Speed • Flies over water • Ground units cannot hit you!`, 'unique');
+    } else {
+      const tx = Math.floor(this.player.x / 16), ty = Math.floor(this.player.y / 16);
+      if (!isTileWalkable(this.world, tx, ty, false)) {
+        for (let r = 1; r <= 12; r++) {
+          let found = false;
+          for (let a = 0; a < 12; a++) {
+            const ang = (a / 12) * Math.PI * 2;
+            const ntx = tx + Math.round(Math.cos(ang) * r);
+            const nty = ty + Math.round(Math.sin(ang) * r);
+            if (isTileWalkable(this.world, ntx, nty, false)) {
+              this.player.x = ntx * 16 + 8;
+              this.player.y = nty * 16 + 8;
+              found = true; break;
+            }
+          }
+          if (found) break;
+        }
+      }
+      this.audio.playClick();
+      this.onToast(`Dismounted ${m.name}.`);
+    }
+    this.onStateChange();
+  }
+
+  buyDragon(dragonId: DragonId): boolean {
+    const def = DRAGONS[dragonId];
+    if ((this.currency.crypton ?? 0) < def.priceCrypton) {
+      this.onToast(`Need ${def.priceCrypton} Crypton (${this.currency.crypton ?? 0}/${def.priceCrypton})! Slay Ultra Mythical Bosses (100% 50–200 drop).`, 'unique');
+      return false;
+    }
+    this.currency.crypton -= def.priceCrypton;
+    const item = makeMountItem(dragonId, 1);
+    this.ownedMounts.push(item);
+    if (!this.equippedMountId) this.equippedMountId = item.id;
+    this.audio.playLevelUp();
+    this.burstParticles(this.player.x, this.player.y - 10, def.glowColor, 28);
+    this.onToast(`🔥 Acquired ${def.name}! Press [H] or 🐉 to mount & fly! (Tradable • Cannot drop on death)`, 'unique');
+    this.saveGame();
+    this.onStateChange();
+    return true;
+  }
+
+  upgradeDragon(mountId: string): boolean {
+    const m = this.ownedMounts.find((x) => x.id === mountId);
+    if (!m) return false;
+    const def = DRAGONS[m.dragonId];
+    if (m.level >= def.maxLevel) {
+      this.onToast(`${m.name} is already MAX Level (${def.maxLevel})!`, 'level');
+      return false;
+    }
+    const { upgradeCost } = getDragonStats(m.dragonId, m.level, this.stats);
+    if ((this.currency.crypton ?? 0) < upgradeCost) {
+      this.onToast(`Need ${upgradeCost} Crypton to level ${m.name} to Lv.${m.level + 1}.`, 'unique');
+      return false;
+    }
+    this.currency.crypton -= upgradeCost;
+    m.level += 1;
+    this.recomputeStats();
+    this.audio.playLevelUp();
+    const st = getDragonStats(m.dragonId, m.level, this.stats);
+    this.onToast(`★ ${m.name} leveled up to Lv.${m.level}/10! (HP ${st.hp} • ATK ${st.atk})`, 'unique');
+    this.saveGame();
+    this.onStateChange();
+    return true;
+  }
+
+  buyMythicSkill(skillId: SkillId): boolean {
+    const def = SKILLS[skillId];
+    if (!def || !def.mythicShopCost) return false;
+    if (this.unlockedMythicSkills.has(skillId)) {
+      this.onToast(`${def.name} is already unlocked!`, 'level');
+      return false;
+    }
+    if ((this.currency.crypton ?? 0) < def.mythicShopCost) {
+      this.onToast(`Need ${def.mythicShopCost} Crypton to unlock ${def.name}.`, 'unique');
+      return false;
+    }
+    this.currency.crypton -= def.mythicShopCost;
+    this.unlockedMythicSkills.add(skillId);
+    this.audio.playLevelUp();
+    this.onToast(`✦ Unlocked Mythical Skill: ${def.name}! Equip it in Skills [G].`, 'unique');
+    this.saveGame();
+    this.onStateChange();
+    return true;
+  }
+
+  buyMythicGear(gearId: string): boolean {
+    const def = MYTHICAL_GEAR_CATALOG.find((g) => g.id === gearId);
+    if (!def) return false;
+    if ((this.currency.crypton ?? 0) < def.priceCrypton) {
+      this.onToast(`Need ${def.priceCrypton} Crypton to buy ${def.name}.`, 'unique');
+      return false;
+    }
+    const item = createMythicShopItem(gearId, Math.max(15, this.level), this.characterClass);
+    if (!item) return false;
+    this.currency.crypton -= def.priceCrypton;
+    this.inventory.push(item);
+    this.audio.playLoot('unique');
+    this.onToast(`🔥 Purchased Mythic Gear: ${item.name}! Check your Backpack [B].`, 'unique');
+    this.saveGame();
+    this.onStateChange();
+    return true;
   }
 
   // ================= PvP & Inventory Drop Penalty Helpers =================
@@ -1462,7 +1915,8 @@ export class GameEngine {
       attackSpeed: 0, critChance: 8, moveSpeed: 0, armor: 10, eleResist: 0,
       lifeOnKill: 2, itemRarity: 0, manaRegen: isSup ? 6.5 : 5, lifeRegen: isSup ? 2.5 : 1.5, extraProj: 0,
       aoeScale: isSup ? 12 : 0, cooldownRed: isSup ? 12 : 0, lifeLeech: 0, vaalChargeRate: 0,
-      healPower: isSup ? 20 : 0, shieldPower: isSup ? 20 : 0, auraEffect: isSup ? 15 : 0, threatWard: isSup ? 15 : 0
+      healPower: isSup ? 20 : 0, shieldPower: isSup ? 20 : 0, auraEffect: isSup ? 15 : 0, threatWard: isSup ? 15 : 0,
+      mountHp: 0, mountDmg: 0, mountSpeed: 0, mountManaEff: 0, cryptonFind: 0
     };
     for (const item of Object.values(this.equipped)) {
       if (!item) continue;
@@ -1474,6 +1928,13 @@ export class GameEngine {
       if (!node) continue;
       for (const [k, v] of Object.entries(node.stats)) {
         if (typeof v === 'number') s[k as keyof ComputedStats] += v;
+      }
+    }
+    if (this.isMounted) {
+      const m = this.getEquippedMount();
+      if (m) {
+        const ds = getDragonStats(m.dragonId, m.level, s);
+        s.maxHp += ds.hp;
       }
     }
     this.stats = s;
@@ -1693,6 +2154,10 @@ export class GameEngine {
       if (cached) this.applyServerWorldState(cached);
     }
     this.voidState.activePortal = null;
+    this.shrineCooldowns.clear();
+    this.respawnQueue.clear();
+    this.activeUltraBossId = null;
+    this.bossesDormant = false;
     this.projectiles = [];
     this.telegraphs = [];
     this.groundZones = [];
@@ -2088,7 +2553,8 @@ export class GameEngine {
       cooldownRed: 2.6, lifeLeech: 8.5, maxHp: 0.95, armor: 0.85,
       eleResist: 2.3, lifeRegen: 3.2, lifeOnKill: 2.6, maxMana: 0.65,
       manaRegen: 2.4, moveSpeed: 2.4, itemRarity: 1.4, vaalChargeRate: 1.5,
-      healPower: 0.8, shieldPower: 0.8, auraEffect: 0.8, threatWard: 0.8
+      healPower: 0.8, shieldPower: 0.8, auraEffect: 0.8, threatWard: 0.8,
+      mountHp: 1.5, mountDmg: 2.0, mountSpeed: 1.6, mountManaEff: 1.5, cryptonFind: 2.2
     };
     if (this.characterClass === 'support') {
       w.healPower = 6.2; w.shieldPower = 6.0; w.auraEffect = 5.6; w.threatWard = 4.8;
@@ -2170,7 +2636,8 @@ export class GameEngine {
       cooldownRed: 'CDR', lifeLeech: 'Leech', maxHp: 'Max Life', armor: 'Armour',
       eleResist: 'Ele Res', lifeRegen: 'Life Regen', lifeOnKill: 'Life/Kill', maxMana: 'Max Mana',
       manaRegen: 'Mana Regen', moveSpeed: 'Move Spd', itemRarity: 'Rarity %', vaalChargeRate: 'Vaal Rate',
-      healPower: 'Heal Pwr', shieldPower: 'Shield Str', auraEffect: 'Aura Pwr', threatWard: 'Ward %'
+      healPower: 'Heal Pwr', shieldPower: 'Shield Str', auraEffect: 'Aura Pwr', threatWard: 'Ward %',
+      mountHp: 'Mount HP', mountDmg: 'Dragon Atk', mountSpeed: 'Fly Spd', mountManaEff: 'Dragon Mana', cryptonFind: 'Crypton %'
     };
     const topStats = (Object.keys(w) as StatKey[])
       .sort((a, b) => (b === 'extraProj' ? w[b] * 0.14 : w[b]) - (a === 'extraProj' ? w[a] * 0.14 : w[a]))
@@ -2583,8 +3050,85 @@ export class GameEngine {
   }
 
   castSkillSlot(slotIdx: number) {
+    if (this.isMounted && (slotIdx === 0 || slotIdx === 1)) {
+      this.castDragonSkill(slotIdx);
+      return;
+    }
     const sid = this.equippedSkills[slotIdx];
     if (sid && SKILLS[sid]) this.castSkill(sid);
+  }
+
+  private castDragonSkill(slotIdx: 0 | 1) {
+    if (this.dead || !this.started || !this.isMounted) return;
+    const mount = this.getEquippedMount();
+    if (!mount) { this.isMounted = false; return; }
+    const def = DRAGONS[mount.dragonId];
+    const sk = slotIdx === 0 ? def.skill1 : def.skill2;
+    if (this.dragonSkillCooldowns[slotIdx] > 0) return;
+
+    const ds = getDragonStats(mount.dragonId, mount.level, this.stats);
+    const cdr = Math.max(0.45, 1 - this.stats.cooldownRed / 100);
+    const manaFrac = sk.manaCostPct * ds.manaCostMult;
+    const fullCost = Math.round(this.player.maxMana * manaFrac);
+
+    if (slotIdx === 0) {
+      // Skill 1: Channeled Fire Charge / Solar Blaze / Abyssal Frost Torrent (drains 20% Mana over duration!)
+      if (this.player.mana < Math.max(5, Math.round(fullCost * 0.25))) {
+        this.spawnFloat(this.player.x, this.player.y - 34, 'LOW MANA!', '#60a5fa', 1.0);
+        return;
+      }
+      const aimAngle = this.mobileMode
+        ? this.mobileAimAngle
+        : Math.atan2(this.mouse.wy - (this.player.y - 16), this.mouse.wx - this.player.x);
+      this.dragonSkillCooldowns[0] = sk.cooldown * cdr;
+      this.dragonBreathState = {
+        active: true,
+        remaining: sk.duration,
+        maxDur: sk.duration,
+        tickTimer: 0.05,
+        angle: aimAngle,
+        dragonId: mount.dragonId
+      };
+      this.audio.playBossRoar();
+      this.addShake(0.24, 2.6);
+      this.spawnFloat(this.player.x, this.player.y - 42, `🔥 ${sk.name.toUpperCase()}!`, sk.accentColor, 1.15);
+      this.onStateChange();
+    } else {
+      // Skill 2: Abomination / Cinder Cataclysm / Nemesis Maelstrom — tail shakes left/right & strikes EVERY enemy beneath!
+      if (this.player.mana < fullCost) {
+        this.spawnFloat(this.player.x, this.player.y - 34, `NEED ${Math.round(manaFrac * 100)}% MANA`, '#60a5fa', 0.95);
+        return;
+      }
+      this.player.mana -= fullCost;
+      this.dragonSkillCooldowns[1] = sk.cooldown * cdr;
+      this.dragonTailWhipTimer = sk.duration;
+      this.audio.playBossRoar();
+      this.audio.playVaal();
+      this.addShake(0.42, 4.2);
+
+      const playerBase = this.stats.physDmg + this.stats.fireDmg + this.stats.coldDmg + this.stats.lightDmg;
+      const totalDmg = Math.max(40, Math.round((playerBase + ds.atk) * sk.dmgMult));
+      const targets = this.world.enemies.filter(
+        (e) => !e.dead && !e.dormant && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= sk.radius
+      );
+      if (targets.length === 0) {
+        this.burstParticles(this.player.x, this.player.y - 12, sk.color, 18);
+        this.spawnFloat(this.player.x, this.player.y - 42, `${sk.name.toUpperCase()}!`, sk.accentColor, 1.15);
+      } else {
+        this.spawnFloat(this.player.x, this.player.y - 42, `☠ ${sk.name.toUpperCase()} (${targets.length})!`, sk.accentColor, 1.25);
+        targets.forEach((e, idx) => {
+          this.dragonStrikes.push({
+            x: e.x, y: e.y,
+            timer: -Math.min(0.45, idx * 0.04),
+            duration: 0.42,
+            dragonId: mount.dragonId,
+            damage: totalDmg,
+            hit: false
+          });
+        });
+      }
+      this.onStateChange();
+    }
   }
 
   castSkill(skillId: SkillId) {
@@ -3628,15 +4172,24 @@ export class GameEngine {
       }
       if (p.type.startsWith('shrine_') && !p.used) {
         p.used = true;
-        this.recordWorldMutation({ openedPropId: p.id });
+        const readyAt = Date.now() + 120_000; // Synced 2-minute Energy Pole respawn cooldown!
+        this.shrineCooldowns.set(p.id, readyAt);
+        this.recordWorldMutation({ openedPropId: p.id, shrineReadyAt: readyAt });
         this.audio.playLevelUp();
         if (p.type === 'shrine_regen') {
           this.addBuff('regen', 'Rejuvenation', 14, '#5ef27c');
           if (this.playerDebuffs.no_healing <= 0) this.player.hp = this.player.maxHp;
-          this.onToast(this.playerDebuffs.no_healing > 0 ? 'Shrine of Life: Regen active (Heal blocked!)' : 'Shrine of Life: Full heal + Regen!', 'level');
+          this.onToast(this.playerDebuffs.no_healing > 0 ? 'Energy Pole of Life: Regen active (Heal blocked!) • Recharges in 2m' : 'Energy Pole of Life: Full heal + Regen! • Recharges in 2m', 'level');
+        } else if (p.type === 'shrine_haste') {
+          this.addBuff('haste', 'Haste Pole', 14, '#66b8ff');
+          this.onToast('Energy Pole of Speed: +25% Speed! • Recharges in 2m', 'level');
+        } else if (p.type === 'shrine_invis') {
+          this.addBuff('invis', 'Shadow Invisibility', 10, '#c084fc');
+          this.onToast('Energy Pole of Invisibility: Invisible to threats for 10s! • Recharges in 2m', 'void');
+        } else {
+          this.addBuff('fortune', 'Fortune Pole', 18, '#ffd966');
+          this.onToast('Energy Pole of Fortune: +60% Item Rarity! • Recharges in 2m', 'rare');
         }
-        else if (p.type === 'shrine_haste') { this.addBuff('haste', 'Haste Shrine', 14, '#66b8ff'); this.onToast('Shrine of Haste: +25% Speed!', 'level'); }
-        else { this.addBuff('fortune', 'Fortune Shrine', 18, '#ffd966'); this.onToast('Shrine of Fortune: +60% Item Rarity!', 'rare'); }
         this.burstParticles(p.x, p.y - 10, p.glowColor ?? '#fff', 18);
         return;
       }
@@ -3826,6 +4379,9 @@ export class GameEngine {
     );
     this.burstParticles(e.x, e.y - 6, crit ? '#ffe066' : ignite ? '#ff8833' : chill ? '#8be8ff' : '#d6e3f0', crit ? 6 : 3);
     this.audio.playHit(crit);
+    if (!e.dead && this.net.online && !this.soloServerMode && !sourceSummon) {
+      this.net.broadcastEnemyHit(e.id, Math.max(0, Math.round(e.hp)), e.maxHp, finalDmg, crit);
+    }
     if (e.hp <= 0) this.killEnemy(e);
   }
 
@@ -3834,6 +4390,77 @@ export class GameEngine {
     this.kills += 1;
     const isElite = e.rarity === 'elite_boss';
     const isMini = e.rarity === 'miniboss';
+    const isUltra = !!e.isUltraMythical;
+
+    // Differentiated synced respawn timers: normal 15s, mini-boss 2m (120s), elite boss 5m (300s)
+    if (!isUltra && !e.chestBoss && !e.ghostVariant && !e.stealthCloak && this.world.id !== 'void_sanctum') {
+      const respawnSec = isElite ? 300 : isMini ? 120 : 15;
+      const respawnAt = Date.now() + respawnSec * 1000;
+      this.respawnQueue.set(e.id, {
+        respawnAt, archetype: e.archetype, name: e.name, level: e.level,
+        rarity: e.rarity, territory: e.territory, homeX: e.homeX, homeY: e.homeY, mods: [...e.mods]
+      });
+      if (this.net.online && !this.soloServerMode) {
+        this.net.broadcastEnemyKill(e.id, false, respawnAt);
+      }
+    }
+
+    // Ultra Mythical Boss Kill: 100% Crypton Drop (50–200 items!) + 2 Mythic Gear, shared with team!
+    if (isUltra) {
+      this.activeBoss = null;
+      this.activeUltraBossId = null;
+      this.lastUltraBossAt = Date.now();
+      const nextAt = Math.max(this.lastUltraBossAt + 3600_000, Date.now() + 2700_000);
+      this.ultraBossSpawnAt = nextAt;
+      const cryptonBase = 50 + Math.floor(Math.random() * 151); // 50–200!
+      const cryptonAmt = Math.round(cryptonBase * (1 + this.stats.cryptonFind / 100));
+      const ca = Math.random() * Math.PI * 2;
+      this.groundLoot.push({
+        id: this.nextEntityId++, kind: 'currency',
+        x: e.x + Math.cos(ca) * 14, y: e.y + Math.sin(ca) * 14,
+        z: 10, vz: 96, vx: Math.cos(ca) * 26, vy: Math.sin(ca) * 26,
+        currency: 'crypton', amount: cryptonAmt,
+        label: `🔥 ${cryptonAmt} Crypton`, color: '#ff9800', beamColor: '#ff3d00',
+        life: 180, landedTimer: 0,
+        ownerId: this.net.userId, ownerTeamId: this.net.teamId, ownerName: this.net.username,
+        isBossDrop: true, protectedUntil: Date.now() + 30000
+      });
+      const mythicDrops: EquipmentItem[] = [];
+      for (let m = 0; m < 2; m++) {
+        const mi = rollUltraMythicalGear(Math.max(this.level, e.level), this.characterClass);
+        mythicDrops.push(mi);
+        const ma = Math.random() * Math.PI * 2;
+        this.groundLoot.push({
+          id: this.nextEntityId++, kind: 'item',
+          x: e.x + Math.cos(ma) * 22, y: e.y + Math.sin(ma) * 22,
+          z: 9, vz: 88, vx: Math.cos(ma) * 32, vy: Math.sin(ma) * 32,
+          item: mi, label: `★ ${mi.name}`, color: '#ff922b', beamColor: '#ff4fd8',
+          life: 180, landedTimer: 0,
+          ownerId: this.net.userId, ownerTeamId: this.net.teamId, ownerName: this.net.username,
+          isBossDrop: true, protectedUntil: Date.now() + 30000
+        });
+      }
+      if (this.net.online && this.net.teamId) {
+        this.net.broadcastBossDrop(e.x, e.y, e.level, mythicDrops, cryptonAmt);
+      }
+      if (this.net.online && !this.soloServerMode) {
+        this.net.broadcastEnemyKill(e.id, true, undefined, nextAt);
+        saveMapServerState(this.world.id, this.serverShard, this.getLocalWorldState()).catch(() => {});
+      }
+      this.tryDropVoidShard(e.x, e.y, true);
+      this.tryDropVoidShard(e.x, e.y, true);
+      if (Math.random() < 0.35) this.dropSummonTomeAt(e.x, e.y);
+      this.gainXp(Math.round((22 + e.level * 12) * 32 * this.world.modifier.xpMult));
+      this.audio.playLevelUp();
+      this.audio.playLoot('unique');
+      this.addShake(0.55, 5.2);
+      this.burstParticles(e.x, e.y - 12, '#ff6d00', 28);
+      this.burstParticles(e.x, e.y - 12, '#facc15', 22);
+      this.onToast(`🔥 ULTRA MYTHICAL SLAIN! Dropped ${cryptonAmt} Crypton + 2 Mythic Items! (Shared with Team)`, 'unique');
+      this.saveGame();
+      this.onStateChange();
+      return;
+    }
 
     const xpGain = Math.round(
       (22 + e.level * 12) *
@@ -4143,7 +4770,12 @@ export class GameEngine {
   }
 
   private burstParticles(x: number, y: number, color: string, count: number) {
-    for (let i = 0; i < count; i++) {
+    const cap = this.mobileMode ? 140 : 300;
+    if (this.particles.length >= cap) {
+      this.particles.splice(0, Math.min(count, this.particles.length));
+    }
+    const spawnCnt = Math.min(count, Math.max(1, cap - this.particles.length));
+    for (let i = 0; i < spawnCnt; i++) {
       const a = Math.random() * Math.PI * 2;
       const spd = 22 + Math.random() * 58;
       this.particles.push({
@@ -4174,15 +4806,16 @@ export class GameEngine {
     });
   }
 
-  private resolveSolidMove(x: number, y: number, dx: number, dy: number, radius: number): { x: number; y: number } {
+  private resolveSolidMove(x: number, y: number, dx: number, dy: number, radius: number, flying = false): { x: number; y: number } {
     const canStand = (nx: number, ny: number) => {
       const ts = this.world.tileSize;
       for (const [sx, sy] of [
         [nx - radius, ny - radius * 0.4], [nx + radius, ny - radius * 0.4],
         [nx - radius, ny + radius * 0.5], [nx + radius, ny + radius * 0.5]
       ]) {
-        if (!isTileWalkable(this.world, Math.floor(sx / ts), Math.floor(sy / ts))) return false;
+        if (!isTileWalkable(this.world, Math.floor(sx / ts), Math.floor(sy / ts), flying)) return false;
       }
+      if (flying) return true; // Flying dragons glide freely over water & ground props!
       for (const p of this.world.props) {
         if (!p.solid) continue;
         if (Math.abs(p.x - nx) > 40 || Math.abs(p.y - ny) > 40) continue;
@@ -4388,9 +5021,10 @@ export class GameEngine {
       if (this.activeTrade.countdown <= 0) this.completeTrade();
       else this.onTradeChange({ ...this.activeTrade });
     }
-    // Interpolate remote players & broadcast own position
+    // Interpolate remote players & broadcast own position (including dragon mount state!)
     this.updateAfkSystem(dt);
     this.net.updateRemoteInterpolation(dt);
+    const activeMount = this.isMounted ? this.getEquippedMount() : null;
     this.net.broadcastPos({
       x: this.player.x, y: this.player.y, facing: this.player.facing,
       moving: Math.hypot(this.player.vx, this.player.vy) > 5,
@@ -4398,8 +5032,147 @@ export class GameEngine {
       mana: Math.round(this.player.mana), maxMana: this.player.maxMana,
       shield: Math.round(this.player.shield),
       level: this.level,
-      pvpProtected: this.pvpProtectTimer > 0 || this.isGuiUntargetable, alive: !this.dead
+      pvpProtected: this.pvpProtectTimer > 0 || this.isGuiUntargetable, alive: !this.dead,
+      mountedDragonId: activeMount?.dragonId ?? null,
+      mountLevel: activeMount?.level ?? 1,
+      dragonBreathing: !!this.dragonBreathState?.active,
+      dragonBreathAngle: this.dragonBreathState?.angle ?? 0,
+      dragonTailWhip: this.dragonTailWhipTimer
     });
+
+    // Tick Dragon Skill Cooldowns, Tail Whip, Active Breath Stream & Falling Abomination Strikes
+    this.dragonSkillCooldowns[0] = Math.max(0, this.dragonSkillCooldowns[0] - dt);
+    this.dragonSkillCooldowns[1] = Math.max(0, this.dragonSkillCooldowns[1] - dt);
+    if (this.dragonTailWhipTimer > 0) this.dragonTailWhipTimer = Math.max(0, this.dragonTailWhipTimer - dt);
+    if (this.dragonBreathState && this.dragonBreathState.active) {
+      const bs = this.dragonBreathState;
+      const mount = this.getEquippedMount();
+      if (!this.isMounted || !mount || this.dead) {
+        this.dragonBreathState = null;
+      } else {
+        const def = DRAGONS[mount.dragonId];
+        const ds = getDragonStats(mount.dragonId, mount.level, this.stats);
+        bs.remaining -= dt;
+        bs.angle = this.mobileMode
+          ? this.mobileAimAngle
+          : Math.atan2(this.mouse.wy - (this.player.y - 16), this.mouse.wx - this.player.x);
+        const manaDrainPerSec = (this.player.maxMana * def.skill1.manaCostPct * ds.manaCostMult) / bs.maxDur;
+        this.player.mana = Math.max(0, this.player.mana - manaDrainPerSec * dt);
+        bs.tickTimer -= dt;
+        if (bs.tickTimer <= 0) {
+          bs.tickTimer = 0.22;
+          const playerBase = this.stats.physDmg + this.stats.fireDmg + this.stats.coldDmg + this.stats.lightDmg;
+          const tickDmg = Math.max(12, Math.round((playerBase + ds.atk) * def.skill1.dmgMult * 0.42));
+          const range = def.skill1.radius;
+          for (const e of this.world.enemies) {
+            if (e.dead || e.dormant) continue;
+            const d = Math.hypot(e.x - this.player.x, e.y - this.player.y);
+            if (d > range + e.radius) continue;
+            const angTo = Math.atan2(e.y - this.player.y, e.x - this.player.x);
+            const diff = Math.abs(Math.atan2(Math.sin(angTo - bs.angle), Math.cos(angTo - bs.angle)));
+            if (diff <= 0.42 || d < 28) {
+              const isFrost = mount.dragonId === 'nemesis_dragon';
+              this.damageEnemy(e, tickDmg, Math.random() < 0.22, !isFrost, isFrost, 0.03, isFrost);
+            }
+          }
+          const tipX = this.player.x + Math.cos(bs.angle) * (range * 0.72);
+          const tipY = this.player.y - 14 + Math.sin(bs.angle) * (range * 0.72);
+          this.burstParticles(tipX, tipY, def.skill1.color, 3);
+        }
+        if (bs.remaining <= 0 || this.player.mana <= 0.5) {
+          this.dragonBreathState = null;
+        }
+      }
+    }
+    for (let i = this.dragonStrikes.length - 1; i >= 0; i--) {
+      const st = this.dragonStrikes[i];
+      st.timer += dt;
+      if (st.timer >= st.duration && !st.hit) {
+        st.hit = true;
+        const col = st.dragonId === 'nemesis_dragon' ? '#38bdf8' : st.dragonId === 'inferno_dragon' ? '#f59e0b' : '#ff3d00';
+        this.burstParticles(st.x, st.y, col, 14);
+        this.addShake(0.14, 2.2);
+        this.audio.playHit(true);
+        if (!st.visualOnly) {
+          for (const e of this.world.enemies) {
+            if (e.dead || e.dormant) continue;
+            if (Math.hypot(e.x - st.x, e.y - st.y) <= 44 + e.radius) {
+              const isFrost = st.dragonId === 'nemesis_dragon';
+              this.damageEnemy(e, st.damage, true, !isFrost, isFrost, 0.05, isFrost);
+            }
+          }
+          this.groundZones.push({
+            id: this.nextEntityId++, kind: st.dragonId === 'nemesis_dragon' ? 'blizzard' : 'magma',
+            x: st.x, y: st.y, radius: 36, life: 4.0, maxLife: 4.0, tickTimer: 0.25,
+            color: col, accent: st.dragonId === 'nemesis_dragon' ? '#e0f2fe' : '#fef08a',
+            damage: Math.max(8, Math.round(st.damage * 0.16)),
+            ignite: st.dragonId !== 'nemesis_dragon', chill: st.dragonId === 'nemesis_dragon'
+          });
+        }
+        this.dragonStrikes.splice(i, 1);
+      }
+    }
+
+    // Synced 2-Minute Energy Pole (Shrine) Recharge Check
+    this.shrineCheckTimer += dt;
+    if (this.shrineCheckTimer >= 0.5 && this.shrineCooldowns.size > 0) {
+      this.shrineCheckTimer = 0;
+      const now = Date.now();
+      for (const [propId, readyAt] of Array.from(this.shrineCooldowns.entries())) {
+        if (now >= readyAt) {
+          this.shrineCooldowns.delete(propId);
+          const prop = this.world.props.find((p) => p.id === propId);
+          if (prop) {
+            prop.used = false;
+            this.burstParticles(prop.x, prop.y - 12, prop.glowColor ?? '#6eff9a', 14);
+          }
+        }
+      }
+    }
+
+    // Differentiated Synced Respawn Queue + Empty Server Wake + Ultra Mythical Boss Scheduler
+    this.respawnCheckTimer += dt;
+    if (this.respawnCheckTimer >= 0.75) {
+      this.respawnCheckTimer = 0;
+      const now = Date.now();
+      if (this.bossesDormant) {
+        if (now >= this.miniBossWakeAt) {
+          for (const e of this.world.enemies) if (e.rarity === 'miniboss' && e.dormant) e.dormant = false;
+        }
+        if (now >= this.eliteBossWakeAt) {
+          for (const e of this.world.enemies) if (e.rarity === 'elite_boss' && e.dormant) e.dormant = false;
+          this.bossesDormant = false;
+        }
+      }
+      for (const [eid, info] of Array.from(this.respawnQueue.entries())) {
+        if (now >= info.respawnAt) {
+          this.respawnQueue.delete(eid);
+          const e = this.world.enemies.find((x) => x.id === eid);
+          if (e) {
+            e.dead = false;
+            e.dormant = false;
+            e.x = info.homeX; e.y = info.homeY;
+            e.hp = e.maxHp;
+            this.burstParticles(e.x, e.y - 6, e.rarity === 'normal' ? '#67e8f9' : '#f59e0b', 10);
+            if (this.net.online && !this.soloServerMode && this.isAreaAuthority(e.x, e.y, 9999)) {
+              this.net.broadcastEnemyRespawn(e.id, e.x, e.y, e.hp, e.maxHp);
+            }
+          }
+        }
+      }
+      if (
+        this.world.id !== 'void_sanctum' &&
+        this.ultraBossSpawnAt > 0 &&
+        now >= this.ultraBossSpawnAt &&
+        this.activeUltraBossId === null
+      ) {
+        const myId = this.net.userId || 'local';
+        const peerIds = Array.from(this.net.remotePlayers.keys()).concat([myId]).sort();
+        if (peerIds[0] === myId || this.soloServerMode) {
+          this.triggerUltraMythicalBossSpawn();
+        }
+      }
+    }
     if (this.net.teamId) {
       this.net.broadcastTeamVitals({
         hp: Math.round(this.player.hp), maxHp: this.player.maxHp,
@@ -4496,9 +5269,10 @@ export class GameEngine {
       if (mx !== 0 || my !== 0) {
         const len = Math.hypot(mx, my); mx /= len; my /= len;
         const slowMult = this.playerDebuffs.slowness > 0 ? 0.5 : 1;
-        const speed = 84 * slowMult * (1 + this.stats.moveSpeed / 100 + (this.hasBuff('quicksilver') ? 0.38 : 0) + (this.hasBuff('haste') ? 0.25 : 0) + (this.hasBuff('chrono') ? 0.35 : 0) + (this.hasBuff('runic_overdrive') ? 0.25 : 0) + (this.hasBuff('speed_aura') ? 0.45 : 0) + (this.hasBuff('chorus_aura') ? 0.3 : 0) + (this.hasBuff('sanctuary_blessing') ? 0.3 : 0) + (this.hasBuff('invis') ? 0.3 : 0));
+        const flyMult = this.isMounted ? 1.5 * (1 + this.stats.mountSpeed / 100) : 1;
+        const speed = 84 * slowMult * flyMult * (1 + this.stats.moveSpeed / 100 + (this.hasBuff('quicksilver') ? 0.38 : 0) + (this.hasBuff('haste') ? 0.25 : 0) + (this.hasBuff('chrono') ? 0.35 : 0) + (this.hasBuff('runic_overdrive') ? 0.25 : 0) + (this.hasBuff('speed_aura') ? 0.45 : 0) + (this.hasBuff('chorus_aura') ? 0.3 : 0) + (this.hasBuff('sanctuary_blessing') ? 0.3 : 0) + (this.hasBuff('invis') ? 0.3 : 0));
         this.player.vx = mx * speed; this.player.vy = my * speed;
-        const res = this.resolveSolidMove(this.player.x, this.player.y, this.player.vx * dt, this.player.vy * dt, 5);
+        const res = this.resolveSolidMove(this.player.x, this.player.y, this.player.vx * dt, this.player.vy * dt, 5, this.isMounted);
         this.player.x = res.x; this.player.y = res.y;
         this.player.anim += dt * 11;
         if (Math.abs(mx) > Math.abs(my)) this.player.facing = mx < 0 ? 1 : 2;
@@ -4823,7 +5597,7 @@ export class GameEngine {
     // Update Enemies (spatially culled for locked 60 FPS on 10x maps!)
     this.activeBoss = null;
     for (const e of this.world.enemies) {
-      if (e.dead) continue;
+      if (e.dead || e.dormant) continue;
       if (Math.abs(this.player.x - e.x) > 560 || Math.abs(this.player.y - e.y) > 560) continue;
       e.animTimer += dt * 4;
       e.hitFlash = Math.max(0, e.hitFlash - dt);
@@ -4860,7 +5634,9 @@ export class GameEngine {
       const bossCtx = e.behavior === 'boss' && !this.hasBuff('invis') ? this.getBossCombatTargets(e) : null;
       const bossActive = !!(bossCtx && bossCtx.primary);
 
-      if (bossActive || (!this.isGuiUntargetable && !this.hasBuff('invis') && d < e.aggroRange)) {
+      const isGroundOnly = e.behavior === 'melee' || e.behavior === 'hop' || e.behavior === 'charge';
+      const canTargetFlying = !this.isMounted || !isGroundOnly;
+      if (bossActive || (canTargetFlying && !this.isGuiUntargetable && !this.hasBuff('invis') && d < e.aggroRange)) {
         const ang = bossActive
           ? Math.atan2(bossCtx!.primary!.y - e.y, bossCtx!.primary!.x - e.x)
           : Math.atan2(this.player.y - e.y, this.player.x - e.x);
@@ -4915,15 +5691,67 @@ export class GameEngine {
           }
           e.bossPhaseTimer = (e.bossPhaseTimer ?? 3.5) - dt;
           if (e.bossPhaseTimer <= 0) {
-            const maxPatterns = isVoidBoss ? 8 : isElite ? (e.hp < e.maxHp * 0.75 ? 8 : 7) : 6;
-            const baseCd = isVoidBoss ? 3.08 : isElite ? 3.41 : 4.51;
+            const isUltra = !!e.isUltraMythical;
+            const maxPatterns = isUltra ? 12 : isVoidBoss ? 8 : isElite ? (e.hp < e.maxHp * 0.75 ? 8 : 7) : 6;
+            const baseCd = isUltra ? 2.55 : isVoidBoss ? 3.08 : isElite ? 3.41 : 4.51;
             e.bossPhaseTimer = baseCd * (enraged ? 0.78 : 1);
             e.bossPattern = ((e.bossPattern ?? 0) + 1) % maxPatterns;
             this.audio.playBossRoar();
-            const bCol = e.archetype === 'boss_ignis' ? '#ff6a26' : e.archetype === 'boss_malakor' || e.archetype === 'boss_azathul' ? '#d978ff' : '#7ae868';
+            const bCol = isUltra ? (ULTRA_BOSS_CATALOG[e.ultraBossId ?? 'blob_annihilation'].accentColor) : e.archetype === 'boss_ignis' ? '#ff6a26' : e.archetype === 'boss_malakor' || e.archetype === 'boss_azathul' ? '#d978ff' : '#7ae868';
             const poisonDps = Math.max(3, Math.round(e.damage * 0.215));
 
-            if (e.bossPattern === 0) {
+            if (e.bossPattern >= 8 && isUltra) {
+              // 4 Exclusive Ultra Mythical Boss Patterns (2× Void Boss Power!)
+              const ubDef = ULTRA_BOSS_CATALOG[e.ultraBossId ?? 'blob_annihilation'];
+              if (e.bossPattern === 8) {
+                for (let k = 0; k < 12; k++) {
+                  const a = (k / 12) * Math.PI * 2 + this.time;
+                  this.projectiles.push({
+                    id: this.nextEntityId++, fromPlayer: false, kind: 'void_orb',
+                    x: e.x, y: e.y - 8, vx: Math.cos(a) * 145, vy: Math.sin(a) * 145,
+                    damage: Math.round(e.damage * 0.95), crit: false, life: 2.5, maxLife: 2.5, radius: 5.5, color: ubDef.accentColor,
+                    hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0,
+                    affliction: { kind: ubDef.signatureAffliction, duration: 3.5, poisonDps }
+                  });
+                }
+                this.spawnFloat(e.x, e.y - 36, '☠ MYTHICAL STARBURST!', ubDef.accentColor, 1.25);
+              } else if (e.bossPattern === 9) {
+                for (let m = 0; m < 5; m++) {
+                  const tgt = activeFighters.length > 0 ? activeFighters[m % activeFighters.length] : focus;
+                  this.telegraphs.push({
+                    id: this.nextEntityId++, kind: 'meteor',
+                    x: tgt.x + (Math.random() - 0.5) * 95, y: tgt.y + (Math.random() - 0.5) * 95,
+                    radius: 42, timer: 0, duration: 0.72 + m * 0.14, color: '#ff3d00',
+                    damage: Math.round(e.damage * 1.25), fromPlayer: false,
+                    affliction: { kind: 'no_healing', duration: 4.5 }
+                  });
+                }
+                this.spawnFloat(e.x, e.y - 36, '☠ APOCALYPSE CASCADE!', '#ff6d00', 1.25);
+              } else if (e.bossPattern === 10) {
+                this.telegraphs.push({
+                  id: this.nextEntityId++, kind: 'boss_nova', x: e.x, y: e.y,
+                  radius: 118, timer: 0, duration: 1.05, color: ubDef.primaryColor,
+                  damage: Math.round(e.damage * 1.35), fromPlayer: false,
+                  affliction: { kind: 'silenced', duration: 2.0 }
+                });
+                this.spawnFloat(e.x, e.y - 36, '☠ CATACLYSM RING!', '#facc15', 1.25);
+              } else {
+                const rot = this.time * 1.3;
+                for (let arm = 0; arm < 8; arm++) {
+                  const a = rot + (arm * Math.PI * 2) / 8;
+                  for (let step = 1; step <= 4; step++) {
+                    this.telegraphs.push({
+                      id: this.nextEntityId++, kind: 'void_beam',
+                      x: e.x + Math.cos(a) * step * 42, y: e.y + Math.sin(a) * step * 42,
+                      radius: 26, timer: 0, duration: 0.65 + step * 0.14, color: '#ff4fd8',
+                      damage: Math.round(e.damage * 1.28), fromPlayer: false,
+                      affliction: { kind: ubDef.signatureAffliction, duration: 3.0, poisonDps }
+                    });
+                  }
+                }
+                this.spawnFloat(e.x, e.y - 36, '☠ OBLIVION CROSS!', '#ff4fd8', 1.25);
+              }
+            } else if (e.bossPattern === 0) {
               // 0: Spiral Venom / Frost Barrage (hits all players in 360° AoE path!)
               const cnt = isVoidBoss ? 16 : isElite ? 12 : 7;
               const aff: PlayerAfflictionPayload = e.archetype === 'boss_malakor'
@@ -5230,7 +6058,13 @@ export class GameEngine {
         else if (p.type === 'void_exit_portal') this.nearestPrompt = '[F] Leave Void Sanctum (Escape Portal)';
         else if (p.type === 'map_portal') this.nearestPrompt = '[F] Open Atlas Map Device';
         else if (p.type === 'chest' && !p.used) this.nearestPrompt = '[F] Open Treasure Chest';
-        else if (p.type.startsWith('shrine_') && !p.used) this.nearestPrompt = '[F] Activate Shrine';
+        else if (p.type.startsWith('shrine_')) {
+          if (!p.used) this.nearestPrompt = '[F] Activate Energy Pole';
+          else {
+            const rem = ((this.shrineCooldowns.get(p.id) ?? 0) - Date.now()) / 1000;
+            this.nearestPrompt = rem > 0 ? `Energy Pole recharging (${this.formatSec(rem)})` : '[F] Activate Energy Pole';
+          }
+        }
         if (this.nearestPrompt) break;
       }
     }
@@ -5643,13 +6477,17 @@ export class GameEngine {
       });
     }
 
-    // Enemies (with bespoke spectral Ghosts, Cloaked Stalkers & Giant Chest Boss!)
+    // Enemies (with bespoke Ultra Mythical Bosses, spectral Ghosts, Cloaked Stalkers & Giant Chest Boss!)
     for (const e of this.world.enemies) {
-      if (e.dead || e.x < cx - 48 || e.x > cx + this.logicalW + 48 || e.y < cy - 60 || e.y > cy + this.logicalH + 48) continue;
+      if (e.dead || e.dormant || e.x < cx - 56 || e.x > cx + this.logicalW + 56 || e.y < cy - 72 || e.y > cy + this.logicalH + 56) continue;
       drawList.push({
         y: e.y,
         draw: () => {
           const dx = Math.round(e.x - cx), dy = Math.round(e.y - cy);
+          if (e.isUltraMythical) {
+            renderUltraMythicalBoss(ctx, e, dx, dy, this.time);
+            return;
+          }
           if (e.chestBoss) {
             this.renderChestBoss(ctx, e, dx, dy);
             return;
@@ -5719,7 +6557,16 @@ export class GameEngine {
             ctx.stroke();
           }
           if (rp.hitFlash > 0) ctx.filter = 'brightness(2.3)';
-          ctx.drawImage(spr, dx - Math.round(spr.width / 2), dy - spr.height + 3);
+          if (rp.mountedDragonId) {
+            const ang = rp.facing === 1 ? Math.PI : rp.facing === 2 ? 0 : rp.facing === 3 ? -Math.PI / 2 : Math.PI / 2;
+            drawMountedDragon(
+              ctx, dx, dy, ang, this.time, rp.mountedDragonId, rp.mountLevel ?? 1,
+              rp.moving, rp.dragonTailWhip ?? 0, !!rp.dragonBreathing, rp.dragonBreathAngle ?? ang,
+              rp.teamColor || '#38bdf8'
+            );
+          } else {
+            ctx.drawImage(spr, dx - Math.round(spr.width / 2), dy - spr.height + 3);
+          }
           ctx.restore();
         }
       });
@@ -5808,9 +6655,21 @@ export class GameEngine {
           ctx.restore();
         }
         if (this.player.hitFlash > 0) ctx.filter = 'brightness(2.4)';
-        ctx.translate(dx, dy);
-        ctx.transform(portalScaleX, 0, lean, portalScaleY, 0, 0);
-        ctx.drawImage(spr, -Math.round(spr.width / 2), -spr.height + 1);
+        const eqMount = this.isMounted ? this.getEquippedMount() : null;
+        if (eqMount) {
+          const aimAng = this.mobileMode
+            ? this.mobileAimAngle
+            : Math.atan2(this.mouse.wy - (this.player.y - 16), this.mouse.wx - this.player.x);
+          drawMountedDragon(
+            ctx, dx, dy, aimAng, this.time, eqMount.dragonId, eqMount.level, moving,
+            this.dragonTailWhipTimer, !!this.dragonBreathState?.active, this.dragonBreathState?.angle ?? aimAng,
+            this.net.teamColor || '#d93848'
+          );
+        } else {
+          ctx.translate(dx, dy);
+          ctx.transform(portalScaleX, 0, lean, portalScaleY, 0, 0);
+          ctx.drawImage(spr, -Math.round(spr.width / 2), -spr.height + 1);
+        }
         ctx.restore();
 
         if (this.tempestTimer > 0) {
@@ -5822,6 +6681,12 @@ export class GameEngine {
 
     drawList.sort((a, b) => a.y - b.y);
     for (const item of drawList) item.draw();
+
+    // Falling 3D Dragon Abomination / Cataclysm / Maelstrom Targeted Strikes!
+    for (const st of this.dragonStrikes) {
+      if (st.timer < 0) continue;
+      drawDragonSkillStrike(ctx, Math.round(st.x - cx), Math.round(st.y - cy), st.timer / st.duration, st.dragonId);
+    }
 
     // Mobile-only aim indicator & closest-threat lock reticle (never shown on desktop PC!)
     if (this.mobileMode && this.started && !this.dead && !this.isGuiUntargetable) {
@@ -6906,6 +7771,15 @@ export class GameEngine {
       } else if (e.rarity === 'miniboss') {
         mc.fillStyle = '#ff9c38';
         mc.beginPath(); mc.moveTo(ex, ey - 3.5); mc.lineTo(ex + 3.5, ey); mc.lineTo(ex, ey + 3.5); mc.lineTo(ex - 3.5, ey); mc.closePath(); mc.fill();
+      } else if (e.isUltraMythical) {
+        const up = (this.time * 3.5) % 1;
+        mc.strokeStyle = Math.sin(this.time * 16) > 0 ? '#ff6d00' : '#facc15';
+        mc.lineWidth = 2.2;
+        mc.beginPath(); mc.arc(ex, ey, 4 + up * 14, 0, Math.PI * 2); mc.stroke();
+        mc.fillStyle = Math.sin(this.time * 16) > 0 ? '#ff3d00' : '#fef08a';
+        mc.beginPath(); mc.arc(ex, ey, 4.6, 0, Math.PI * 2); mc.fill();
+        mc.fillStyle = '#18050b';
+        mc.beginPath(); mc.arc(ex, ey, 1.8, 0, Math.PI * 2); mc.fill();
       } else if (e.rarity === 'elite_boss') {
         mc.fillStyle = '#ff3850';
         mc.fillRect(ex - 3.5, ey - 3.5, 7, 7);
@@ -7187,7 +8061,28 @@ export class GameEngine {
       inTeam: !!this.net.teamId,
       isTeamLeader: this.net.isTeamLeader(),
       teamLeaderName: this.net.getTeamLeaderName(),
-      silenced: this.playerDebuffs.silenced > 0
+      silenced: this.playerDebuffs.silenced > 0,
+      crypton: this.currency.crypton ?? 0,
+      isMounted: this.isMounted,
+      equippedMount: this.getEquippedMount(),
+      ownedMounts: this.ownedMounts.map((m) => ({ ...m })),
+      dragonSkillCds: [this.dragonSkillCooldowns[0], this.dragonSkillCooldowns[1]],
+      dragonBreathing: !!this.dragonBreathState?.active,
+      ultraBossAlert: (() => {
+        const ub = this.activeUltraBossId !== null
+          ? this.world.enemies.find((e) => e.id === this.activeUltraBossId && !e.dead && e.isUltraMythical)
+          : undefined;
+        if (ub) {
+          const def = ULTRA_BOSS_CATALOG[ub.ultraBossId ?? 'blob_annihilation'];
+          return {
+            name: def.name, title: def.title, active: true,
+            nextSpawnSec: 0, hpPct: Math.max(0, Math.min(100, (ub.hp / Math.max(1, ub.maxHp)) * 100))
+          };
+        }
+        return this.ultraBossSpawnAt > 0
+          ? { name: '', title: '', active: false, nextSpawnSec: Math.max(0, Math.ceil((this.ultraBossSpawnAt - Date.now()) / 1000)), hpPct: 0 }
+          : null;
+      })()
     });
   }
 

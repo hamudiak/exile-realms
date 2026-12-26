@@ -372,6 +372,33 @@ export const SKILLS: Record<SkillId, SkillDef> = {
     id: 'immortal_sanctum', name: 'Immortal Sanctum', keyLabel: 'R', manaCost: 30, baseCooldown: 45.0, maxSockets: 3,
     category: 'support', mechanism: 'sup_team_invuln', classRestriction: 'support', color: '#fde047', accentColor: '#ffffff', glyph: 'star', element: 'holy', duration: 4.5,
     description: 'HIGH CD (45s): Makes you & ALL teammates completely INVULNERABLE to all damage & afflictions for 4.5s, and cleanses all debuffs!'
+  },
+
+  // ==================== 5 Mythical Crypton Shop Skills ====================
+  volcanic_cataclysm: {
+    id: 'volcanic_cataclysm', name: 'Volcanic Cataclysm', keyLabel: 'MYTH', manaCost: 26, baseCooldown: 4.8, maxSockets: 3,
+    category: 'aoe', mechanism: 'aoe_meteor', color: '#ff3d00', accentColor: '#fef08a', glyph: 'meteor', element: 'fire', dmgMult: 4.2, radius: 108, mythicShopCost: 280,
+    description: 'MYTHICAL: Summons a colossal magma eruption that obliterates a massive radius with scorching Ignite burn.'
+  },
+  draconic_roar: {
+    id: 'draconic_roar', name: 'Draconic Roar', keyLabel: 'MYTH', manaCost: 20, baseCooldown: 8.5, maxSockets: 2,
+    category: 'support', mechanism: 'support_buff', buffKind: 'fury', color: '#f97316', accentColor: '#fed7aa', glyph: 'flame', element: 'fire', duration: 10, mythicShopCost: 220,
+    description: 'MYTHICAL: Channels ancient dragon fury — +45% Damage, +30% Attack Speed & +30% Move Speed for 10s!'
+  },
+  crypton_nova: {
+    id: 'crypton_nova', name: 'Crypton Nova', keyLabel: 'MYTH', manaCost: 24, baseCooldown: 3.6, maxSockets: 3,
+    category: 'aoe', mechanism: 'aoe_nova', color: '#ff6d00', accentColor: '#fff7ed', glyph: 'star', element: 'fire', dmgMult: 3.6, radius: 132, mythicShopCost: 300,
+    description: 'MYTHICAL: Releases a volcanic Crypton shockwave blasting, igniting, and shocking everything around you!'
+  },
+  abyssal_wing_slash: {
+    id: 'abyssal_wing_slash', name: 'Abyssal Wing Slash', keyLabel: 'MYTH', manaCost: 16, baseCooldown: 1.65, maxSockets: 3,
+    category: 'positional', mechanism: 'pos_flank', color: '#38bdf8', accentColor: '#e0f2fe', glyph: 'arc', element: 'cold', dmgMult: 2.8, radius: 98, mythicShopCost: 240,
+    description: 'MYTHICAL: Sweeps a gigantic frost-flame wing arc dealing massive flanking crits & chilling foes!'
+  },
+  phoenix_rebirth: {
+    id: 'phoenix_rebirth', name: 'Phoenix Rebirth', keyLabel: 'MYTH', manaCost: 28, baseCooldown: 18.0, maxSockets: 2,
+    category: 'support', mechanism: 'support_heal', color: '#fbbf24', accentColor: '#fef9c3', glyph: 'cross', element: 'holy', duration: 8, mythicShopCost: 340,
+    description: 'MYTHICAL: Restores 80% HP, grants a huge Solar Ward, cleanses all afflictions & boosts movement speed!'
   }
 };
 
