@@ -116,7 +116,7 @@ html, body {
 /* Toasts & Social Requests */
 #toast-container {
   pointer-events: none; position: fixed; bottom: 148px; left: 50%; transform: translateX(-50%);
-  display: flex; flex-direction: column; align-items: center; gap: 4px; z-index: 22;
+  display: flex; flex-direction: column; align-items: center; gap: 4px; z-index: 120;
 }
 .toast { padding: 5px 14px; border-radius: 999px; background: rgba(14,18,28,0.94); border: 1px solid var(--border-brass); font-size: 11.5px; animation: toastPop 2.8s ease forwards; }
 .toast.rare { border-color: var(--rarity-rare); color: var(--rarity-rare); }
@@ -502,6 +502,18 @@ html, body {
 .pref-btn.active { background: rgba(218, 179, 98, 0.28); border-color: #f5d26a; color: #fff4c2; }
 .bag-slot { position: relative; }
 .bag-upg-badge { position: absolute; top: 1px; right: 2px; font-size: 9px; font-weight: 900; color: #4ade80; text-shadow: 0 0 4px rgba(0,0,0,0.95); pointer-events: none; }
+
+/* Mobile Fullscreen & Immersive Fallback (iPhone Safari) */
+.mobile-immersive-fs {
+  width: 100vw !important;
+  height: 100dvh !important;
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
+}
+#btn-fullscreen.active {
+  border-color: #4ade80 !important;
+  box-shadow: 0 0 10px rgba(74, 222, 128, 0.45);
+}
 
 /* Mobile Horizontal (Landscape) Optimization */
 @media (max-height: 540px), (pointer: coarse) {

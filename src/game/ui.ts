@@ -64,6 +64,7 @@ export class GameUI {
 
   private hoveredStatusId: string | null = null;
   private lastStatusIcons: StatusIconInfo[] = [];
+  private immersiveFallback = false;
 
   private tooltip = document.getElementById('item-tooltip')!;
   private uiTooltip = document.getElementById('ui-tooltip')!;
@@ -165,10 +166,101 @@ export class GameUI {
     this.engine.startGame();
   }
 
-  private showMobileIfCoarse() {
-    if (window.matchMedia('(pointer: coarse)').matches || window.innerHeight <= 540) {
-      document.getElementById('mobile-controls')!.classList.remove('hidden');
+  private isMobileDevice(): boolean {
+    return (
+      window.matchMedia('(pointer: coarse)').matches ||
+      (navigator.maxTouchPoints > 0 &&
+        (/iPhone|iPad|iPod|Android|Mobile|Tablet/i.test(navigator.userAgent) ||
+          window.innerHeight <= 600 ||
+          window.innerWidth <= 1024))
+    );
+  }
+
+  private isFullscreenActive(): boolean {
+    const d = document as unknown as { fullscreenElement?: Element; webkitFullscreenElement?: Element };
+    return !!(d.fullscreenElement || d.webkitFullscreenElement || this.immersiveFallback);
+  }
+
+  private syncFullscreenUi() {
+    const active = this.isFullscreenActive();
+    const hudBtn = document.getElementById('btn-fullscreen');
+    if (hudBtn) {
+      hudBtn.classList.toggle('active', active);
+      const ico = hudBtn.querySelector('span');
+      const lbl = document.getElementById('fs-key-lbl');
+      if (ico) ico.textContent = active ? '⤢' : '⛶';
+      if (lbl) lbl.textContent = active ? 'Exit' : 'FS';
     }
+    const titleBtn = document.getElementById('btn-title-fullscreen');
+    if (titleBtn) {
+      titleBtn.textContent = active ? '⤢ Exit Fullscreen' : '⛶ Enter Fullscreen';
+    }
+    setTimeout(() => this.engine.triggerResize(), 80);
+  }
+
+  private async toggleMobileFullscreen() {
+    const d = document as unknown as {
+      fullscreenElement?: Element;
+      webkitFullscreenElement?: Element;
+      exitFullscreen?: () => Promise<void>;
+      webkitExitFullscreen?: () => Promise<void>;
+    };
+    const el = document.documentElement as unknown as {
+      requestFullscreen?: () => Promise<void>;
+      webkitRequestFullscreen?: () => Promise<void>;
+    };
+
+    if (this.isFullscreenActive()) {
+      this.immersiveFallback = false;
+      document.documentElement.classList.remove('mobile-immersive-fs');
+      document.body.classList.remove('mobile-immersive-fs');
+      try {
+        if (d.fullscreenElement && d.exitFullscreen) await d.exitFullscreen();
+        else if (d.webkitFullscreenElement && d.webkitExitFullscreen) await d.webkitExitFullscreen();
+      } catch { /* ignore */ }
+      this.syncFullscreenUi();
+      this.showToast('Exited fullscreen mode.');
+      return;
+    }
+
+    let enteredNative = false;
+    try {
+      if (el.requestFullscreen) {
+        await el.requestFullscreen();
+        enteredNative = true;
+      } else if (el.webkitRequestFullscreen) {
+        await el.webkitRequestFullscreen();
+        enteredNative = true;
+      }
+      if (enteredNative) {
+        const ori = screen.orientation as unknown as { lock?: (mode: string) => Promise<void> };
+        ori?.lock?.('landscape').catch(() => {});
+      }
+    } catch {
+      enteredNative = false;
+    }
+
+    if (!enteredNative) {
+      // iOS Safari / iPhone fallback: maximize viewport height & hide scroll bars
+      this.immersiveFallback = true;
+      document.documentElement.classList.add('mobile-immersive-fs');
+      document.body.classList.add('mobile-immersive-fs');
+      window.scrollTo(0, 1);
+      this.showToast('Immersive mode active (On iPhone, Share → Add to Home Screen hides Safari bar fully).', 'level');
+    } else {
+      this.showToast('Fullscreen enabled — tap Exit anytime.', 'level');
+    }
+    this.syncFullscreenUi();
+  }
+
+  private showMobileIfCoarse() {
+    const mobile = this.isMobileDevice();
+    this.engine.setMobileMode(mobile);
+    document.getElementById('mobile-controls')!.classList.toggle('hidden', !mobile);
+    document.querySelectorAll('.mobile-only-btn').forEach((el) => {
+      el.classList.toggle('hidden', !mobile);
+    });
+    if (mobile) this.syncFullscreenUi();
   }
 
   private bindAuth() {
@@ -424,27 +516,95 @@ export class GameUI {
   private bindMobileTouch() {
     const joy = document.getElementById('touch-joystick')!;
     const knob = document.getElementById('touch-stick-knob')!;
-    let joyActive = false, jcx = 0, jcy = 0;
-    joy.addEventListener('touchstart', (e) => {
-      e.preventDefault(); joyActive = true;
-      const r = joy.getBoundingClientRect(); jcx = r.left + r.width / 2; jcy = r.top + r.height / 2;
-    });
-    joy.addEventListener('touchmove', (e) => {
-      if (!joyActive) return; e.preventDefault();
-      const t = e.touches[0];
+    let joyTouchId: number | null = null;
+    let jcx = 0, jcy = 0;
+
+    const findTouch = (list: TouchList, id: number): Touch | null => {
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].identifier === id) return list[i];
+      }
+      return null;
+    };
+
+    const updateStick = (t: Touch) => {
       const dx = Math.max(-32, Math.min(32, t.clientX - jcx));
       const dy = Math.max(-32, Math.min(32, t.clientY - jcy));
       knob.style.transform = `translate(${dx}px, ${dy}px)`;
       this.engine.setTouchMove(dx / 32, dy / 32);
-    });
-    const endJoy = () => { joyActive = false; knob.style.transform = ''; this.engine.setTouchMove(0, 0); };
-    joy.addEventListener('touchend', endJoy); joy.addEventListener('touchcancel', endJoy);
+    };
 
-    document.getElementById('tb-fire')!.addEventListener('touchstart', (e) => { e.preventDefault(); this.engine.castSkillSlot(0); });
-    document.getElementById('tb-arc')!.addEventListener('touchstart', (e) => { e.preventDefault(); this.engine.castSkillSlot(1); });
-    document.getElementById('tb-dash')!.addEventListener('touchstart', (e) => { e.preventDefault(); this.engine.castSkillSlot(2); });
-    document.getElementById('tb-rain')!.addEventListener('touchstart', (e) => { e.preventDefault(); this.engine.castSkillSlot(3); });
-    document.getElementById('tb-interact')!.addEventListener('touchstart', (e) => { e.preventDefault(); window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f' })); });
+    joy.addEventListener('touchstart', (e) => {
+      if (joyTouchId !== null || e.changedTouches.length === 0) return;
+      e.preventDefault();
+      this.engine.audio.unlock();
+      const t = e.changedTouches[0];
+      joyTouchId = t.identifier;
+      const r = joy.getBoundingClientRect();
+      jcx = r.left + r.width / 2;
+      jcy = r.top + r.height / 2;
+      updateStick(t);
+    }, { passive: false });
+
+    joy.addEventListener('touchmove', (e) => {
+      if (joyTouchId === null) return;
+      const t = findTouch(e.touches, joyTouchId);
+      if (!t) return;
+      e.preventDefault();
+      updateStick(t);
+    }, { passive: false });
+
+    const endJoy = (e: TouchEvent) => {
+      if (joyTouchId === null) return;
+      if (findTouch(e.changedTouches, joyTouchId)) {
+        joyTouchId = null;
+        knob.style.transform = '';
+        this.engine.setTouchMove(0, 0);
+      }
+    };
+    joy.addEventListener('touchend', endJoy);
+    joy.addEventListener('touchcancel', endJoy);
+
+    // ATK supports tap & hold auto-fire with smart threat/movement aiming
+    const fireBtn = document.getElementById('tb-fire')!;
+    fireBtn.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      this.engine.audio.unlock();
+      this.engine.setMobileMode(true);
+      this.engine.setMobileHoldFire(true);
+      this.engine.castSkillSlot(0);
+    }, { passive: false });
+    const endFire = () => this.engine.setMobileHoldFire(false);
+    fireBtn.addEventListener('touchend', endFire);
+    fireBtn.addEventListener('touchcancel', endFire);
+
+    const bindSlotBtn = (id: string, slotIdx: number) => {
+      document.getElementById(id)!.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        this.engine.audio.unlock();
+        this.engine.setMobileMode(true);
+        this.engine.castSkillSlot(slotIdx);
+      }, { passive: false });
+    };
+    bindSlotBtn('tb-arc', 1);
+    bindSlotBtn('tb-dash', 2);
+    bindSlotBtn('tb-rain', 3);
+    bindSlotBtn('tb-vaal', 4);
+    document.getElementById('tb-interact')!.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f' }));
+    }, { passive: false });
+
+    // Mobile Fullscreen toggle buttons (HUD + Title menu)
+    document.getElementById('btn-fullscreen')?.addEventListener('click', () => this.toggleMobileFullscreen());
+    document.getElementById('btn-title-fullscreen')?.addEventListener('click', () => this.toggleMobileFullscreen());
+    document.addEventListener('fullscreenchange', () => this.syncFullscreenUi());
+    document.addEventListener('webkitfullscreenchange', () => this.syncFullscreenUi());
+
+    // Show mobile fullscreen button on title screen immediately if on mobile/tablet/iPhone
+    if (this.isMobileDevice()) {
+      document.getElementById('btn-title-fullscreen')?.classList.remove('hidden');
+      this.syncFullscreenUi();
+    }
   }
 
   private bindControls() {

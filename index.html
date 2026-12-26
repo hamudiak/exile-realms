@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="mobile-web-app-capable" content="yes" />
     <title>Exile Realms — Online ARPG</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -104,6 +105,7 @@
             <button class="hud-btn" id="btn-map" data-tip-title="Atlas Maps — 180 Realms (M)" data-tip-body="Explore 179 Atlas maps across 10 Sagas plus the scaling Co-op Void Sanctum! Search, filter & open Void Breaches with 100 Void Shards."><span>🗺</span><span class="hb-key">M</span></button>
             <button class="hud-btn" id="btn-audio" data-tip-title="Toggle Audio (N)" data-tip-body="Mute/unmute ambient music, boss themes & SFX."><span>🔊</span><span class="hb-key">N</span></button>
             <button class="hud-btn" id="btn-guide" data-tip-title="UI Guide / Tour" data-tip-body="Show labeled explanations over the HUD."><span>?</span><span class="hb-key">UI</span></button>
+            <button class="hud-btn mobile-only-btn hidden" id="btn-fullscreen" data-tip-title="Fullscreen Mode" data-tip-body="Enter or exit fullscreen mode on mobile/tablet."><span>⛶</span><span class="hb-key" id="fs-key-lbl">FS</span></button>
             <button class="hud-btn" id="btn-logout" data-tip-title="Account / Sign Out" data-tip-body="Sign out of your cloud account."><span>⎋</span><span class="hb-key">Out</span></button>
           </div>
 
@@ -150,6 +152,7 @@
             <button class="touch-btn" id="tb-arc">ARC</button>
             <button class="touch-btn" id="tb-dash">DASH</button>
             <button class="touch-btn" id="tb-rain">RAIN</button>
+            <button class="touch-btn" id="tb-vaal">VAAL</button>
             <button class="touch-btn" id="tb-interact">USE</button>
           </div>
         </div>
@@ -230,6 +233,7 @@
 
           <div class="auth-divider"><span>OR</span></div>
           <button id="btn-guest" class="btn-secondary" style="width:100%">Play Solo / Guest Mode</button>
+          <button id="btn-title-fullscreen" class="btn-secondary mobile-only-btn hidden" style="width:100%;margin-top:8px">⛶ Enter Fullscreen</button>
         </div>
       </div>
 

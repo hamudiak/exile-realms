@@ -241,6 +241,11 @@ export class GameEngine {
   private cloudSaveTimer = 0;
   private dreadPulseTimer = 0;
   private touchMoveVec = { x: 0, y: 0 };
+  mobileMode = false;
+  private lastMoveDir = { x: 1, y: 0 };
+  private mobileAimAngle = 0;
+  private mobileAimTarget: { x: number; y: number; dist: number; isThreat: boolean } | null = null;
+  private mobileHoldFire = false;
 
   playerDebuffs: Record<PlayerDebuffKind, number> = {
     blindness: 0, slowness: 0, nausea: 0, dizziness: 0, no_healing: 0, poison: 0, silenced: 0
@@ -781,10 +786,80 @@ export class GameEngine {
     this.onStateChange();
   }
 
+  setMobileMode(enabled: boolean) {
+    this.mobileMode = enabled;
+    if (!enabled) {
+      this.mobileAimTarget = null;
+      this.mobileHoldFire = false;
+    }
+  }
+
+  setMobileHoldFire(active: boolean) {
+    this.mobileHoldFire = active;
+    if (active) this.registerPlayerActivity();
+  }
+
   setTouchMove(x: number, y: number) {
+    this.mobileMode = true;
     this.touchMoveVec.x = x;
     this.touchMoveVec.y = y;
+    const len = Math.hypot(x, y);
+    if (len > 0.12) {
+      this.lastMoveDir.x = x / len;
+      this.lastMoveDir.y = y / len;
+    }
     if (x !== 0 || y !== 0) this.registerPlayerActivity();
+  }
+
+  triggerResize() {
+    this.handleResize();
+  }
+
+  private updateMobileAim() {
+    const lockRange = this.mobileAimTarget?.isThreat ? 255 : 230;
+    let bestD = lockRange;
+    let bestX = 0;
+    let bestY = 0;
+    let found = false;
+
+    // 1. Closest living enemy (skip unalerted cloaked Night-Stalkers)
+    for (const e of this.world.enemies) {
+      if (e.dead || (e.stealthCloak && !e.ghostAlerted)) continue;
+      const d = Math.hypot(e.x - this.player.x, e.y - this.player.y);
+      if (d < bestD) { bestD = d; bestX = e.x; bestY = e.y - 6; found = true; }
+    }
+    // 2. Closest flagged PvP enemy player
+    if (this.net.online) {
+      for (const rp of this.net.remotePlayers.values()) {
+        if (!rp.alive || rp.pvpProtected || !this.net.isEnemyTarget(rp.id)) continue;
+        const d = Math.hypot(rp.x - this.player.x, rp.y - this.player.y);
+        if (d < bestD) { bestD = d; bestX = rp.x; bestY = rp.y - 6; found = true; }
+      }
+    }
+    // 3. Active AFK ambush monster if attacking
+    if (this.afkEvent && this.afkEvent.phase === 'attack') {
+      const ax = this.afkEvent.x;
+      const ay = this.afkEvent.y - 8;
+      const d = Math.hypot(ax - this.player.x, ay - this.player.y);
+      if (d < bestD) { bestD = d; bestX = ax; bestY = ay; found = true; }
+    }
+
+    if (found) {
+      this.mobileAimTarget = { x: bestX, y: bestY, dist: bestD, isThreat: true };
+      this.mobileAimAngle = Math.atan2(bestY - (this.player.y - 6), bestX - this.player.x);
+      this.mouse.wx = bestX;
+      this.mouse.wy = bestY;
+      // Keep hero pointing at the locked threat even while kiting / moving!
+      const dx = bestX - this.player.x;
+      const dy = bestY - (this.player.y - 6);
+      if (Math.abs(dx) > Math.abs(dy)) this.player.facing = dx < 0 ? 1 : 2;
+      else this.player.facing = dy < 0 ? 3 : 0;
+    } else {
+      this.mobileAimTarget = null;
+      this.mobileAimAngle = Math.atan2(this.lastMoveDir.y, this.lastMoveDir.x);
+      this.mouse.wx = this.player.x + Math.cos(this.mobileAimAngle) * 110;
+      this.mouse.wy = this.player.y - 6 + Math.sin(this.mobileAimAngle) * 110;
+    }
   }
 
   adjustZoomBy(delta: number) {
@@ -3419,8 +3494,13 @@ export class GameEngine {
       this.announceTerritory(curTid);
     }
 
+    // Mobile-only smart movement + closest-threat auto-aiming (PC mouse untouched!)
+    if (this.mobileMode && !this.isGuiUntargetable) {
+      this.updateMobileAim();
+    }
+
     if (!this.isGuiUntargetable) {
-      if (this.mouse.downL) this.castSkillSlot(0);
+      if (this.mouse.downL || (this.mobileMode && this.mobileHoldFire)) this.castSkillSlot(0);
       if (this.mouse.downR && !this.getRemotePlayerAtWorld(this.mouse.wx, this.mouse.wy)) this.castSkillSlot(1);
     }
 
@@ -4632,6 +4712,40 @@ export class GameEngine {
 
     drawList.sort((a, b) => a.y - b.y);
     for (const item of drawList) item.draw();
+
+    // Mobile-only aim indicator & closest-threat lock reticle (never shown on desktop PC!)
+    if (this.mobileMode && this.started && !this.dead && !this.isGuiUntargetable) {
+      const px = Math.round(this.player.x - cx);
+      const py = Math.round(this.player.y - 6 - cy);
+      const ang = this.mobileAimAngle;
+      ctx.save();
+      if (this.mobileAimTarget?.isThreat) {
+        const tx = Math.round(this.mobileAimTarget.x - cx);
+        const ty = Math.round(this.mobileAimTarget.y + 4 - cy);
+        const pulse = 1 + Math.sin(this.time * 8) * 0.1;
+        ctx.strokeStyle = 'rgba(255, 92, 119, 0.92)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.ellipse(tx, ty, 13 * pulse, 8 * pulse, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = 'rgba(253, 224, 71, 0.5)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(px + Math.cos(ang) * 14, py + Math.sin(ang) * 14); ctx.lineTo(tx, ty - 4); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#fb7185';
+      } else {
+        ctx.fillStyle = 'rgba(253, 224, 71, 0.85)';
+      }
+      // Subtle directional chevron orbiting the hero showing active aim direction
+      const ax = px + Math.cos(ang) * 15;
+      const ay = py + Math.sin(ang) * 15;
+      ctx.beginPath();
+      ctx.moveTo(ax + Math.cos(ang) * 4, ay + Math.sin(ang) * 4);
+      ctx.lineTo(ax + Math.cos(ang + 2.35) * 3.5, ay + Math.sin(ang + 2.35) * 3.5);
+      ctx.lineTo(ax + Math.cos(ang - 2.35) * 3.5, ay + Math.sin(ang - 2.35) * 3.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
 
     // 5. Projectiles & Lightning Arcs
     for (const pr of this.projectiles) {
