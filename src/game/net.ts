@@ -33,7 +33,7 @@ export interface NetCallbacks {
     cryptonAmount?: number;
   }) => void;
   onShardSynced: (info: { mapId: MapId; shardId: number; peerCount: number; isRelogin: boolean }) => void;
-  onWorldStateDelta: (delta: { openedPropId?: number; shrineReadyAt?: number; slainBossId?: number; bossDefeated?: boolean }) => void;
+  onWorldStateDelta: (delta: { openedPropId?: number; shrineReadyAt?: number; slainBossId?: number; bossDefeated?: boolean; bossPortalX?: number; bossPortalY?: number }) => void;
   onEnemyHitReceived: (data: EnemyHitSyncPayload) => void;
   onEnemyKillReceived: (data: EnemyKillSyncPayload) => void;
   onEnemyRespawnReceived: (data: EnemyRespawnSyncPayload) => void;
@@ -918,7 +918,7 @@ export class NetManager {
     });
   }
 
-  broadcastWorldDelta(delta: { openedPropId?: number; shrineReadyAt?: number; slainBossId?: number; bossDefeated?: boolean }) {
+  broadcastWorldDelta(delta: { openedPropId?: number; shrineReadyAt?: number; slainBossId?: number; bossDefeated?: boolean; bossPortalX?: number; bossPortalY?: number }) {
     if (!this.channel || !this.online) return;
     this.channel.send({ type: 'broadcast', event: 'world_delta', payload: delta }).catch(() => {});
   }

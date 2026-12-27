@@ -968,6 +968,25 @@ function expandDragonriderTree() {
 
 expandDragonriderTree();
 
+// Balance Pass: Nerf all passive skill tree node upgrades by 50% (enemies/bosses untouched)
+export const PASSIVE_TREE_BALANCE_MULT = 0.5;
+for (const n of PASSIVE_NODES) {
+  const scaledLines: string[] = [];
+  for (const [k, v] of Object.entries(n.stats)) {
+    if (typeof v !== 'number') continue;
+    const raw = v * PASSIVE_TREE_BALANCE_MULT;
+    // Keep 0.5 granularity for extraProj (2 nodes = +1 proj) and crisp 0.1/integer rounding for others
+    const nv = k === 'extraProj' ? Math.max(0.5, Math.round(raw * 2) / 2) : Math.round(raw * 10) / 10;
+    (n.stats as Record<string, number>)[k] = nv;
+    const meta = STAT_META[k as StatKey];
+    if (meta) scaledLines.push(`+${nv}${meta.suffix} ${meta.label}`);
+  }
+  if (scaledLines.length > 0) {
+    n.statLines = scaledLines;
+    n.description = `${n.isKeystone ? 'KEYSTONE: ' : ''}${scaledLines.join(', ')}`;
+  }
+}
+
 // Precompute unique edge pairs once for locked-60 FPS viewport-culled rendering
 export const PASSIVE_EDGES: [PassiveNode, PassiveNode][] = (() => {
   const seen = new Set<string>();

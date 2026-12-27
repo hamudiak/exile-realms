@@ -402,4 +402,12 @@ export const SKILLS: Record<SkillId, SkillDef> = {
   }
 };
 
+// Balance Pass: Nerf all player active skill power & durations by 50% and increase CDs by 50%
+// (Enemies, bosses, elite bosses, void bosses, ultra bosses & world threats are untouched!)
+for (const def of Object.values(SKILLS)) {
+  def.baseCooldown = Math.round(def.baseCooldown * 1.5 * 100) / 100;
+  if (typeof def.dmgMult === 'number') def.dmgMult = Math.round(def.dmgMult * 0.5 * 100) / 100;
+  if (typeof def.duration === 'number') def.duration = Math.max(1, Math.round(def.duration * 0.5 * 10) / 10);
+}
+
 export const SKILL_ORDER: SkillId[] = Object.keys(SKILLS);

@@ -88,6 +88,7 @@ export class SoundEngine {
   private bedGain: GainNode | null = null;
   private spookyTimer: number | null = null;
   private dragonBuffers = new Map<string, AudioBuffer>();
+  private dragonPeakOffsets = new Map<string, number>();
   private dragonLoading = new Map<string, Promise<AudioBuffer | null>>();
   private activeDragonSfx = new Map<string, { src: AudioBufferSourceNode; gain: GainNode; panner?: StereoPannerNode; stopped: boolean }>();
   private lastRemoteSfxAt = new Map<string, number>();
@@ -191,7 +192,34 @@ export class SoundEngine {
       .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(`HTTP ${res.status}`))))
       .then((ab) => (this.ctx ? this.ctx.decodeAudioData(ab) : null))
       .then((buf) => {
-        if (buf) this.dragonBuffers.set(key, buf);
+        if (buf) {
+          this.dragonBuffers.set(key, buf);
+          // Analyze 50ms RMS windows across the clip to find where loud energy actually begins (skips silent/quiet intros!)
+          try {
+            const data = buf.getChannelData(0);
+            const sr = buf.sampleRate || 44100;
+            const win = Math.max(256, Math.floor(sr * 0.05));
+            const maxScan = Math.min(data.length, Math.floor(sr * 12));
+            let maxRms = 0;
+            const rmsList: number[] = [];
+            for (let i = 0; i + win <= maxScan; i += win) {
+              let sum = 0;
+              for (let j = i; j < i + win; j++) sum += data[j] * data[j];
+              const rms = Math.sqrt(sum / win);
+              rmsList.push(rms);
+              if (rms > maxRms) maxRms = rms;
+            }
+            let peakOffset = 0;
+            if (maxRms > 0.01) {
+              const threshold = maxRms * 0.55;
+              const hitIdx = rmsList.findIndex((r) => r >= threshold);
+              if (hitIdx > 0) peakOffset = Math.max(0, hitIdx * 0.05 - 0.03);
+            }
+            this.dragonPeakOffsets.set(key, peakOffset);
+          } catch {
+            this.dragonPeakOffsets.set(key, 0);
+          }
+        }
         this.dragonLoading.delete(key);
         return buf;
       })
@@ -221,21 +249,41 @@ export class SoundEngine {
       const now = this.ctx.currentTime;
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
-      if (slot === 1 && buf.duration < durationSec) {
+      const existingOffset = this.dragonPeakOffsets.get(key) ?? 0;
+      const startOffset =
+        key === 'inferno_solar_blaze'
+          ? Math.min(Math.max(0, buf.duration - 0.5), existingOffset)
+          : 0;
+      const usableDur = Math.max(0.25, buf.duration - startOffset);
+
+      if (slot === 1 && usableDur < durationSec) {
         src.loop = true;
+        src.loopStart = startOffset;
+        src.loopEnd = buf.duration;
       }
       const gain = this.ctx.createGain();
       const playDur = Math.max(
         0.35,
-        slot === 1 ? durationSec : Math.min(buf.duration, Math.max(durationSec, 2.2))
+        slot === 1 ? durationSec : Math.min(usableDur, Math.max(durationSec, 2.2))
       );
-      const fadeOut = Math.min(opts?.fadeOutSec ?? 0.75, playDur * 0.45);
-      const holdEnd = Math.max(0.06, playDur - fadeOut);
 
-      gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(vol, now + 0.04);
-      gain.gain.setValueAtTime(vol, now + holdEnd);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + playDur);
+      if (key === 'inferno_solar_blaze' && slot === 1) {
+        // Start BIG immediately on skill cast, then decay smoothly down low synced with the breath duration!
+        const peakVol = Math.min(1, vol * 1.18);
+        const lowVol = Math.max(0.04, peakVol * 0.16);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(peakVol, now + 0.02);
+        gain.gain.exponentialRampToValueAtTime(peakVol * 0.55, now + Math.max(0.15, playDur * 0.35));
+        gain.gain.exponentialRampToValueAtTime(lowVol, now + Math.max(0.25, playDur * 0.85));
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + playDur);
+      } else {
+        const fadeOut = Math.min(opts?.fadeOutSec ?? 0.75, playDur * 0.45);
+        const holdEnd = Math.max(0.06, playDur - fadeOut);
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(vol, now + 0.04);
+        gain.gain.setValueAtTime(vol, now + holdEnd);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + playDur);
+      }
 
       src.connect(gain);
       let panner: StereoPannerNode | undefined;
@@ -257,7 +305,7 @@ export class SoundEngine {
         }
         try { src.disconnect(); gain.disconnect(); panner?.disconnect(); } catch { /* noop */ }
       };
-      src.start(now);
+      src.start(now, startOffset);
       src.stop(now + playDur + 0.03);
     };
 

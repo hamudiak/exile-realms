@@ -244,6 +244,8 @@ export class GameEngine {
   private lastFrameDt = 0.016;
   private minimapTimer = 0;
   private enemyBatchTimer = 0;
+  private dynamicResyncTimer = 0;
+  private lastMissingSyncReqAt = 0;
   private summonsSyncTimer = 0;
   private hazardSyncTimer = 0;
   private biomeSlowMult = 1;
@@ -688,7 +690,7 @@ export class GameEngine {
           if (boss) { boss.dead = true; boss.hp = 0; }
         }
         if (delta.bossDefeated) {
-          this.applyBossDefeatedState();
+          this.applyBossDefeatedState(delta.bossPortalX, delta.bossPortalY);
         }
         this.sessionShardStates.set(`${this.world.id}:${this.serverShard}`, this.getLocalWorldState());
       },
@@ -1034,7 +1036,17 @@ export class GameEngine {
   private applyEnemyBatch(tuples: EnemyBatchSyncTuple[]) {
     for (const [id, x, y, hp, facing, flags] of tuples) {
       const e = this.world.enemies.find((w) => w.id === id);
-      if (!e) continue;
+      if (!e) {
+        // Missing dynamic enemy / night threat! Self-heal via throttled world sync
+        if (!this.respawnQueue.has(id) && this.net.online && !this.soloServerMode) {
+          const nowMs = Date.now();
+          if (nowMs - this.lastMissingSyncReqAt > 1800) {
+            this.lastMissingSyncReqAt = nowMs;
+            this.net.requestWorldSync();
+          }
+        }
+        continue;
+      }
       if (this.isEnemyAuthority(e)) continue; // Never overwrite locally simulated enemies!
       if ((flags & 32) || hp <= 0) {
         if (!e.dead) {
@@ -1085,6 +1097,13 @@ export class GameEngine {
     if (e) {
       if (fx.telegraphs?.length || fx.floatText) e.specialAnim = 1.0;
       else e.attackAnim = 1.0;
+    } else if (!this.respawnQueue.has(fx.enemyId) && this.net.online && !this.soloServerMode) {
+      // Attack FX arrived for a spawned threat (e.g. night phantom) we missed — sync immediately!
+      const nowMs = Date.now();
+      if (nowMs - this.lastMissingSyncReqAt > 1800) {
+        this.lastMissingSyncReqAt = nowMs;
+        this.net.requestWorldSync();
+      }
     }
     if (fx.floatText) {
       this.audio.playBossRoar();
@@ -1325,23 +1344,66 @@ export class GameEngine {
     };
   }
 
-  private applyBossDefeatedState() {
+  private deduplicateMapPortals() {
+    if (!this.world || this.world.id === 'void_sanctum') return;
+    let kept: (typeof this.world.props)[number] | null = null;
+    const cleaned: typeof this.world.props = [];
+    for (const p of this.world.props) {
+      if (p.type === 'map_portal') {
+        if (!kept) {
+          kept = p;
+          cleaned.push(p);
+        }
+      } else {
+        cleaned.push(p);
+      }
+    }
+    if (cleaned.length !== this.world.props.length) {
+      this.world.props = cleaned;
+    }
+  }
+
+  private upsertBossMapPortal(worldX: number, worldY: number, territory?: TerritoryId) {
+    if (this.world.id === 'void_sanctum') return;
+    const px = worldX;
+    const py = worldY - 26;
+    const terr = territory ?? getTerritoryAt(this.world, worldX, worldY);
+    let kept: (typeof this.world.props)[number] | null = null;
+    const filtered: typeof this.world.props = [];
+    for (const p of this.world.props) {
+      if (p.type === 'map_portal') {
+        if (!kept) {
+          p.x = px;
+          p.y = py;
+          p.territory = terr;
+          p.glowColor = '#5fd4ff';
+          p.glowRadius = 72;
+          kept = p;
+          filtered.push(p);
+        }
+        // Drop any duplicate map_portal props!
+      } else {
+        filtered.push(p);
+      }
+    }
+    if (!kept) {
+      filtered.push({
+        id: this.nextEntityId++, type: 'map_portal',
+        x: px, y: py, solid: true, radius: 10, variant: 0,
+        territory: terr, glowColor: '#5fd4ff', glowRadius: 72
+      });
+    }
+    this.world.props = filtered;
+  }
+
+  private applyBossDefeatedState(portalX?: number, portalY?: number) {
     this.world.bossDefeated = true;
     const elite = this.world.enemies.find((e) => e.rarity === 'elite_boss');
     if (elite) { elite.dead = true; elite.hp = 0; }
     if (this.world.id !== 'void_sanctum') {
-      const hasBossPortal = this.world.props.some(
-        (p) => p.type === 'map_portal' && Math.hypot(p.x - this.world.bossArenaX, p.y - (this.world.bossArenaY - 26)) < 64
-      );
-      if (!hasBossPortal) {
-        this.world.props.push({
-          id: this.nextEntityId++, type: 'map_portal',
-          x: this.world.bossArenaX, y: this.world.bossArenaY - 26,
-          solid: true, radius: 10, variant: 0,
-          territory: getTerritoryAt(this.world, this.world.bossArenaX, this.world.bossArenaY),
-          glowColor: '#5fd4ff', glowRadius: 72
-        });
-      }
+      const tx = typeof portalX === 'number' ? portalX : (elite ? elite.x : this.world.bossArenaX);
+      const ty = typeof portalY === 'number' ? portalY : (elite ? elite.y : this.world.bossArenaY);
+      this.upsertBossMapPortal(tx, ty, elite?.territory);
     }
   }
 
@@ -1415,10 +1477,12 @@ export class GameEngine {
     if (Array.isArray(state.sharedLoot)) {
       for (const sl of state.sharedLoot) this.handleSharedLootSpawned(sl);
     }
+    // Always purge any duplicate boss portals that may already exist on this map
+    this.deduplicateMapPortals();
     this.sessionShardStates.set(`${this.world.id}:${this.serverShard}`, this.getLocalWorldState());
   }
 
-  private recordWorldMutation(delta: { openedPropId?: number; shrineReadyAt?: number; slainBossId?: number; bossDefeated?: boolean }) {
+  private recordWorldMutation(delta: { openedPropId?: number; shrineReadyAt?: number; slainBossId?: number; bossDefeated?: boolean; bossPortalX?: number; bossPortalY?: number }) {
     const state = this.getLocalWorldState();
     this.sessionShardStates.set(`${this.world.id}:${this.serverShard}`, state);
     if (this.net.online) {
@@ -2871,6 +2935,7 @@ export class GameEngine {
       this.sessionShardStates.set(`${this.world.id}:${this.serverShard}`, this.getLocalWorldState());
     }
     this.world = generateWorld(mapId, getFixedMapSeed(mapId), { ...NORMAL_MAP_MOD });
+    this.deduplicateMapPortals();
     if (!opts?.isRelogin) {
       const cached = this.sessionShardStates.get(`${mapId}:${this.serverShard}`);
       if (cached) this.applyServerWorldState(cached);
@@ -3357,12 +3422,13 @@ export class GameEngine {
   getSkillLevelMultipliers(skillId: SkillId) {
     const lv = Math.max(1, Math.min(SKILL_MAX_LEVEL, this.skillProgress[skillId]?.level ?? 1));
     const b = lv - 1;
+    // 50% balance nerf to skill level-up bonuses (Lv.1–15)
     return {
       level: lv,
-      dmgMult: 1 + b * 0.1,
-      healMult: 1 + b * 0.1,
-      cdMult: Math.max(0.75, 1 - b * 0.015),
-      aoeMult: 1 + b * 0.02
+      dmgMult: 1 + b * 0.05,
+      healMult: 1 + b * 0.05,
+      cdMult: Math.max(0.875, 1 - b * 0.0075),
+      aoeMult: 1 + b * 0.01
     };
   }
 
@@ -3646,10 +3712,23 @@ export class GameEngine {
           break;
       }
     }
+    // 50% balance nerf to all gem bonus magnitudes (keeping base 1.0 intact)
+    const h = (v: number) => 1 + (v - 1) * 0.5;
     return {
-      manaMult, dmgMult, cdMult, aoeMult, durMult, healMult, shieldMult,
-      extraProj, extraChain, extraFork, lifeLeech,
-      addFire, addCold, addShock, addPoison, iFrameBonus, vaalCostMult, cleansePoison
+      manaMult,
+      dmgMult: h(dmgMult),
+      cdMult: h(cdMult),
+      aoeMult: h(aoeMult),
+      durMult: h(durMult),
+      healMult: h(healMult),
+      shieldMult: h(shieldMult),
+      extraProj, extraChain, extraFork,
+      lifeLeech: lifeLeech * 0.5,
+      addFire: addFire * 0.5,
+      addCold, addShock, addPoison,
+      iFrameBonus: iFrameBonus * 0.5,
+      vaalCostMult: h(vaalCostMult),
+      cleansePoison
     };
   }
 
@@ -4304,11 +4383,12 @@ export class GameEngine {
   private rollPlayerDamage(mult = 1): { damage: number; crit: boolean; fire: number; cold: boolean; light: number } {
     const base = this.stats.physDmg + this.stats.fireDmg + this.stats.coldDmg + this.stats.lightDmg;
     const spread = 0.88 + Math.random() * 0.24;
-    const furyDmg = (this.hasBuff('fury') ? 1.35 : 1) * (this.hasBuff('crit_aura') ? 1.3 : 1) * (this.hasBuff('sanctuary_blessing') ? 1.25 : 1);
-    const runeDmg = this.hasBuff('runic_overdrive') ? 1.3 : 1;
-    const critBonus = (this.hasBuff('fury') ? 20 : 0) + (this.hasBuff('crit_aura') ? 35 : 0) + (this.hasBuff('chorus_aura') ? 25 : 0) + (this.hasBuff('sanctuary_blessing') ? 25 : 0);
+    // 50% balance nerf to player buffs & skill damage output (enemies/bosses untouched)
+    const furyDmg = (this.hasBuff('fury') ? 1.175 : 1) * (this.hasBuff('crit_aura') ? 1.15 : 1) * (this.hasBuff('sanctuary_blessing') ? 1.125 : 1);
+    const runeDmg = this.hasBuff('runic_overdrive') ? 1.15 : 1;
+    const critBonus = (this.hasBuff('fury') ? 10 : 0) + (this.hasBuff('crit_aura') ? 17.5 : 0) + (this.hasBuff('chorus_aura') ? 12.5 : 0) + (this.hasBuff('sanctuary_blessing') ? 12.5 : 0);
     const crit = Math.random() * 100 < (this.stats.critChance + critBonus);
-    const dmg = Math.max(1, Math.round(base * mult * furyDmg * runeDmg * spread * (crit ? 1.75 : 1)));
+    const dmg = Math.max(1, Math.round(base * mult * 0.5 * furyDmg * runeDmg * spread * (crit ? 1.75 : 1)));
     return { damage: dmg, crit, fire: this.stats.fireDmg, cold: this.stats.coldDmg > 0, light: this.stats.lightDmg };
   }
 
@@ -4488,10 +4568,10 @@ export class GameEngine {
 
     const skLv = this.getSkillLevelMultipliers(skillId);
     const haste = gb.cdMult;
-    const clarityCd = (this.hasBuff('clarity') ? 0.65 : 1) * (this.hasBuff('speed_aura') ? 0.75 : 1);
-    const cdr = Math.max(0.35, (1 - this.stats.cooldownRed / 100) * clarityCd * skLv.cdMult);
-    const aspdBuff = (this.hasBuff('haste') ? 0.25 : 0) + (this.hasBuff('fury') ? 0.25 : 0) + (this.hasBuff('chrono') ? 0.35 : 0) + (this.hasBuff('speed_aura') ? 0.4 : 0) + (this.hasBuff('chorus_aura') ? 0.3 : 0);
-    const aspd = Math.max(0.35, 1 / (1 + this.stats.attackSpeed / 100 + aspdBuff));
+    const clarityCd = (this.hasBuff('clarity') ? 0.825 : 1) * (this.hasBuff('speed_aura') ? 0.875 : 1);
+    const cdr = Math.max(0.5, (1 - this.stats.cooldownRed / 100) * clarityCd * skLv.cdMult);
+    const aspdBuff = (this.hasBuff('haste') ? 0.125 : 0) + (this.hasBuff('fury') ? 0.125 : 0) + (this.hasBuff('chrono') ? 0.175 : 0) + (this.hasBuff('speed_aura') ? 0.2 : 0) + (this.hasBuff('chorus_aura') ? 0.15 : 0);
+    const aspd = Math.max(0.5, 1 / (1 + this.stats.attackSpeed / 100 + aspdBuff));
     slot.cooldown = ((skillId === 'split_arrow' || skillId === 'radiant_bolt') ? def.baseCooldown * aspd : def.baseCooldown * cdr) * haste;
     if (def.category === 'support' || def.mechanism.startsWith('sup_')) {
       this.recentSupportSkillId = skillId;
@@ -4511,7 +4591,7 @@ export class GameEngine {
 
     const addFire = gb.addFire;
     const addCold = gb.addCold;
-    const vampBonus = this.hasBuff('vampiric') ? 0.16 : 0;
+    const vampBonus = this.hasBuff('vampiric') ? 0.08 : 0;
     const lifeLeech = Math.max(gb.lifeLeech, this.stats.lifeLeech / 100) + vampBonus;
     const conc = gb.dmgMult;
     const aoeMult = (1 + this.stats.aoeScale / 100) * skLv.aoeMult * gb.aoeMult;
@@ -4959,7 +5039,7 @@ export class GameEngine {
         break;
       }
       case 'support_heal': {
-        const heal = Math.round(this.player.maxHp * 0.38 * gemHealMult);
+        const heal = Math.round(this.player.maxHp * 0.19 * gemHealMult);
         const gained = this.healPlayer(heal);
         for (const u of this.summonUnits) if (!u.dead) u.hp = u.maxHp;
         this.addBuff('regen', 'Healing Wave', (def.duration ?? 6) * gemDurMult, def.color);
@@ -5019,7 +5099,7 @@ export class GameEngine {
             splashRadius: 20
           });
         }
-        const microHeal = Math.round(this.player.maxHp * 0.04 * (1 + this.stats.healPower / 100) * gemHealMult);
+        const microHeal = Math.round(this.player.maxHp * 0.02 * (1 + this.stats.healPower / 100) * gemHealMult);
         this.healPlayer(microHeal);
         for (const u of this.summonUnits) if (!u.dead) u.hp = Math.min(u.maxHp, u.hp + microHeal);
         this.audio.playArc();
@@ -5027,7 +5107,7 @@ export class GameEngine {
       }
       case 'sup_burst_heal': {
         const healMult = (1 + this.stats.healPower / 100) * gemHealMult;
-        const heal = Math.round(this.player.maxHp * 0.36 * healMult);
+        const heal = Math.round(this.player.maxHp * 0.18 * healMult);
         this.healPlayer(heal);
         for (const u of this.summonUnits) if (!u.dead) u.hp = Math.min(u.maxHp, u.hp + heal);
         const dur = (def.duration ?? 6) * (1 + this.stats.auraEffect / 200) * gemDurMult;
@@ -5044,7 +5124,7 @@ export class GameEngine {
       }
       case 'sup_chain_heal': {
         const healMult = (1 + this.stats.healPower / 100) * gemHealMult;
-        const heal = Math.round(this.player.maxHp * 0.3 * healMult);
+        const heal = Math.round(this.player.maxHp * 0.15 * healMult);
         this.healPlayer(heal);
         for (const u of this.summonUnits) if (!u.dead) u.hp = Math.min(u.maxHp, u.hp + heal);
         this.playerDebuffs.poison = 0; this.playerDebuffs.slowness = 0;
@@ -5132,50 +5212,50 @@ export class GameEngine {
       }
       case 'sup_absorb_shield': {
         const sp = (1 + this.stats.shieldPower / 100) * gemShieldMult;
-        const amt = Math.round(this.player.maxHp * 0.48 * sp);
-        this.grantShield(amt, (def.duration ?? 10) * gemDurMult);
+        const amt = Math.round(this.player.maxHp * 0.24 * sp);
+        this.grantShield(amt, (def.duration ?? 5) * gemDurMult);
         this.burstParticles(this.player.x, this.player.y - 8, '#22d3ee', 24);
         this.audio.playLevelUp();
-        this.shareTeamSupport(def.name, { shieldPct: 0.48 * sp, floatText: 'KINETIC SHIELD!', color: '#22d3ee' });
+        this.shareTeamSupport(def.name, { shieldPct: 0.24 * sp, floatText: 'KINETIC SHIELD!', color: '#22d3ee' });
         this.onToast(`KINETIC BARRIER: +${amt} Absorb Shield!`, 'level');
         break;
       }
       case 'sup_reflect_shield': {
         const sp = (1 + this.stats.shieldPower / 100) * gemShieldMult;
-        const amt = Math.round(this.player.maxHp * 0.32 * sp);
-        const dur = (def.duration ?? 9) * gemDurMult;
+        const amt = Math.round(this.player.maxHp * 0.16 * sp);
+        const dur = (def.duration ?? 4.5) * gemDurMult;
         this.grantShield(amt, dur);
-        this.addBuff('reflect_shield', 'Mirror Reflect (150%)', dur, '#c084fc');
+        this.addBuff('reflect_shield', 'Mirror Reflect (75%)', dur, '#c084fc');
         this.burstParticles(this.player.x, this.player.y - 8, '#c084fc', 24);
         this.audio.playVoidRift();
         this.shareTeamSupport(def.name, {
-          shieldPct: 0.32 * sp,
-          buffs: [{ id: 'reflect_shield', label: 'Mirror Reflect (150%)', duration: dur, color: '#c084fc' }],
+          shieldPct: 0.16 * sp,
+          buffs: [{ id: 'reflect_shield', label: 'Mirror Reflect (75%)', duration: dur, color: '#c084fc' }],
           floatText: 'MIRROR SHIELD!', color: '#c084fc'
         });
-        this.onToast(`MIRROR THORN SHIELD: +${amt} Shield & 150% Reflect!`, 'void');
+        this.onToast(`MIRROR THORN SHIELD: +${amt} Shield & 75% Reflect!`, 'void');
         break;
       }
       case 'sup_elem_shield': {
         const sp = (1 + this.stats.shieldPower / 100) * gemShieldMult;
-        const amt = Math.round(this.player.maxHp * 0.36 * sp);
-        const dur = (def.duration ?? 10) * gemDurMult;
+        const amt = Math.round(this.player.maxHp * 0.18 * sp);
+        const dur = (def.duration ?? 5) * gemDurMult;
         this.grantShield(amt, dur);
         this.addBuff('elem_shield', 'Prismatic Ward', dur, '#818cf8');
         this.burstParticles(this.player.x, this.player.y - 8, '#818cf8', 24);
         this.audio.playLevelUp();
         this.shareTeamSupport(def.name, {
-          shieldPct: 0.36 * sp,
+          shieldPct: 0.18 * sp,
           buffs: [{ id: 'elem_shield', label: 'Prismatic Ward', duration: dur, color: '#818cf8' }],
           floatText: 'PRISMATIC SHIELD!', color: '#818cf8'
         });
-        this.onToast(`PRISMATIC SHIELD: +${amt} Shield, +45% Res & +50% Armor!`, 'level');
+        this.onToast(`PRISMATIC SHIELD: +${amt} Shield, +22.5% Res & +25% Armor!`, 'level');
         break;
       }
       case 'sup_bulwark_shield': {
         const sp = (1 + this.stats.shieldPower / 100) * gemShieldMult;
-        const amt = Math.round(this.player.maxHp * 0.28 * sp);
-        const dur = (def.duration ?? 9) * gemDurMult;
+        const amt = Math.round(this.player.maxHp * 0.14 * sp);
+        const dur = (def.duration ?? 4.5) * gemDurMult;
         this.grantShield(amt, dur);
         this.addBuff('bulwark_shield', 'Bulwark Nova Shield', dur, '#fbbf24');
         this.burstParticles(this.player.x, this.player.y - 8, '#fbbf24', 24);
@@ -5745,7 +5825,7 @@ export class GameEngine {
   private dropLootAt(x: number, y: number, lv: number, count = 1, guaranteedRare = false, isBossDrop = false) {
     const itemLv = Math.max(1, Math.round(lv));
     const dnLuck = this.getDayNightState().luckBonusPct;
-    const rarityBonus = (this.stats.itemRarity + dnLuck + (this.hasBuff('fortune') ? 60 : 0)) / 100;
+    const rarityBonus = (this.stats.itemRarity + dnLuck + (this.hasBuff('fortune') ? 30 : 0)) / 100;
     const mapR = this.world.modifier.rarityMult;
     const droppedItemsForTeam: EquipmentItem[] = [];
     const protectMs = isBossDrop ? 20000 : 10000;
@@ -6139,7 +6219,7 @@ export class GameEngine {
     if (isElite) {
       this.world.bossDefeated = true;
       this.activeBoss = null;
-      this.recordWorldMutation({ slainBossId: e.id, bossDefeated: true });
+      this.recordWorldMutation({ slainBossId: e.id, bossDefeated: true, bossPortalX: Math.round(e.x), bossPortalY: Math.round(e.y) });
       this.dropLootAt(e.x, e.y, e.level + 2, this.world.id === 'void_sanctum' ? 6 : 5, true, true);
       this.addShake(0.35, 4);
       this.burstParticles(e.x, e.y - 10, '#ffd452', 32);
@@ -6159,12 +6239,10 @@ export class GameEngine {
           this.unlockedMaps.add(nextMap);
           this.onToast(`ATLAS UNLOCKED: ${MAPS[nextMap].name}!`, 'unique');
         }
-        this.world.props.push({
-          id: this.nextEntityId++, type: 'map_portal', x: e.x, y: e.y - 26,
-          solid: true, radius: 10, variant: 0, territory: e.territory, glowColor: '#5fd4ff', glowRadius: 72
-        });
+        // Move the single existing boss portal to the slain boss's location (never spawn duplicate portals!)
+        this.upsertBossMapPortal(e.x, e.y, e.territory);
         if (this.world.id === 'frostveil_reach') this.onVictory();
-        else this.onToast(`${e.name} SLAIN! Portal opened!`, 'unique');
+        else this.onToast(`${e.name} SLAIN! Portal moved to boss location!`, 'unique');
       }
       this.saveGame();
       this.onStateChange();
@@ -6254,15 +6332,15 @@ export class GameEngine {
       this.burstParticles(this.player.x, this.player.y - 6, '#fde047', 6);
       return;
     }
-    const bonusArmor = (this.hasBuff('elem_shield') ? this.stats.armor * 0.5 : 0) + (this.hasBuff('chorus_aura') ? this.stats.armor * 0.3 : 0);
+    const bonusArmor = (this.hasBuff('elem_shield') ? this.stats.armor * 0.25 : 0) + (this.hasBuff('chorus_aura') ? this.stats.armor * 0.15 : 0);
     const totalArmor = this.stats.armor + bonusArmor;
     const armorMit = totalArmor / (totalArmor + 110);
-    const bonusRes = (this.hasBuff('elem_shield') ? 45 : 0) + (this.hasBuff('chorus_aura') ? 30 : 0);
+    const bonusRes = (this.hasBuff('elem_shield') ? 22.5 : 0) + (this.hasBuff('chorus_aura') ? 15 : 0);
     const resMit = Math.min(0.82, (this.stats.eleResist + bonusRes) / 100);
-    const aegisMult = this.hasBuff('aegis') ? 0.55 : 1;
+    const aegisMult = this.hasBuff('aegis') ? 0.775 : 1;
     let mitigated = Math.max(1, Math.round(raw * (1 - armorMit * 0.65 - resMit * 0.25) * aegisMult));
 
-    // Mirror Thorn Shield reflects 150% damage back to nearest attacker!
+    // Mirror Thorn Shield reflects 75% damage back to nearest attacker (50% balance nerf)
     if (this.hasBuff('reflect_shield')) {
       let nearest: Enemy | null = null, bd = 140;
       for (const e of this.world.enemies) {
@@ -6271,7 +6349,7 @@ export class GameEngine {
         if (d < bd) { bd = d; nearest = e; }
       }
       if (nearest) {
-        const refDmg = Math.max(8, Math.round(raw * 1.5));
+        const refDmg = Math.max(4, Math.round(raw * 0.75));
         this.damageEnemy(nearest, refDmg, false, false, true, 0, false, false);
         this.spawnFloat(nearest.x, nearest.y - 18, `REFLECT ${refDmg}!`, '#c084fc', 0.95);
       }
@@ -6290,7 +6368,7 @@ export class GameEngine {
           this.burstParticles(this.player.x, this.player.y - 6, '#fbbf24', 28);
           this.addShake(0.24, 3.0);
           this.spawnFloat(this.player.x, this.player.y - 30, 'BULWARK NOVA!', '#fbbf24', 1.25);
-          const novaDmg = Math.max(35, Math.round(this.player.maxHp * 0.65 * (1 + this.stats.shieldPower / 100)));
+          const novaDmg = Math.max(18, Math.round(this.player.maxHp * 0.325 * (1 + this.stats.shieldPower / 100)));
           for (const e of this.world.enemies) {
             if (!e.dead && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= 115) {
               this.damageEnemy(e, novaDmg, true, false, true, 0, true, false);
@@ -7876,6 +7954,26 @@ export class GameEngine {
     if (shouldSendBatch) {
       this.enemyBatchTimer = 0;
       if (enemyBatch.length > 0) this.net.broadcastEnemyBatch(enemyBatch);
+    }
+
+    // Periodic host re-broadcast of ALL live dynamic enemies (night threats, ghosts, OP threats, chest bosses)
+    // so late-joining teammates or players who dropped a packet can ALWAYS see, target & kill them!
+    if (syncActive && this.isMapHost()) {
+      this.dynamicResyncTimer += dt;
+      if (this.dynamicResyncTimer >= 3.5) {
+        this.dynamicResyncTimer = 0;
+        const liveDyn = this.world.enemies
+          .filter((e) => e.dynamicSpawn && !e.dead && !e.isUltraMythical)
+          .slice(0, 20)
+          .map((e) => this.serializeDynamicEnemy(e));
+        if (liveDyn.length > 0) {
+          this.net.broadcastWorldEvent({
+            kind: 'dynamic_enemies',
+            fromId: this.net.userId,
+            enemies: liveDyn
+          });
+        }
+      }
     }
 
     // Interact prompt
