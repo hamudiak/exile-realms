@@ -457,7 +457,7 @@ export interface WorldProp {
   expiresAt?: number;
 }
 
-export type CritterKind = 'chicken' | 'cow' | 'raven' | 'rabbit' | 'cat';
+export type CritterKind = 'chicken' | 'cow' | 'raven' | 'rabbit' | 'cat' | 'dog' | 'rat';
 
 export interface Critter {
   id: number;
@@ -477,6 +477,15 @@ export interface Critter {
   grazeX?: number;
   grazeY?: number;
   grazePatchIdx?: number;
+  hp?: number;
+  maxHp?: number;
+  dead?: boolean;
+  respawnTimer?: number;
+  homeX?: number;
+  homeY?: number;
+  hitFlash?: number;
+  hideKind?: 'under_rock' | 'over_tree';
+  hideTargetId?: number;
 }
 
 export type GrassKind = 'lush' | 'short_dry' | 'frost' | 'fire_lava' | 'void_wisp' | 'swamp_reed';
@@ -494,6 +503,7 @@ export interface GrassPatch {
   bendDirX: number;
   bendDirY: number;
   eaten: number;
+  regrowTimer?: number;
   radius: number;
 }
 

@@ -219,10 +219,12 @@ function makeGhostEntity(
 }
 
 function makeCritter(id: number, kind: CritterKind, x: number, y: number, rng: () => number): Critter {
+  const maxHp = kind === 'cow' ? 45 : kind === 'rat' ? 18 : undefined;
   return {
     id, kind, x, y, vx: 0, vy: 0, timer: 0.8 + rng() * 2.4,
     facing: rng() < 0.5 ? -1 : 1, anim: rng() * 8, state: 'idle',
-    breathPhase: rng() * Math.PI * 2, hopZ: 0, hopVz: 0
+    breathPhase: rng() * Math.PI * 2, hopZ: 0, hopVz: 0,
+    hp: maxHp, maxHp, dead: false, respawnTimer: 0, homeX: x, homeY: y, hitFlash: 0
   };
 }
 
@@ -883,10 +885,10 @@ export function generateWorld(
     }
   }
 
-  // Neutral pets / critters
+  // Neutral pets & wildlife (abundant cows, sheep, cats, plus skittish dogs & rats!)
   const critters: Critter[] = [];
   let critId = 1;
-  for (let i = 0; i < 42; i++) {
+  for (let i = 0; i < 95; i++) {
     const tx = 14 + Math.floor(rng() * (width - 28));
     const ty = 14 + Math.floor(rng() * (height - 28));
     if (tiles[idx(tx, ty)] !== 'ground' && tiles[idx(tx, ty)] !== 'road') continue;
@@ -894,12 +896,24 @@ export function generateWorld(
     if (!tDef.critters?.length) continue;
     critters.push(makeCritter(critId++, tDef.critters[Math.floor(rng() * tDef.critters.length)], tx * tileSize + 8, ty * tileSize + 8, rng));
   }
+  const extraWildlife: CritterKind[] = ['cow', 'cow', 'cat', 'cat', 'dog', 'dog', 'rat', 'rat', 'rat', 'rabbit'];
+  for (let i = 0; i < 48; i++) {
+    const tx = 14 + Math.floor(rng() * (width - 28));
+    const ty = 14 + Math.floor(rng() * (height - 28));
+    if (tiles[idx(tx, ty)] !== 'ground' && tiles[idx(tx, ty)] !== 'road') continue;
+    critters.push(makeCritter(critId++, extraWildlife[Math.floor(rng() * extraWildlife.length)], tx * tileSize + 8, ty * tileSize + 8, rng));
+  }
   if (mapId === 'verdant_expanse') {
     critters.push(
       makeCritter(critId++, 'chicken', spawnX - 38, spawnY + 18, rng),
       makeCritter(critId++, 'cow', spawnX + 54, spawnY + 26, rng),
+      makeCritter(critId++, 'cow', spawnX - 64, spawnY + 42, rng),
       makeCritter(critId++, 'rabbit', spawnX - 18, spawnY - 36, rng),
-      makeCritter(critId++, 'cat', spawnX + 34, spawnY - 22, rng)
+      makeCritter(critId++, 'cat', spawnX + 34, spawnY - 22, rng),
+      makeCritter(critId++, 'cat', spawnX - 42, spawnY - 28, rng),
+      makeCritter(critId++, 'dog', spawnX + 76, spawnY - 12, rng),
+      makeCritter(critId++, 'rat', spawnX - 88, spawnY + 12, rng),
+      makeCritter(critId++, 'rat', spawnX + 46, spawnY + 58, rng)
     );
   }
 
@@ -1149,21 +1163,21 @@ export function generateWorld(
     swamp_reed: { base: ['#283d23', '#364f2a', '#1f301d'], tip: ['#739e38', '#84cc16', '#5c7c2f'], hMin: 7.5, hMax: 11.5, bMin: 5, bMax: 7 }
   };
   const gpCfg = gPalette[grassKind];
-  const clusterCount = 190;
+  const clusterCount = 380;
   for (let cl = 0; cl < clusterCount; cl++) {
     const cx = 8 + Math.floor(rng() * (width - 16));
     const cy = 8 + Math.floor(rng() * (height - 16));
     if (tiles[idx(cx, cy)] !== 'ground') continue;
-    const perCluster = 3 + Math.floor(rng() * 5);
+    const perCluster = 5 + Math.floor(rng() * 5);
     for (let k = 0; k < perCluster; k++) {
-      const ox = Math.round((rng() - 0.5) * 9);
-      const oy = Math.round((rng() - 0.5) * 9);
+      const ox = Math.round((rng() - 0.5) * 10);
+      const oy = Math.round((rng() - 0.5) * 10);
       const tx = cx + ox, ty = cy + oy;
       if (!inBounds(tx, ty) || tiles[idx(tx, ty)] !== 'ground') continue;
       if (Math.hypot(tx - spawnTx, ty - spawnTy) < (grassKind === 'fire_lava' ? 8 : 3)) continue;
-      const wx = tx * tileSize + 3 + rng() * 10;
-      const wy = ty * tileSize + 3 + rng() * 10;
-      if (grassPatches.some((g) => Math.hypot(g.x - wx, g.y - wy) < 13)) continue;
+      const wx = tx * tileSize + 2 + rng() * 12;
+      const wy = ty * tileSize + 2 + rng() * 12;
+      if (grassPatches.some((g) => Math.hypot(g.x - wx, g.y - wy) < 10)) continue;
       const ci = Math.floor(rng() * gpCfg.base.length);
       grassPatches.push({
         x: wx,

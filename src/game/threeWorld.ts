@@ -873,7 +873,7 @@ export class ThreeWorldManager {
     const body = new THREE.Group();
     body.rotation.order = 'YXZ';
 
-    const shR = kind === 'cow' ? 11.2 : kind === 'rabbit' ? 7.6 : kind === 'cat' ? 6.8 : 4.8;
+    const shR = kind === 'cow' ? 11.2 : kind === 'dog' ? 7.8 : kind === 'rabbit' ? 7.6 : kind === 'cat' ? 6.8 : kind === 'rat' ? 4.4 : 4.8;
     const shadow = makeShadowDisc(this.lib.shadowTex, shR, shR * 0.68);
     const castSh = makeShadowDisc(this.lib.shadowTex, shR * 1.18, shR * 0.56);
     castSh.position.set(shR * 0.28, 0.08, -shR * 0.14);
@@ -1048,6 +1048,98 @@ export class ThreeWorldManager {
         new THREE.Vector3(0, 3.8, -1.8)
       ]);
       const tailMesh = new THREE.Mesh(new THREE.TubeGeometry(tCurve, 10, 0.26, 6, false), mStripe);
+      tailPivot.add(tailMesh);
+      body.add(tailPivot);
+
+      return {
+        key: `${kind}_${variant % 2}`, root, tilt, animA: body, animB: headPivot, tail: tailPivot,
+        legs: [legFL, legFR, legBL, legBR], inUse: true
+      };
+    }
+
+    if (kind === 'dog') {
+      // Articulated skittish 3D Dog (runs away from player and hides under rocks / behind trees!)
+      const coatCol = variant % 3 === 0 ? 0xc28a49 : variant % 3 === 1 ? 0x5c3d28 : 0x3f434a;
+      const patchCol = variant % 3 === 0 ? 0xf3e8d2 : 0x262220;
+      const mCoat = new THREE.MeshStandardMaterial({ color: coatCol, roughness: 0.76 });
+      const mPatch = new THREE.MeshStandardMaterial({ color: patchCol, roughness: 0.8 });
+      const mNose = new THREE.MeshStandardMaterial({ color: 0x16161b, roughness: 0.35 });
+      const mCollar = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 });
+
+      const torso = new THREE.Mesh(new THREE.CapsuleGeometry(1.95, 4.4, 6, 10), mCoat);
+      torso.rotation.x = Math.PI / 2; torso.position.set(0, 4.7, 0); torso.scale.set(0.95, 1.0, 0.94);
+      const collar = new THREE.Mesh(new THREE.TorusGeometry(1.55, 0.28, 6, 12), mCollar);
+      collar.position.set(0, 5.2, 2.3); collar.rotation.x = 0.3;
+      body.add(torso, collar);
+
+      const legFL = makeLeg(-1.05, 4.0, 2.1, 4.0, 0.46, mCoat, mPatch);
+      const legFR = makeLeg(1.05, 4.0, 2.1, 4.0, 0.46, mCoat, mPatch);
+      const legBL = makeLeg(-1.05, 4.0, -2.1, 4.0, 0.48, mCoat, mPatch);
+      const legBR = makeLeg(1.05, 4.0, -2.1, 4.0, 0.48, mCoat, mPatch);
+
+      const headPivot = new THREE.Group();
+      headPivot.position.set(0, 5.8, 3.0);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(1.65, 10, 9), mCoat);
+      head.position.set(0, 0.6, 0.9);
+      const snout = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.0, 2.0), mPatch);
+      snout.position.set(0, 0.15, 2.2);
+      const nose = new THREE.Mesh(new THREE.SphereGeometry(0.32, 6, 6), mNose);
+      nose.position.set(0, 0.32, 3.18);
+      const eL = new THREE.Mesh(new THREE.SphereGeometry(0.24, 6, 6), mNose); eL.position.set(-0.68, 0.85, 2.15);
+      const eR = new THREE.Mesh(new THREE.SphereGeometry(0.24, 6, 6), mNose); eR.position.set(0.68, 0.85, 2.15);
+      const earL = new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.45, 0.95), mPatch); earL.position.set(-1.35, 0.55, 0.6); earL.rotation.z = 0.45;
+      const earR = new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.45, 0.95), mPatch); earR.position.set(1.35, 0.55, 0.6); earR.rotation.z = -0.45;
+      headPivot.add(head, snout, nose, eL, eR, earL, earR);
+      body.add(headPivot);
+
+      const tailPivot = new THREE.Group();
+      tailPivot.position.set(0, 5.4, -3.2);
+      const tStem = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.18, 2.9, 6), mCoat);
+      tStem.position.set(0, 1.0, -0.9); tStem.rotation.x = -0.75;
+      tailPivot.add(tStem);
+      body.add(tailPivot);
+
+      return {
+        key: `${kind}_${variant % 2}`, root, tilt, animA: body, animB: headPivot, tail: tailPivot,
+        legs: [legFL, legFR, legBL, legBR], inUse: true
+      };
+    }
+
+    if (kind === 'rat') {
+      // Articulated scurrying 3D Rat (flees under rocks or climbs up over trees when player nears; killable for HP!)
+      const mFur = new THREE.MeshStandardMaterial({ color: variant % 2 === 0 ? 0x5f5b58 : 0x453e3a, roughness: 0.84 });
+      const mPink = new THREE.MeshStandardMaterial({ color: 0xdca5a5, roughness: 0.58 });
+      const mEye = new THREE.MeshStandardMaterial({ color: 0x0b0e14, roughness: 0.2 });
+
+      const torso = new THREE.Mesh(new THREE.CapsuleGeometry(1.15, 2.3, 6, 8), mFur);
+      torso.rotation.x = Math.PI / 2; torso.position.set(0, 1.85, 0); torso.scale.set(0.95, 1.0, 0.82);
+      body.add(torso);
+
+      const legFL = makeLeg(-0.68, 1.4, 1.05, 1.4, 0.22, mPink);
+      const legFR = makeLeg(0.68, 1.4, 1.05, 1.4, 0.22, mPink);
+      const legBL = makeLeg(-0.72, 1.4, -1.05, 1.4, 0.26, mPink);
+      const legBR = makeLeg(0.72, 1.4, -1.05, 1.4, 0.26, mPink);
+
+      const headPivot = new THREE.Group();
+      headPivot.position.set(0, 1.9, 1.65);
+      const snout = new THREE.Mesh(new THREE.ConeGeometry(0.92, 2.1, 7), mFur);
+      snout.rotation.x = Math.PI / 2; snout.position.set(0, 0.0, 0.9);
+      const nose = new THREE.Mesh(new THREE.SphereGeometry(0.24, 6, 6), mPink); nose.position.set(0, 0.02, 1.95);
+      const earL = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.16, 8), mPink); earL.rotation.x = Math.PI / 2; earL.position.set(-0.78, 0.72, 0.22);
+      const earR = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.16, 8), mPink); earR.rotation.x = Math.PI / 2; earR.position.set(0.78, 0.72, 0.22);
+      const eL = new THREE.Mesh(new THREE.SphereGeometry(0.18, 6, 6), mEye); eL.position.set(-0.42, 0.34, 0.95);
+      const eR = new THREE.Mesh(new THREE.SphereGeometry(0.18, 6, 6), mEye); eR.position.set(0.42, 0.34, 0.95);
+      headPivot.add(snout, nose, earL, earR, eL, eR);
+      body.add(headPivot);
+
+      const tailPivot = new THREE.Group();
+      tailPivot.position.set(0, 1.6, -1.8);
+      const tCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(0, -0.3, -1.6),
+        new THREE.Vector3(0, 0.1, -3.2)
+      ]);
+      const tailMesh = new THREE.Mesh(new THREE.TubeGeometry(tCurve, 8, 0.14, 5, false), mPink);
       tailPivot.add(tailMesh);
       body.add(tailPivot);
 
@@ -1409,6 +1501,7 @@ export class ThreeWorldManager {
     let critCount = 0;
     for (const c of critters) {
       if (critCount >= maxCrit) break;
+      if (c.dead) continue;
       if (c.x < camX - 30 || c.x > camX + logicalW + 30 || c.y < camY - 30 || c.y > camY + logicalH + 30) continue;
       const key = `${c.kind}_${c.id % 2}`;
       const o = this.acquire(this.critterPools, key, () => this.buildCritter(c.kind, c.id));
@@ -1435,9 +1528,12 @@ export class ThreeWorldManager {
 
         const isGraze = c.state === 'graze' || c.state === 'peck';
         const br = 1 + Math.sin(c.breathPhase) * 0.032;
-        const stepBounce = isMoving && o.legs ? Math.abs(Math.sin(c.anim * 1.85)) * (c.kind === 'cow' ? 0.55 : 0.7) : (isMoving && !o.legs ? Math.abs(Math.sin(c.anim * 3.2)) * 1.1 : 0);
-        o.animA.position.y = c.hopZ + stepBounce;
-        o.animA.scale.set(1, br, 1);
+        const hideElev = c.hideKind === 'over_tree' ? 16.5 : 0;
+        const hideScale = c.hideKind === 'under_rock' ? 0.58 : 1.0;
+        const stepBounce = isMoving && o.legs ? Math.abs(Math.sin(c.anim * 1.85)) * (c.kind === 'cow' ? 0.55 : c.kind === 'rat' ? 0.35 : 0.7) : (isMoving && !o.legs ? Math.abs(Math.sin(c.anim * 3.2)) * 1.1 : 0);
+        o.animA.position.y = c.hopZ + stepBounce + hideElev;
+        const flashPop = (c.hitFlash ?? 0) > 0 ? 1.16 : 1.0;
+        o.animA.scale.set(hideScale * flashPop, br * hideScale * flashPop, hideScale * flashPop);
 
         // Articulated 4-leg diagonal trot walk cycle synced to true speed!
         if (o.legs && o.legs.length === 4) {

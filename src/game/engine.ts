@@ -83,6 +83,7 @@ import {
   CharacterClass,
   ChatMessagePayload,
   ComputedStats,
+  Critter,
   CurrencyType,
   DragonId,
   DreadZone,
@@ -5993,6 +5994,35 @@ export class GameEngine {
     }
   }
 
+  private damageCritter(c: Critter, dmg: number) {
+    if (c.dead || (c.kind !== 'rat' && c.kind !== 'cow')) return;
+    if (c.maxHp === undefined) c.maxHp = c.kind === 'cow' ? 45 : 18;
+    if (c.hp === undefined) c.hp = c.maxHp;
+    c.hp -= Math.max(1, Math.round(dmg));
+    c.hitFlash = 0.14;
+    this.burstParticles(c.x, c.y - 4, '#f87171', 4);
+    if (c.hp <= 0) {
+      c.dead = true;
+      c.hp = 0;
+      c.respawnTimer = 5.0; // Rats & cows respawn after 5 seconds!
+      c.hideKind = undefined;
+      c.hideTargetId = undefined;
+      c.vx = 0; c.vy = 0;
+      const healPct = c.kind === 'cow' ? 0.14 : 0.06;
+      const healAmt = Math.max(4, Math.round(this.player.maxHp * healPct));
+      this.healPlayer(healAmt);
+      this.burstParticles(c.x, c.y - 6, '#4ade80', c.kind === 'cow' ? 14 : 9);
+      this.spawnFloat(c.x, c.y - 18, `+${healAmt} HP`, '#4ade80', c.kind === 'cow' ? 1.15 : 0.95);
+      this.audio.playFlask();
+    } else if (c.kind === 'cow') {
+      // Wounded cow trots away briskly
+      const a = Math.atan2(c.y - this.player.y, c.x - this.player.x);
+      c.vx = Math.cos(a) * 24; c.vy = Math.sin(a) * 24;
+      c.yaw = Math.atan2(c.vx, c.vy);
+      c.state = 'walk'; c.timer = 1.6;
+    }
+  }
+
   private damageEnemy(
     e: Enemy,
     dmg: number,
@@ -6673,27 +6703,113 @@ export class GameEngine {
       }
     }
 
-    // Alive neutral pets (culled for 10x map performance!) — Cows & Sheep actively seek & EAT grass patches!
+    // Alive neutral pets & wildlife (culled for 10x map performance!)
+    // Cows & Sheep eat grass • Dogs & Rats flee & hide under rocks or over trees • Rats & Cows killable for HP + 5s respawn!
     const patches = this.world.grassPatches;
     for (const c of this.world.critters) {
+      if (c.dead) {
+        c.respawnTimer = (c.respawnTimer ?? 5) - dt;
+        if (c.respawnTimer <= 0) {
+          c.dead = false;
+          c.hp = c.maxHp ?? (c.kind === 'cow' ? 45 : 18);
+          c.hideKind = undefined;
+          c.hideTargetId = undefined;
+          const hx = c.homeX ?? c.x;
+          const hy = c.homeY ?? c.y;
+          const spot = this.findNearestWalkablePos(
+            this.world,
+            hx + (Math.random() - 0.5) * 48,
+            hy + (Math.random() - 0.5) * 48
+          );
+          c.x = spot.x; c.y = spot.y;
+          c.state = 'idle'; c.vx = 0; c.vy = 0; c.timer = 1.0;
+          if (Math.hypot(c.x - this.player.x, c.y - this.player.y) < 380) {
+            this.burstParticles(c.x, c.y - 4, '#bbf7d0', 6);
+          }
+        }
+        continue;
+      }
+      if (c.hitFlash && c.hitFlash > 0) c.hitFlash = Math.max(0, c.hitFlash - dt);
       if (Math.abs(c.x - this.player.x) > 420 || Math.abs(c.y - this.player.y) > 420) continue;
-      c.breathPhase += dt * (c.kind === 'cow' ? 2.2 : c.kind === 'cat' ? 3.8 : 3.2);
+      c.breathPhase += dt * (c.kind === 'cow' ? 2.2 : c.kind === 'rat' ? 5.6 : c.kind === 'cat' ? 3.8 : 3.2);
       if (c.hopZ > 0 || c.hopVz > 0) {
         c.hopVz -= 130 * dt; c.hopZ += c.hopVz * dt;
         if (c.hopZ <= 0) { c.hopZ = 0; c.hopVz = 0; }
       }
+
+      // Skittish Dog & Rat flee + hide under rocks or climb up over trees when player approaches!
+      const isFleeingKind = c.kind === 'dog' || c.kind === 'rat';
+      if (isFleeingKind && !this.hasBuff('invis')) {
+        const pd = Math.hypot(c.x - this.player.x, c.y - this.player.y);
+        if (c.hideKind) {
+          c.vx = 0; c.vy = 0;
+          if (pd > 155) {
+            c.hideKind = undefined;
+            c.hideTargetId = undefined;
+            c.state = 'idle';
+            c.timer = 1.0;
+          }
+          continue;
+        }
+        if (pd < (c.kind === 'rat' ? 115 : 95)) {
+          // Look for nearest rock (under_rock) or tree (over_tree for rats!)
+          let bestProp: (typeof this.world.props)[number] | null = null;
+          let bestPD = 135;
+          for (const pr of this.world.props) {
+            const isRock = pr.type === 'rock' || pr.type === 'stump' || pr.type === 'gravestone';
+            const isTree = pr.type.includes('tree') || pr.type.includes('pine') || pr.type.includes('oak') || pr.type.includes('conifer');
+            if (!isRock && !(c.kind === 'rat' && isTree)) continue;
+            const dProp = Math.hypot(pr.x - c.x, pr.y - c.y);
+            if (dProp < bestPD) { bestPD = dProp; bestProp = pr; }
+          }
+          const fleeSpd = c.kind === 'rat' ? 46 : 38;
+          if (bestProp && bestPD > 10) {
+            const ang = Math.atan2(bestProp.y - c.y, bestProp.x - c.x);
+            c.vx = Math.cos(ang) * fleeSpd;
+            c.vy = Math.sin(ang) * fleeSpd;
+            c.facing = c.vx < 0 ? -1 : 1;
+            c.yaw = Math.atan2(c.vx, c.vy);
+            c.state = 'walk';
+            c.hideTargetId = bestProp.id;
+            const nx = c.x + c.vx * dt, ny = c.y + c.vy * dt;
+            c.x = nx; c.y = ny;
+            c.anim += fleeSpd * dt * 0.45;
+            if (Math.hypot(bestProp.x - c.x, bestProp.y - c.y) <= 13) {
+              const isTree = bestProp.type.includes('tree') || bestProp.type.includes('pine') || bestProp.type.includes('oak') || bestProp.type.includes('conifer');
+              c.hideKind = c.kind === 'rat' && isTree ? 'over_tree' : 'under_rock';
+              c.x = bestProp.x;
+              c.y = bestProp.y + (c.hideKind === 'over_tree' ? 2 : 0);
+              c.vx = 0; c.vy = 0;
+            }
+            continue;
+          } else {
+            // No cover nearby — sprint away from player!
+            const ang = Math.atan2(c.y - this.player.y, c.x - this.player.x);
+            c.vx = Math.cos(ang) * fleeSpd;
+            c.vy = Math.sin(ang) * fleeSpd;
+            c.facing = c.vx < 0 ? -1 : 1;
+            c.yaw = Math.atan2(c.vx, c.vy);
+            const res = this.resolveSolidMove(c.x, c.y, c.vx * dt, c.vy * dt, 3);
+            c.x = res.x; c.y = res.y;
+            c.anim += fleeSpd * dt * 0.45;
+            c.state = 'walk';
+            continue;
+          }
+        }
+      }
+
       const isGrazer = c.kind === 'cow' || c.kind === 'rabbit'; // 'rabbit' renders our articulated Meadow Sheep!
       c.timer -= dt;
       if (c.timer <= 0) {
         c.timer = 1.6 + Math.random() * 2.8;
         const r = Math.random();
         if (isGrazer && patches && patches.length > 0 && r < 0.72) {
-          // Seek nearest fresh edible (non-burning!) grass patch within 170px
+          // Seek nearest fresh edible (non-burning, not regrowing!) grass patch within 170px
           let bestIdx = -1;
           let bestD = 170;
           for (let gi = 0; gi < patches.length; gi++) {
             const gp = patches[gi];
-            if (gp.kind === 'fire_lava' || gp.eaten > 0.72) continue;
+            if (gp.kind === 'fire_lava' || gp.eaten > 0.72 || (gp.regrowTimer ?? 0) > 0) continue;
             const d = Math.hypot(gp.x - c.x, gp.y - c.y);
             if (d < bestD) { bestD = d; bestIdx = gi; }
           }
@@ -6726,7 +6842,7 @@ export class GameEngine {
           c.state = 'peck'; c.vx = 0; c.vy = 0;
         } else {
           const a = Math.random() * Math.PI * 2;
-          const spd = c.kind === 'cow' ? 11 : c.kind === 'cat' ? 22 : c.kind === 'rabbit' ? 14 : 16;
+          const spd = c.kind === 'cow' ? 11 : c.kind === 'cat' ? 22 : c.kind === 'dog' ? 24 : c.kind === 'rat' ? 26 : c.kind === 'rabbit' ? 14 : 16;
           c.vx = Math.cos(a) * spd; c.vy = Math.sin(a) * spd;
           c.facing = c.vx < 0 ? -1 : 1;
           c.yaw = Math.atan2(c.vx, c.vy);
@@ -6742,20 +6858,18 @@ export class GameEngine {
         if (moved < 0.05 && dt > 0.005) {
           c.state = 'idle'; c.vx = 0; c.vy = 0; c.timer = 0.6;
         }
-        // Check if grazer reached its grass patch target
         if (isGrazer && patches && c.grazePatchIdx !== undefined) {
           const gp = patches[c.grazePatchIdx];
-          if (gp && Math.hypot(gp.x - c.x, gp.y - c.y) <= 16) {
+          if (gp && (gp.regrowTimer ?? 0) <= 0 && Math.hypot(gp.x - c.x, gp.y - c.y) <= 16) {
             c.state = 'graze';
             c.vx = 0; c.vy = 0;
             c.timer = 2.8 + Math.random() * 1.6;
           }
         }
       } else if (c.state === 'graze' && isGrazer && patches) {
-        // Actually EAT & flatten the grass patch underneath the cow/sheep!
         const gp = c.grazePatchIdx !== undefined ? patches[c.grazePatchIdx] : undefined;
-        if (gp && gp.kind !== 'fire_lava' && Math.hypot(gp.x - c.x, gp.y - c.y) <= 22) {
-          gp.eaten = Math.min(0.92, gp.eaten + dt * 0.24);
+        if (gp && gp.kind !== 'fire_lava' && (gp.regrowTimer ?? 0) <= 0 && Math.hypot(gp.x - c.x, gp.y - c.y) <= 22) {
+          gp.eaten = Math.min(1, gp.eaten + dt * 0.28);
           gp.bend = Math.max(gp.bend, 0.72);
           if (this.particles.length < (this.mobileMode ? 75 : 150) && Math.random() < dt * 2.5) {
             this.particles.push({
@@ -6767,12 +6881,17 @@ export class GameEngine {
               color: gp.tipColor, size: 1.8
             });
           }
-          if (gp.eaten >= 0.9) c.timer = 0;
+          // Fully eaten → disappears & regrows in 10 seconds at a RANDOM walkable location!
+          if (gp.eaten >= 0.9) {
+            gp.regrowTimer = 10.0;
+            c.grazePatchIdx = undefined;
+            c.timer = 0;
+          }
         }
       }
     }
 
-    // Update interactive grass patches: spring back from being stepped on, regrow after grazing & check fire grass burn!
+    // Update interactive grass patches: 10s random-location regrowth after being eaten, spring back & fire grass burn!
     if (patches && patches.length > 0 && this.started) {
       const pvx = this.player.vx;
       const pvy = this.player.vy;
@@ -6780,10 +6899,21 @@ export class GameEngine {
       let standingOnFireGrass = false;
       for (let gi = 0; gi < patches.length; gi++) {
         const gp = patches[gi];
-        // Cheap cull: only interact & recover patches near the player
+        // Handle eaten patch 10-second regrowth timer → pops back at a new random walkable ground spot!
+        if ((gp.regrowTimer ?? 0) > 0) {
+          gp.regrowTimer = (gp.regrowTimer ?? 0) - dt;
+          if (gp.regrowTimer <= 0) {
+            gp.regrowTimer = 0;
+            gp.eaten = 0;
+            gp.bend = 0;
+            const rp = findRandomWalkablePoint(this.world, 6);
+            gp.x = rp.x;
+            gp.y = rp.y;
+          }
+          continue;
+        }
         if (Math.abs(gp.x - this.player.x) > 400 || Math.abs(gp.y - this.player.y) > 400) continue;
         if (gp.bend > 0) gp.bend = Math.max(0, gp.bend - dt * 0.26);
-        if (gp.eaten > 0) gp.eaten = Math.max(0, gp.eaten - dt * 0.055);
         // Player step-on trace
         const pd = Math.hypot(this.player.x - gp.x, this.player.y - gp.y);
         if (pd <= gp.radius + 5 && !this.isMounted) {
@@ -6797,17 +6927,14 @@ export class GameEngine {
           }
           if (gp.kind === 'fire_lava') standingOnFireGrass = true;
         }
-        // Teammates step-on trace
         if (this.net.remotePlayers.size > 0) {
           for (const rp of this.net.remotePlayers.values()) {
             if (!rp.alive || rp.mountedDragonId) continue;
-            if (Math.hypot(rp.x - gp.x, rp.y - gp.y) <= gp.radius + 4) {
-              gp.bend = 1;
-            }
+            if (Math.hypot(rp.x - gp.x, rp.y - gp.y) <= gp.radius + 4) gp.bend = 1;
           }
         }
-        // Critter step-on trace
         for (const c of this.world.critters) {
+          if (c.dead || c.hideKind === 'over_tree') continue;
           if (Math.abs(c.x - gp.x) > 20 || Math.abs(c.y - gp.y) > 20) continue;
           if (Math.hypot(c.x - gp.x, c.y - gp.y) <= gp.radius && Math.hypot(c.vx, c.vy) > 4) {
             gp.bend = Math.max(gp.bend, 0.85);
@@ -7375,6 +7502,16 @@ export class GameEngine {
 
       if (pr.fromPlayer) {
         let hitDone = false;
+        // Player projectiles can hunt & kill rats & cows (for a small HP restore; they respawn after 5s!)
+        for (const c of this.world.critters) {
+          if (c.dead || (c.kind !== 'rat' && c.kind !== 'cow')) continue;
+          const hitR = c.kind === 'cow' ? 12 : 8;
+          if (Math.hypot(c.x - pr.x, c.y - 4 - pr.y) <= hitR + pr.radius) {
+            this.damageCritter(c, pr.damage);
+            if (pr.pierce <= 0) { hitDone = true; break; }
+          }
+        }
+        if (hitDone) { this.projectiles.splice(i, 1); continue; }
         for (const e of this.world.enemies) {
           if (e.dead || pr.hitIds.has(e.id)) continue;
           if (Math.hypot(e.x - pr.x, e.y - 6 - pr.y) <= e.radius + pr.radius) {
@@ -9180,12 +9317,13 @@ export class GameEngine {
     const gPatches = this.world.grassPatches;
     if (gPatches && gPatches.length > 0) {
       const windT = this.time;
-      const gCap = this.mobileMode ? 110 : 260;
+      const gCap = this.mobileMode ? 180 : 440;
       let drawn = 0;
       ctx.save();
       ctx.lineCap = 'round';
       for (let gi = 0; gi < gPatches.length && drawn < gCap; gi++) {
         const gp = gPatches[gi];
+        if ((gp.regrowTimer ?? 0) > 0) continue;
         if (gp.x < cx - 22 || gp.x > cx + this.logicalW + 22 || gp.y < cy - 22 || gp.y > cy + this.logicalH + 22) continue;
         drawn++;
         const sx = gp.x - cx;
