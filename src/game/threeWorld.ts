@@ -548,6 +548,10 @@ export class ThreeWorldManager {
       cMat.opacity = Math.min(0.96, (redMoonActive ? 0.92 : 0.72) * aoStrength);
     }
     if (obj.castShadow && obj.castBaseL && obj.castBaseW) {
+      if (shadowDistLimit <= 0) {
+        obj.castShadow.visible = false;
+        return;
+      }
       const cx = camX + logicalW * 0.5;
       const cy = camY + logicalH * 0.5;
       const dist = Math.hypot(wx - cx, wy - cy);
@@ -1606,15 +1610,21 @@ export class ThreeWorldManager {
     solar: SolarLunarState,
     shadowDistLimit: number,
     aoStrength: number,
-    redMoonActive = false
+    redMoonActive = false,
+    terrainAnimations = true,
+    volumetricPropVfx = true
   ): number {
-    this.flameShader.uniforms.uTime.value = time;
+    this.flameShader.uniforms.uTime.value = terrainAnimations ? time : 0;
     this.portalMapShader.uniforms.uTime.value = time;
     this.portalVoidShader.uniforms.uTime.value = time;
     this.portalExitShader.uniforms.uTime.value = time;
     this.portalWayShader.uniforms.uTime.value = time;
-    SHARED_TREE_WIND.uWindTime.value = time;
-    SHARED_TREE_WIND.uCamOffset.value.set(camX, camY);
+    if (terrainAnimations) {
+      SHARED_TREE_WIND.uWindTime.value = time;
+      SHARED_TREE_WIND.uCamOffset.value.set(camX, camY);
+    } else {
+      SHARED_TREE_WIND.uWindTime.value = 0;
+    }
 
     this.releaseMap(this.activeProps);
     this.releaseMap(this.activeCritters);
@@ -1626,7 +1636,7 @@ export class ThreeWorldManager {
     let count = 0;
 
     // 1. Props (rich multi-variant GLB trees, rocks, chests, graves, crystals, torches!)
-    const maxProps = mobileMode ? 48 : 115;
+    const maxProps = !terrainAnimations && mobileMode ? 24 : mobileMode ? 42 : 115;
     let propCount = 0;
     for (const p of props) {
       if (propCount >= maxProps) break;
@@ -1660,7 +1670,7 @@ export class ThreeWorldManager {
 
       if (o.animA && (p.type === 'conifer' || p.type === 'oak' || p.type === 'frost_pine' || p.type === 'charred_pine' || p.type === 'dead_tree' || p.type === 'cattail')) {
         // GPU vertex shader drives organic branch/leaf wind flutter; subtle root-pivot sway adds gust life!
-        o.animA.rotation.z = Math.sin(time * 1.35 + p.x * 0.025 + p.y * 0.02) * 0.022;
+        o.animA.rotation.z = terrainAnimations ? Math.sin(time * 1.35 + p.x * 0.025 + p.y * 0.02) * 0.022 : 0;
       } else if (p.type === 'chest') {
         if (o.gltf && o.gltfAlt) {
           o.gltf.root.visible = !p.used;
@@ -1679,7 +1689,7 @@ export class ThreeWorldManager {
         if (o.mats?.[0]) o.mats[0].emissiveIntensity = p.used ? 0.1 : 1.5;
       }
       if (o.vfxLightMat && o.vfxConeMat) {
-        const disabled = p.type.startsWith('shrine_') && Boolean(p.used);
+        const disabled = !volumetricPropVfx || (p.type.startsWith('shrine_') && Boolean(p.used));
         if (o.vfxLightMesh) o.vfxLightMesh.visible = !disabled;
         if (o.vfxConeMesh) o.vfxConeMesh.visible = !disabled;
         if (!disabled) {
@@ -1796,7 +1806,7 @@ export class ThreeWorldManager {
     }
 
     // 3. Neutral Critters (GLB cat, cow, sheep/rabbit, raven, chicken!)
-    const maxCrit = mobileMode ? 8 : 16;
+    const maxCrit = !terrainAnimations && mobileMode ? 4 : mobileMode ? 7 : 16;
     let critCount = 0;
     for (const c of critters) {
       if (critCount >= maxCrit) break;

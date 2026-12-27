@@ -1729,17 +1729,21 @@ export class GameUI {
         <div>
           <div class="gfx-section-label">Visual Quality Preset</div>
           <div class="gfx-preset-row">
+            <button type="button" class="gfx-preset-btn ${s.quality === 'ultra_smooth' ? 'active' : ''}" data-gfx-q="ultra_smooth">
+              <span class="gfx-preset-name">Ultra Smooth</span>
+              <span class="gfx-preset-sub">Max 60 FPS • No terrain anims, wind, ripples, fog or bloom</span>
+            </button>
             <button type="button" class="gfx-preset-btn ${s.quality === 'low' ? 'active' : ''}" data-gfx-q="low">
               <span class="gfx-preset-name">Low</span>
-              <span class="gfx-preset-sub">Max FPS • Fast night shroud, 1 3D light, no fog/bloom</span>
+              <span class="gfx-preset-sub">Fast • Light night shroud, 1 3D light, no fog/bloom</span>
             </button>
             <button type="button" class="gfx-preset-btn ${s.quality === 'medium' ? 'active' : ''}" data-gfx-q="medium">
               <span class="gfx-preset-name">Medium</span>
-              <span class="gfx-preset-sub">Balanced • Soft halos, fog, light cutouts &amp; 3 3D lights</span>
+              <span class="gfx-preset-sub">Balanced • Soft halos, fog, cutouts &amp; 3 3D lights</span>
             </button>
             <button type="button" class="gfx-preset-btn ${s.quality === 'high' ? 'active' : ''}" data-gfx-q="high">
               <span class="gfx-preset-name">High</span>
-              <span class="gfx-preset-sub">Crisp 60 FPS • Soft bloom, full fog, max shadows &amp; 4 3D lights</span>
+              <span class="gfx-preset-sub">Crisp • Soft bloom, full fog, max shadows &amp; 4 lights</span>
             </button>
           </div>
         </div>
@@ -1766,9 +1770,9 @@ export class GameUI {
     `;
     this.modalBody.querySelectorAll<HTMLButtonElement>('[data-gfx-q]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const q = btn.dataset.gfxQ as 'low' | 'medium' | 'high';
+        const q = btn.dataset.gfxQ as 'ultra_smooth' | 'low' | 'medium' | 'high';
         this.engine.setGraphicsSettings({ quality: q });
-        this.showToast(`Graphics preset set to ${q.toUpperCase()}`);
+        this.showToast(`Graphics preset set to ${q.replace('_', ' ').toUpperCase()}`);
         this.renderGfxModal();
       });
     });

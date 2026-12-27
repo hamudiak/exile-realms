@@ -7132,27 +7132,30 @@ export class GameEngine {
 
     if (this.shakeTime > 0) this.shakeTime = Math.max(0, this.shakeTime - dt);
 
-    // Ambient particles & drifting tree leaves
-    this.ambientTimer += dt;
-    if (this.ambientTimer > 0.14) {
-      this.ambientTimer = 0;
-      this.spawnAmbientParticle(this.camX + Math.random() * this.logicalW, this.camY + Math.random() * this.logicalH);
-    }
-    this.leafTimer += dt;
-    if (this.leafTimer > 0.55) {
-      this.leafTimer = 0;
-      const visTrees = this.world.props.filter(
-        (p) => (p.type === 'oak' || p.type === 'conifer' || p.type === 'frost_pine') &&
-               p.x > this.camX && p.x < this.camX + this.logicalW && p.y > this.camY && p.y < this.camY + this.logicalH
-      );
-      if (visTrees.length > 0) {
-        const tree = visTrees[Math.floor(Math.random() * visTrees.length)];
-        const col = tree.type === 'oak' ? '#8ea847' : tree.type === 'frost_pine' ? '#dff2ff' : '#3d6e55';
-        this.particles.push({
-          x: tree.x + (Math.random() - 0.5) * 16, y: tree.y - 20 + Math.random() * 8,
-          vx: 10 + Math.random() * 8, vy: 8 + Math.random() * 6, size: 2, color: col,
-          life: 2.2, maxLife: 2.2, leaf: true, rot: Math.random() * 6, rotSpd: (Math.random() - 0.5) * 5
-        });
+    // Ambient particles & drifting tree leaves (skipped in Ultra Smooth mode for max mobile FPS!)
+    const animBudget = getQualityBudget(this.gfxSettings.quality, this.mobileMode);
+    if (animBudget.terrainAnimations) {
+      this.ambientTimer += dt;
+      if (this.ambientTimer > 0.14) {
+        this.ambientTimer = 0;
+        this.spawnAmbientParticle(this.camX + Math.random() * this.logicalW, this.camY + Math.random() * this.logicalH);
+      }
+      this.leafTimer += dt;
+      if (this.leafTimer > 0.55) {
+        this.leafTimer = 0;
+        const visTrees = this.world.props.filter(
+          (p) => (p.type === 'oak' || p.type === 'conifer' || p.type === 'frost_pine') &&
+                 p.x > this.camX && p.x < this.camX + this.logicalW && p.y > this.camY && p.y < this.camY + this.logicalH
+        );
+        if (visTrees.length > 0) {
+          const tree = visTrees[Math.floor(Math.random() * visTrees.length)];
+          const col = tree.type === 'oak' ? '#8ea847' : tree.type === 'frost_pine' ? '#dff2ff' : '#3d6e55';
+          this.particles.push({
+            x: tree.x + (Math.random() - 0.5) * 16, y: tree.y - 20 + Math.random() * 8,
+            vx: 10 + Math.random() * 8, vy: 8 + Math.random() * 6, size: 2, color: col,
+            life: 2.2, maxLife: 2.2, leaf: true, rot: Math.random() * 6, rotSpd: (Math.random() - 0.5) * 5
+          });
+        }
       }
     }
 
@@ -9660,9 +9663,10 @@ export class GameEngine {
     // 1. Lazy chunked static terrain (blits only visible chunks for 10x maps!)
     drawWorldTerrain(ctx, this.world, cx, cy, this.logicalW, this.logicalH);
 
-    // 2. Animated water/lava/void ripples (skip tiny ripples when zoomed out on mobile)
+    // 2. Animated water/lava/void ripples (skipped in Ultra Smooth mode & tiny mobile zoom!)
+    const frameBudget = getQualityBudget(this.gfxSettings.quality, this.mobileMode);
     const mapDef = MAPS[this.world.id];
-    if (!(this.mobileMode && this.currentZoom < 0.85)) {
+    if (frameBudget.terrainAnimations && !(this.mobileMode && this.currentZoom < 0.85)) {
       const qTime = Math.floor(this.time * 8) * 0.125;
       const startTx = Math.max(0, Math.floor(cx / 16));
       const endTx = Math.min(this.world.width - 1, Math.ceil((cx + this.logicalW) / 16));
@@ -9682,10 +9686,9 @@ export class GameEngine {
       }
     }
 
-    // 3. Persistent Skill Decals, Exact-Radius Ground Zones, Area Preview & Telegraphs
+    // 3. Persistent Skill Decals & Exact-Radius Ground Zones (yellow PC cursor circle removed per user request!)
     this.skillVfx.renderDecals(ctx, cx, cy, this.logicalW, this.logicalH);
     this.renderGroundZones(ctx, cx, cy);
-    this.renderAreaTargetingPreview(ctx, cx, cy);
     for (const tg of this.telegraphs) {
       const tx = Math.round(tg.x - cx), ty = Math.round(tg.y - cy);
       const pct = Math.min(1, tg.timer / tg.duration);
@@ -10127,9 +10130,13 @@ export class GameEngine {
       isVoid: mDefLit.bossMusic === 'void' || mDefLit.saga === 'eternal_void' || mDefLit.saga === 'void',
       isClock: mDefLit.bossMusic === 'clockwork'
     }, this.redMoonActive);
-    const budget = getQualityBudget(this.gfxSettings.quality, this.mobileMode);
-    this.collectDynamicLights(cx, cy, solar);
-    this.renderTerrainDynamicLights(ctx, cx, cy, solar, budget);
+    const budget = frameBudget;
+    if (budget.max3DPointLights > 0 || budget.maxTerrainLights > 0 || budget.nightLightCutouts) {
+      this.collectDynamicLights(cx, cy, solar);
+      if (budget.maxTerrainLights > 0) this.renderTerrainDynamicLights(ctx, cx, cy, solar, budget);
+    } else {
+      this.dynamicLights.length = 0;
+    }
     const useThreeDragons = this.threeEnemies.isActive();
     if (useThreeDragons) {
       const threeDragons: DragonRenderEntry[] = [];
@@ -10343,9 +10350,9 @@ export class GameEngine {
       ctx.restore();
     }
 
-    // 1b. Interactive Disconnected Biome Grass Patches (swaying, step-on trace, grazed & burning fire grass!)
+    // 1b. Interactive Disconnected Biome Grass Patches (skipped in Ultra Smooth mode for max FPS!)
     const gPatches = this.world.grassPatches;
-    if (gPatches && gPatches.length > 0) {
+    if (gPatches && gPatches.length > 0 && frameBudget.terrainAnimations) {
       const windT = this.time;
       const gCap = this.mobileMode ? 180 : 440;
       let drawn = 0;

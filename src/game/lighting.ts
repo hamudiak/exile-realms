@@ -1,4 +1,4 @@
-export type GraphicsQuality = 'low' | 'medium' | 'high';
+export type GraphicsQuality = 'ultra_smooth' | 'low' | 'medium' | 'high';
 
 export interface GraphicsSettings {
   quality: GraphicsQuality;
@@ -20,6 +20,8 @@ export interface QualityBudget {
   shadowDistance: number;
   particleScale: number;
   aoStrength: number;
+  terrainAnimations: boolean;
+  volumetricPropVfx: boolean;
 }
 
 export interface DynamicLightSource {
@@ -90,7 +92,7 @@ export function loadGraphicsSettings(mobileMode: boolean): GraphicsSettings {
     const raw = localStorage.getItem(GFX_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<GraphicsSettings>;
-    const q = parsed.quality === 'low' || parsed.quality === 'medium' || parsed.quality === 'high'
+    const q = parsed.quality === 'ultra_smooth' || parsed.quality === 'low' || parsed.quality === 'medium' || parsed.quality === 'high'
       ? parsed.quality
       : defaults.quality;
     const shake = typeof parsed.shakeIntensity === 'number' && Number.isFinite(parsed.shakeIntensity)
@@ -118,27 +120,48 @@ export function saveGraphicsSettings(s: GraphicsSettings): void {
 }
 
 export function getQualityBudget(quality: GraphicsQuality, mobileMode: boolean): QualityBudget {
+  if (quality === 'ultra_smooth') {
+    return {
+      quality,
+      pixelRatioCap: 0.78,
+      bloom: false,
+      bloomStrength: 0,
+      volumetricShafts: false,
+      shaftCount: 0,
+      volumetricFog: false,
+      max3DPointLights: 0,
+      maxTerrainLights: 0,
+      nightLightCutouts: false,
+      shadowDistance: 0,
+      particleScale: 0.35,
+      aoStrength: 0.65,
+      terrainAnimations: false,
+      volumetricPropVfx: false
+    };
+  }
   if (quality === 'low') {
     return {
       quality,
-      pixelRatioCap: 1.0,
+      pixelRatioCap: mobileMode ? 0.88 : 1.0,
       bloom: false,
       bloomStrength: 0,
       volumetricShafts: false,
       shaftCount: 0,
       volumetricFog: false,
       max3DPointLights: 1,
-      maxTerrainLights: 10,
+      maxTerrainLights: 8,
       nightLightCutouts: false,
-      shadowDistance: 220,
-      particleScale: 0.55,
-      aoStrength: 0.78
+      shadowDistance: 200,
+      particleScale: 0.52,
+      aoStrength: 0.78,
+      terrainAnimations: true,
+      volumetricPropVfx: false
     };
   }
   if (quality === 'medium') {
     return {
       quality,
-      pixelRatioCap: 1.15,
+      pixelRatioCap: mobileMode ? 1.05 : 1.15,
       bloom: true,
       bloomStrength: 0.14,
       volumetricShafts: false,
@@ -149,12 +172,14 @@ export function getQualityBudget(quality: GraphicsQuality, mobileMode: boolean):
       nightLightCutouts: true,
       shadowDistance: 320,
       particleScale: 0.80,
-      aoStrength: 0.95
+      aoStrength: 0.95,
+      terrainAnimations: true,
+      volumetricPropVfx: true
     };
   }
   return {
     quality,
-    pixelRatioCap: mobileMode ? 1.25 : 1.4,
+    pixelRatioCap: mobileMode ? 1.2 : 1.4,
     bloom: true,
     bloomStrength: 0.20,
     volumetricShafts: false,
@@ -165,7 +190,9 @@ export function getQualityBudget(quality: GraphicsQuality, mobileMode: boolean):
     nightLightCutouts: true,
     shadowDistance: 440,
     particleScale: 1.0,
-    aoStrength: 1.05
+    aoStrength: 1.05,
+    terrainAnimations: true,
+    volumetricPropVfx: true
   };
 }
 

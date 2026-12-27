@@ -1148,7 +1148,7 @@ export class ThreeEnemyRenderer {
     for (const r of this.activeIds.values()) this.releaseRig(r);
     this.activeIds.clear();
 
-    const maxRigs = mobileMode ? 18 : 34;
+    const maxRigs = budget?.terrainAnimations === false && mobileMode ? 10 : mobileMode ? 16 : 34;
     const padX = 76;
     const padY = 96;
     let count = 0;
@@ -1179,20 +1179,24 @@ export class ThreeEnemyRenderer {
         (rig.contactShadow.material as THREE.MeshBasicMaterial).opacity = Math.min(0.92, (rig.spec.family === 'boss' || rig.spec.family === 'ultra' ? 0.86 : 0.74) * aoStrength);
       }
       if (rig.castShadow) {
-        const sd = Math.hypot(e.x - (camX + logicalW * 0.5), e.y - (camY + logicalH * 0.5));
-        const fade = sd > shadowDistLimit * 1.15 ? 0 : sd <= shadowDistLimit * 0.75 ? 1 : Math.max(0, 1 - (sd - shadowDistLimit * 0.75) / (shadowDistLimit * 0.4));
-        rig.castShadow.visible = fade > 0.04;
-        const cSc = rig.castScale ?? 1.0;
-        const hf = rig.spec.family === 'ultra' ? 1.45 : rig.spec.family === 'boss' ? 1.3 : 1.0;
-        rig.castShadow.rotation.y = -activeSolar.shadowAngle;
-        rig.castShadow.scale.set(17.5 * cSc * activeSolar.shadowLength * hf, 1, 12.2 * cSc);
-        const csMat = rig.castShadow.material as THREE.MeshBasicMaterial;
-        const wantTex = redMoonActive ? this.pbrLib.redMoonCastShadowTex : this.pbrLib.castShadowTex;
-        if (csMat.map !== wantTex) {
-          csMat.map = wantTex;
-          csMat.needsUpdate = true;
+        if (shadowDistLimit <= 0) {
+          rig.castShadow.visible = false;
+        } else {
+          const sd = Math.hypot(e.x - (camX + logicalW * 0.5), e.y - (camY + logicalH * 0.5));
+          const fade = sd > shadowDistLimit * 1.15 ? 0 : sd <= shadowDistLimit * 0.75 ? 1 : Math.max(0, 1 - (sd - shadowDistLimit * 0.75) / (shadowDistLimit * 0.4));
+          rig.castShadow.visible = fade > 0.04;
+          const cSc = rig.castScale ?? 1.0;
+          const hf = rig.spec.family === 'ultra' ? 1.45 : rig.spec.family === 'boss' ? 1.3 : 1.0;
+          rig.castShadow.rotation.y = -activeSolar.shadowAngle;
+          rig.castShadow.scale.set(17.5 * cSc * activeSolar.shadowLength * hf, 1, 12.2 * cSc);
+          const csMat = rig.castShadow.material as THREE.MeshBasicMaterial;
+          const wantTex = redMoonActive ? this.pbrLib.redMoonCastShadowTex : this.pbrLib.castShadowTex;
+          if (csMat.map !== wantTex) {
+            csMat.map = wantTex;
+            csMat.needsUpdate = true;
+          }
+          csMat.opacity = Math.min(0.95, activeSolar.shadowAlpha * (redMoonActive ? 1.25 : 1.0) * fade);
         }
-        csMat.opacity = Math.min(0.95, activeSolar.shadowAlpha * (redMoonActive ? 1.25 : 1.0) * fade);
       }
 
       // Track closest visible Boss / Ultra Boss for dynamic accent lighting
@@ -1360,7 +1364,8 @@ export class ThreeEnemyRenderer {
           worldCtx.heroes, worldCtx.summons, worldCtx.remotePlayers,
           worldCtx.playerX, worldCtx.playerY, camX, camY, logicalW, logicalH,
           time, dt, mobileMode, worldCtx.epochSec, worldCtx.hiddenPropId,
-          activeSolar, shadowDistLimit, aoStrength, redMoonActive
+          activeSolar, shadowDistLimit, aoStrength, redMoonActive,
+          budget?.terrainAnimations ?? true, budget?.volumetricPropVfx ?? true
         )
       : 0;
 
