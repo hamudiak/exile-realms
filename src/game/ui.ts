@@ -881,6 +881,11 @@ export class GameUI {
       else if (k === 'h') this.engine.toggleMount();
       else if (k === 'n') this.showToast(this.engine.audio.toggleMute() ? 'Audio muted' : 'Audio enabled');
       else if (k === 'o') this.toggleModal('gfx');
+      else if (e.key === 'F9' || e.code === 'F9') {
+        e.preventDefault();
+        const active = this.engine.toggleDebugRedMoon();
+        this.showToast(active ? '🩸 Red Moon forced ON [F9]' : '☀ Red Moon forced OFF [F9]');
+      }
     });
     window.addEventListener('keyup', (e) => {
       if (e.key === 'Tab' || e.code === 'Tab') this.setTabPlayerList(false);
@@ -1042,12 +1047,15 @@ export class GameUI {
     if (dnPill && snap.dayNight) {
       const dn = snap.dayNight;
       dnPill.classList.toggle('night-active', dn.isNight);
+      dnPill.classList.toggle('redmoon-active', !!dn.redMoonActive);
       const ico = document.getElementById('dn-icon');
       const lbl = document.getElementById('dn-label');
       const bon = document.getElementById('dn-bonus');
-      if (ico) ico.textContent = dn.phase === 'night' ? '🌙' : dn.phase === 'dusk' ? '🌇' : dn.phase === 'dawn' ? '🌅' : '☀';
-      if (lbl) lbl.textContent = this.engine.mobileMode ? (dn.phase === 'day' ? 'Day' : dn.phase === 'night' ? 'Night' : dn.label) : dn.label;
-      if (bon) bon.textContent = this.engine.mobileMode
+      if (ico) ico.textContent = dn.redMoonActive ? '🩸' : dn.phase === 'night' ? '🌙' : dn.phase === 'dusk' ? '🌇' : dn.phase === 'dawn' ? '🌅' : '☀';
+      if (lbl) lbl.textContent = dn.redMoonActive ? 'RED MOON' : this.engine.mobileMode ? (dn.phase === 'day' ? 'Day' : dn.phase === 'night' ? 'Night' : dn.label) : dn.label;
+      if (bon) bon.textContent = dn.redMoonActive
+        ? (this.engine.mobileMode ? '☠ +Loot' : '☠ +60% Luck • [F9]')
+        : this.engine.mobileMode
         ? (dn.isNight ? 'Danger' : `+${dn.luckBonusPct}%`)
         : (dn.isNight ? 'Shades • Hidden Threats' : `+${dn.luckBonusPct}% Luck`);
     }
@@ -1723,15 +1731,15 @@ export class GameUI {
           <div class="gfx-preset-row">
             <button type="button" class="gfx-preset-btn ${s.quality === 'low' ? 'active' : ''}" data-gfx-q="low">
               <span class="gfx-preset-name">Low</span>
-              <span class="gfx-preset-sub">Max FPS • Basic night shroud, 2 dynamic lights, no bloom/fog</span>
+              <span class="gfx-preset-sub">Max FPS • Fast night shroud, 1 3D light, no fog/bloom</span>
             </button>
             <button type="button" class="gfx-preset-btn ${s.quality === 'medium' ? 'active' : ''}" data-gfx-q="medium">
               <span class="gfx-preset-name">Medium</span>
-              <span class="gfx-preset-sub">Balanced • Bloom, fog, 3 light shafts, light cutouts &amp; 5 3D lights</span>
+              <span class="gfx-preset-sub">Balanced • Soft halos, fog, light cutouts &amp; 3 3D lights</span>
             </button>
             <button type="button" class="gfx-preset-btn ${s.quality === 'high' ? 'active' : ''}" data-gfx-q="high">
               <span class="gfx-preset-name">High</span>
-              <span class="gfx-preset-sub">Ultra • Full bloom, 6 shafts, 8 3D lights, max shadow range</span>
+              <span class="gfx-preset-sub">Crisp 60 FPS • Soft bloom, full fog, max shadows &amp; 4 3D lights</span>
             </button>
           </div>
         </div>

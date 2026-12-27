@@ -153,6 +153,45 @@ export function makeSoftCastShadowTex(): THREE.CanvasTexture {
   return tex;
 }
 
+export function makeRedMoonCastShadowTex(): THREE.CanvasTexture {
+  // Deep pitch-black cast shadow framed with an unmistakable blood-red outer rim glow for Red Moon events!
+  const S = 512;
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext('2d')!;
+  ctx.save();
+  ctx.translate(S * 0.54, S * 0.5);
+  ctx.scale(1.0, 0.54);
+
+  // Blood-red outer aura edge
+  const rim = ctx.createRadialGradient(-S * 0.12, 0, S * 0.14, 0, 0, S * 0.47);
+  rim.addColorStop(0.0, 'rgba(2,0,3,0.94)');
+  rim.addColorStop(0.56, 'rgba(3,0,5,0.88)');
+  rim.addColorStop(0.72, 'rgba(220,20,48,0.68)');
+  rim.addColorStop(0.86, 'rgba(180,10,32,0.28)');
+  rim.addColorStop(1.0, 'rgba(140,6,24,0.0)');
+  ctx.fillStyle = rim;
+  ctx.beginPath();
+  ctx.arc(0, 0, S * 0.47, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Solid deep black core
+  const core = ctx.createRadialGradient(-S * 0.14, 0, S * 0.02, -S * 0.02, 0, S * 0.34);
+  core.addColorStop(0.0, 'rgba(1,0,2,0.96)');
+  core.addColorStop(0.72, 'rgba(2,0,4,0.86)');
+  core.addColorStop(1.0, 'rgba(2,0,4,0.0)');
+  ctx.fillStyle = core;
+  ctx.beginPath();
+  ctx.arc(0, 0, S * 0.36, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  const tex = finishTex(c, true, false);
+  tex.anisotropy = 4;
+  return tex;
+}
+
 // ---------- Procedural 512×512 PBR Generators ----------
 
 function makeBarkSet(
@@ -597,6 +636,7 @@ export interface PbrTextureLibrary {
   shadowTex: THREE.CanvasTexture;
   contactAoTex: THREE.CanvasTexture;
   castShadowTex: THREE.CanvasTexture;
+  redMoonCastShadowTex: THREE.CanvasTexture;
   barkOak: PbrTexSet;
   barkConifer: PbrTexSet;
   barkCharred: PbrTexSet;
@@ -633,6 +673,7 @@ export function makePbrTextureLibrary(): PbrTextureLibrary {
     shadowTex: makeGroundShadowTex(),
     contactAoTex: makeContactAoTex(),
     castShadowTex: makeSoftCastShadowTex(),
+    redMoonCastShadowTex: makeRedMoonCastShadowTex(),
     barkOak: makeBarkSet(11, ['#4f3723', '#2e1e12', '#6b4c32']),
     barkConifer: makeBarkSet(12, ['#452d1d', '#291a10', '#5c3c26']),
     barkCharred: makeBarkSet(13, ['#1e1818', '#0d0909', '#362724'], { ember: '#ff6a00' }),
@@ -669,8 +710,9 @@ export function disposePbrTextureLibrary(lib: PbrTextureLibrary) {
   lib.shadowTex.dispose();
   lib.contactAoTex.dispose();
   lib.castShadowTex.dispose();
+  lib.redMoonCastShadowTex.dispose();
   for (const [k, v] of Object.entries(lib)) {
-    if (k === 'shadowTex' || k === 'contactAoTex' || k === 'castShadowTex') continue;
+    if (k === 'shadowTex' || k === 'contactAoTex' || k === 'castShadowTex' || k === 'redMoonCastShadowTex') continue;
     disposePbrSet(v as PbrTexSet);
   }
 }

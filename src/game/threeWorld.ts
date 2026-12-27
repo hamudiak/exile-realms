@@ -494,11 +494,12 @@ export class ThreeWorldManager {
     logicalH: number,
     solar: SolarLunarState,
     shadowDistLimit: number,
-    aoStrength: number
+    aoStrength: number,
+    redMoonActive = false
   ) {
     if (obj.contactShadow) {
       const cMat = obj.contactShadow.material as THREE.MeshBasicMaterial;
-      cMat.opacity = Math.min(0.92, 0.72 * aoStrength);
+      cMat.opacity = Math.min(0.96, (redMoonActive ? 0.92 : 0.72) * aoStrength);
     }
     if (obj.castShadow && obj.castBaseL && obj.castBaseW) {
       const cx = camX + logicalW * 0.5;
@@ -516,7 +517,13 @@ export class ThreeWorldManager {
       const len = obj.castBaseL * solar.shadowLength * (0.58 + hf * 0.42);
       obj.castShadow.rotation.y = -solar.shadowAngle;
       obj.castShadow.scale.set(len, 1, obj.castBaseW * (0.85 + Math.min(0.45, hf * 0.14)));
-      (obj.castShadow.material as THREE.MeshBasicMaterial).opacity = solar.shadowAlpha * distFade;
+      const csMat = obj.castShadow.material as THREE.MeshBasicMaterial;
+      const wantTex = redMoonActive ? this.lib.redMoonCastShadowTex : this.lib.castShadowTex;
+      if (csMat.map !== wantTex) {
+        csMat.map = wantTex;
+        csMat.needsUpdate = true;
+      }
+      csMat.opacity = Math.min(0.94, solar.shadowAlpha * (redMoonActive ? 1.25 : 1.0) * distFade);
     }
   }
 
@@ -1542,7 +1549,8 @@ export class ThreeWorldManager {
     hiddenPropId: number | undefined,
     solar: SolarLunarState,
     shadowDistLimit: number,
-    aoStrength: number
+    aoStrength: number,
+    redMoonActive = false
   ): number {
     this.flameShader.uniforms.uTime.value = time;
     this.portalMapShader.uniforms.uTime.value = time;
@@ -1577,7 +1585,7 @@ export class ThreeWorldManager {
       propCount++;
       count++;
       o.root.position.set(p.x - camX, -(p.y - camY), depthZ(p.y));
-      this.updateDualShadow(o, p.x, p.y, camX, camY, logicalW, logicalH, solar, shadowDistLimit, aoStrength);
+      this.updateDualShadow(o, p.x, p.y, camX, camY, logicalW, logicalH, solar, shadowDistLimit, aoStrength, redMoonActive);
 
       if (o.nightEmissiveMats) {
         for (const entry of o.nightEmissiveMats) {
@@ -1625,7 +1633,7 @@ export class ThreeWorldManager {
         this.activeHazards.set(h.id, o);
         count++;
         o.root.position.set(h.x - camX, -(h.y - camY), depthZ(h.y));
-        this.updateDualShadow(o, h.x, h.y, camX, camY, logicalW, logicalH, solar, shadowDistLimit, aoStrength);
+        this.updateDualShadow(o, h.x, h.y, camX, camY, logicalW, logicalH, solar, shadowDistLimit, aoStrength, redMoonActive);
 
         if (h.kind === 'blood_totem' && o.animB && o.beamGroup && o.beamEntries) {
           const EYE_Y = 27 * COS_TILT;
@@ -1732,7 +1740,7 @@ export class ThreeWorldManager {
       critCount++;
       count++;
       o.root.position.set(c.x - camX, -(c.y - camY), depthZ(c.y));
-      this.updateDualShadow(o, c.x, c.y, camX, camY, logicalW, logicalH, solar, shadowDistLimit, aoStrength);
+      this.updateDualShadow(o, c.x, c.y, camX, camY, logicalW, logicalH, solar, shadowDistLimit, aoStrength, redMoonActive);
       if (o.animA) {
         const cSpd = Math.hypot(c.vx, c.vy);
         const isMoving = cSpd > 1.2 || c.state === 'walk' || c.state === 'hop';
@@ -1805,7 +1813,7 @@ export class ThreeWorldManager {
       this.activeHeroes.set(h.id, o);
       count++;
       o.root.position.set(h.x - camX, -(h.y - camY), depthZ(h.y));
-      this.updateDualShadow(o, h.x, h.y, camX, camY, logicalW, logicalH, solar, shadowDistLimit, aoStrength);
+      this.updateDualShadow(o, h.x, h.y, camX, camY, logicalW, logicalH, solar, shadowDistLimit, aoStrength, redMoonActive);
 
       let hy = this.heroYawCache.get(h.id);
       if (!hy) {
@@ -1918,7 +1926,7 @@ export class ThreeWorldManager {
       sumCount++;
       count++;
       o.root.position.set(s.x - camX, -(s.y - camY), depthZ(s.y));
-      this.updateDualShadow(o, s.x, s.y, camX, camY, logicalW, logicalH, solar, shadowDistLimit, aoStrength);
+      this.updateDualShadow(o, s.x, s.y, camX, camY, logicalW, logicalH, solar, shadowDistLimit, aoStrength, redMoonActive);
       if (o.animA) {
         o.animA.rotation.y = s.facing < 0 ? -Math.PI / 2 : Math.PI / 2;
         o.animA.position.y = Math.sin(time * 5 + s.anim) * 1.4;

@@ -169,6 +169,7 @@ export interface DayNightState {
   label: string;
   luckBonusPct: number;
   progressPct: number;
+  redMoonActive?: boolean;
 }
 
 interface AfkAmbushEvent {
@@ -506,17 +507,19 @@ export class GameEngine {
   onJumpscare: (kind: JumpscareKind, title: string, durationMs: number) => void = () => {};
 
   jumpscaresEnabled = true;
+  redMoonActive = false;
+  redMoonForced = false;
+  private lastRolledNightIdx = -1;
+  private redMoonBannerTimer = 0;
+  private redMoonSpawnTimer = 4;
   private wildernessScareCooldown = 48;
   private wildernessWhisperPlayed = false;
   voice!: VoiceChatManager;
   gfxSettings: GraphicsSettings;
   private dynamicLights: DynamicLightSource[] = [];
-  private bloomCanvas: HTMLCanvasElement;
-  private bloomCtx: CanvasRenderingContext2D;
   private nightMaskCanvas: HTMLCanvasElement;
   private nightMaskCtx: CanvasRenderingContext2D;
   private fpsSmoothed = 60;
-  private cachedThreeCanvas: HTMLCanvasElement | null = null;
 
   chatBubbles = new Map<string, { text: string; createdAt: number; duration: number; isQuick: boolean }>();
   quickWheelOpen = false;
@@ -532,11 +535,8 @@ export class GameEngine {
     this.minimapCanvas = minimapCanvas;
     this.mctx = minimapCanvas.getContext('2d')!;
     const threeEl = document.getElementById('three-canvas') as HTMLCanvasElement | null;
-    this.cachedThreeCanvas = threeEl;
     this.threeEnemies = new ThreeEnemyRenderer(threeEl ?? document.createElement('canvas'), this.mobileMode);
     this.gfxSettings = loadGraphicsSettings(this.mobileMode);
-    this.bloomCanvas = document.createElement('canvas');
-    this.bloomCtx = this.bloomCanvas.getContext('2d')!;
     this.nightMaskCanvas = document.createElement('canvas');
     this.nightMaskCtx = this.nightMaskCanvas.getContext('2d')!;
     this.sprites = new SpriteBank();
@@ -1029,6 +1029,7 @@ export class GameEngine {
       behavior: e.behavior, ghostVariant: e.ghostVariant, stealthCloak: e.stealthCloak,
       ghostAlerted: e.ghostAlerted, chestBoss: e.chestBoss, opThreatKind: e.opThreatKind,
       disguised: e.disguised, burrowed: e.burrowed, isNightThreat: e.isNightThreat,
+      isRedMoonOnly: e.isRedMoonOnly,
       ultraBossId: e.ultraBossId, isUltraMythical: e.isUltraMythical
     };
   }
@@ -1056,9 +1057,8 @@ export class GameEngine {
         speed: s.speed, radius: s.radius, aggroRange: s.aggroRange, attackRange: s.attackRange,
         attackCooldown: s.attackCooldown, attackTimer: 0.4, behavior: s.behavior,
         ghostVariant: s.ghostVariant, stealthCloak: s.stealthCloak, ghostAlerted: s.ghostAlerted,
-        chestBoss: s.chestBoss, opThreatKind: s.opThreatKind, disguised: s.disguised,
-        burrowed: s.burrowed, isNightThreat: s.isNightThreat, ultraBossId: s.ultraBossId,
-        isUltraMythical: s.isUltraMythical, dynamicSpawn: true,
+        chestBoss: s.chestBoss, opThreatKind: s.opThreatKind, disguised: s.disguised, burrowed: s.burrowed, isNightThreat: s.isNightThreat, isRedMoonOnly: s.isRedMoonOnly,
+        ultraBossId: s.ultraBossId, isUltraMythical: s.isUltraMythical, dynamicSpawn: true,
         animTimer: 0, hitFlash: 0, chillTimer: 0, igniteTimer: 0, igniteDps: 0,
         shockTimer: 0, facing: 1, aiStateTimer: 0
       });
@@ -3527,16 +3527,176 @@ export class GameEngine {
   getDayNightState(): DayNightState {
     const t = ((Date.now() / 1000) % DAY_NIGHT_CYCLE_SEC + DAY_NIGHT_CYCLE_SEC) % DAY_NIGHT_CYCLE_SEC;
     const progressPct = Math.round((t / DAY_NIGHT_CYCLE_SEC) * 100);
+    if (this.redMoonActive) {
+      return { phase: 'night', isNight: true, nightIntensity: 0.96, label: 'Red Moon', luckBonusPct: 60, progressPct, redMoonActive: true };
+    }
     // Smooth Hermite transitions across Dusk (255..272s) & Dawn (340..360s) with zero popping
-    if (t < 120) return { phase: 'morning', isNight: false, nightIntensity: 0, label: 'Morning', luckBonusPct: 25, progressPct };
-    if (t < 255) return { phase: 'day', isNight: false, nightIntensity: 0, label: 'Sunny Day', luckBonusPct: 25, progressPct };
+    if (t < 120) return { phase: 'morning', isNight: false, nightIntensity: 0, label: 'Morning', luckBonusPct: 25, progressPct, redMoonActive: false };
+    if (t < 255) return { phase: 'day', isNight: false, nightIntensity: 0, label: 'Sunny Day', luckBonusPct: 25, progressPct, redMoonActive: false };
     if (t < 272) {
       const p = smoothstep((t - 255) / 17);
-      return { phase: 'dusk', isNight: p > 0.5, nightIntensity: p, label: 'Dusk', luckBonusPct: Math.round(25 * (1 - p)), progressPct };
+      return { phase: 'dusk', isNight: p > 0.5, nightIntensity: p, label: 'Dusk', luckBonusPct: Math.round(25 * (1 - p)), progressPct, redMoonActive: false };
     }
-    if (t < 340) return { phase: 'night', isNight: true, nightIntensity: 1, label: 'Deadly Night', luckBonusPct: 0, progressPct };
+    if (t < 340) return { phase: 'night', isNight: true, nightIntensity: 1, label: 'Deadly Night', luckBonusPct: 0, progressPct, redMoonActive: false };
     const p = smoothstep((t - 340) / 20);
-    return { phase: 'dawn', isNight: p < 0.5, nightIntensity: 1 - p, label: 'Dawn', luckBonusPct: Math.round(15 * p), progressPct };
+    return { phase: 'dawn', isNight: p < 0.5, nightIntensity: 1 - p, label: 'Dawn', luckBonusPct: Math.round(15 * p), progressPct, redMoonActive: false };
+  }
+
+  private getNaturalNightPhase(): DayNightPhase {
+    const t = ((Date.now() / 1000) % DAY_NIGHT_CYCLE_SEC + DAY_NIGHT_CYCLE_SEC) % DAY_NIGHT_CYCLE_SEC;
+    if (t < 120) return 'morning';
+    if (t < 255) return 'day';
+    if (t < 272) return 'dusk';
+    if (t < 340) return 'night';
+    return 'dawn';
+  }
+
+  private isRedMoonEligible(e: Enemy): boolean {
+    return Boolean(
+      e.isNightThreat ||
+      e.isRedMoonOnly ||
+      e.ghostVariant ||
+      e.opThreatKind ||
+      e.rarity === 'miniboss' ||
+      e.rarity === 'elite_boss' ||
+      e.isUltraMythical ||
+      e.chestBoss
+    );
+  }
+
+  private applyRedMoonEmpowerment(e: Enemy) {
+    if (e.dead || e.redMoonEmpowered) return;
+    e.redMoonOrigMaxHp = e.maxHp;
+    e.redMoonOrigDmg = e.damage;
+    e.maxHp = Math.round(e.maxHp * 1.5);
+    e.hp = Math.min(e.maxHp, Math.round(e.hp * 1.5));
+    e.damage = Math.round(e.damage * 1.3);
+    e.redMoonEmpowered = true;
+    e.redMoonLethalCd = 2.5 + Math.random() * 4.5;
+  }
+
+  private revertRedMoonEmpowerment(e: Enemy) {
+    if (!e.redMoonEmpowered) return;
+    const hpRatio = e.maxHp > 0 ? Math.max(0, Math.min(1, e.hp / e.maxHp)) : 1;
+    if (typeof e.redMoonOrigMaxHp === 'number') {
+      e.maxHp = e.redMoonOrigMaxHp;
+      e.hp = Math.max(1, Math.round(e.maxHp * hpRatio));
+    }
+    if (typeof e.redMoonOrigDmg === 'number') e.damage = e.redMoonOrigDmg;
+    e.redMoonEmpowered = false;
+    e.redMoonOrigMaxHp = undefined;
+    e.redMoonOrigDmg = undefined;
+    e.redMoonLethalCd = undefined;
+  }
+
+  toggleDebugRedMoon(): boolean {
+    if (this.redMoonActive) {
+      this.deactivateRedMoon();
+      return false;
+    }
+    this.redMoonForced = true;
+    this.activateRedMoon(true);
+    return true;
+  }
+
+  activateRedMoon(isDebug = false) {
+    if (this.redMoonActive) return;
+    this.redMoonActive = true;
+    this.redMoonBannerTimer = 7.5;
+    this.redMoonSpawnTimer = 6.0;
+    this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 6.0);
+    this.audio.setRedMoonActive(true);
+    this.audio.playRedMoonOmen();
+    for (const e of this.world.enemies) {
+      if (!e.dead && this.isRedMoonEligible(e)) {
+        this.applyRedMoonEmpowerment(e);
+      }
+    }
+    this.onToast(
+      `🩸 RED MOON RISES${isDebug ? ' [DEBUG F9]' : ''} — Night threats & bosses empowered (+50% HP, +30% DMG, Lethal Strikes)! Boosted Loot active!`,
+      'unique'
+    );
+    if (this.started && !this.dead && this.isMapHost()) {
+      this.spawnRedMoonThreat('crimson_stalker');
+      this.spawnRedMoonThreat('blood_harbinger');
+      this.spawnRedMoonThreat('sanguine_revenant');
+    }
+    this.onStateChange();
+  }
+
+  deactivateRedMoon() {
+    if (!this.redMoonActive && !this.redMoonForced) return;
+    this.redMoonActive = false;
+    this.redMoonForced = false;
+    this.redMoonBannerTimer = 0;
+    this.audio.setRedMoonActive(false);
+    for (let i = this.world.enemies.length - 1; i >= 0; i--) {
+      const e = this.world.enemies[i];
+      if (e.isRedMoonOnly) {
+        this.burstParticles(e.x, e.y - 8, '#ff4d6d', 14);
+        this.world.enemies.splice(i, 1);
+      } else if (e.redMoonEmpowered) {
+        this.revertRedMoonEmpowerment(e);
+      }
+    }
+    this.audio.playLevelUp();
+    this.onToast('☀ The Red Moon fades — realms return to normal.', 'level');
+    this.onStateChange();
+  }
+
+  private spawnRedMoonThreat(forcedVariant?: 'crimson_stalker' | 'blood_harbinger' | 'sanguine_revenant') {
+    const candidates: { x: number; y: number }[] = [];
+    if (Math.hypot(this.player.x - this.world.spawnX, this.player.y - this.world.spawnY) >= 120 || this.redMoonForced) {
+      candidates.push({ x: this.player.x, y: this.player.y });
+    }
+    for (const rp of this.net.remotePlayers.values()) {
+      if (rp.alive) candidates.push({ x: rp.x, y: rp.y });
+    }
+    if (candidates.length === 0) return;
+
+    const anchor = candidates[Math.floor(Math.random() * candidates.length)];
+    const ang = Math.random() * Math.PI * 2;
+    const dist = 135 + Math.random() * 80;
+    const maxX = this.world.width * 16 - 32;
+    const maxY = this.world.height * 16 - 32;
+    const sx = Math.max(32, Math.min(maxX, anchor.x + Math.cos(ang) * dist));
+    const sy = Math.max(32, Math.min(maxY, anchor.y + Math.sin(ang) * dist));
+    const mDef = MAPS[this.world.id] ?? MAPS.verdant_expanse;
+    const sc = getMapThreatScale(mDef, Math.floor((mDef.order ?? 0) / 8));
+    const lv = Math.max(mDef.levelRange[0] + 3, this.level + 1, sc.effectiveLv);
+    const gv = forcedVariant ?? (Math.random() < 0.36 ? 'crimson_stalker' : Math.random() < 0.65 ? 'blood_harbinger' : 'sanguine_revenant');
+    const hpMult = gv === 'sanguine_revenant' ? 2.8 : gv === 'blood_harbinger' ? 1.85 : 1.45;
+    const dmgMult = gv === 'sanguine_revenant' ? 1.75 : gv === 'blood_harbinger' ? 1.45 : 1.38;
+    const baseHp = Math.round((95 + lv * 30) * sc.hpMult * 0.28 * hpMult);
+    const baseDmg = Math.round((15 + lv * 2.8) * sc.dmgMult * 0.30 * dmgMult);
+    const spawned: Enemy = {
+      id: this.genSharedEnemyId(),
+      archetype: 'ashen_wraith',
+      name: gv === 'sanguine_revenant' ? 'Sanguine Revenant' : gv === 'blood_harbinger' ? 'Blood-Moon Harbinger' : 'Crimson Eclipse Stalker',
+      level: lv,
+      rarity: gv === 'sanguine_revenant' ? 'miniboss' : 'rare',
+      mods: ['Red Moon', 'Lethal'],
+      territory: getTerritoryAt(this.world, sx, sy),
+      x: sx, y: sy, vx: 0, vy: 0, homeX: sx, homeY: sy,
+      hp: baseHp, maxHp: baseHp, damage: baseDmg,
+      speed: Math.round((gv === 'crimson_stalker' ? 104 : gv === 'blood_harbinger' ? 80 : 74) * sc.speedMult),
+      radius: gv === 'sanguine_revenant' ? 13 : 10,
+      aggroRange: 520, attackRange: gv === 'blood_harbinger' ? 120 : 26,
+      attackCooldown: +((gv === 'crimson_stalker' ? 0.95 : 1.25) * sc.cdMult).toFixed(2), attackTimer: 0.4,
+      behavior: 'ghost', ghostVariant: gv, isNightThreat: true, isRedMoonOnly: true,
+      ghostAlerted: false, dynamicSpawn: true,
+      phaseTimer: 2.2, animTimer: 0, hitFlash: 0, chillTimer: 0, igniteTimer: 0,
+      igniteDps: 0, shockTimer: 0, facing: 1, aiStateTimer: 0
+    };
+    this.applyRedMoonEmpowerment(spawned);
+    this.world.enemies.push(spawned);
+    this.burstParticles(sx, sy - 8, '#ff1744', 18);
+    if (this.net.online && !this.soloServerMode) {
+      this.net.broadcastWorldEvent({
+        kind: 'dynamic_enemies', fromId: this.net.userId,
+        enemies: [this.serializeDynamicEnemy(spawned)]
+      });
+    }
   }
 
   killsNeededForSkillLevel(level: number): number {
@@ -3910,24 +4070,47 @@ export class GameEngine {
   }
 
   private updateDayNightCycle(dt: number) {
+    if (this.redMoonBannerTimer > 0) this.redMoonBannerTimer = Math.max(0, this.redMoonBannerTimer - dt);
+    const natPhase = this.getNaturalNightPhase();
     const dn = this.getDayNightState();
-    if (dn.phase !== this.lastDayNightPhase) {
+    if (natPhase !== this.lastDayNightPhase) {
       const prev = this.lastDayNightPhase;
-      this.lastDayNightPhase = dn.phase;
-      if (dn.phase === 'night') {
-        this.audio.playReaperToll();
-        this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 3.0);
-        this.onToast('🌙 NIGHTFALL — Creeping shades close in! Deadly phantoms hunt you in the dark...', 'unique');
-      } else if (dn.phase === 'morning' && (prev === 'dawn' || prev === 'night')) {
-        this.audio.playLevelUp();
-        this.onToast('☀ MORNING DAWNS — Night phantoms burn away! +25% Luck active.', 'level');
+      this.lastDayNightPhase = natPhase;
+      if (natPhase === 'night') {
+        const nightIdx = Math.floor(Date.now() / 1000 / DAY_NIGHT_CYCLE_SEC);
+        const hash = ((Math.sin(nightIdx * 12.9898 + 78.233) * 43758.5453) % 1 + 1) % 1;
+        if (nightIdx !== this.lastRolledNightIdx && hash < 0.05) {
+          this.lastRolledNightIdx = nightIdx;
+          this.activateRedMoon(false);
+        } else {
+          this.lastRolledNightIdx = nightIdx;
+          this.audio.playReaperToll();
+          this.dreadPulseTimer = Math.max(this.dreadPulseTimer, 3.0);
+          this.onToast('🌙 NIGHTFALL — Creeping shades close in! Deadly phantoms hunt you in the dark...', 'unique');
+        }
+      } else if (natPhase === 'morning' && (prev === 'dawn' || prev === 'night')) {
+        if (this.redMoonActive && !this.redMoonForced) {
+          this.deactivateRedMoon();
+        } else {
+          this.audio.playLevelUp();
+          this.onToast('☀ MORNING DAWNS — Night phantoms burn away! +25% Luck active.', 'level');
+        }
       }
     }
 
-    if (dn.nightIntensity < 0.2) {
+    if (this.redMoonActive && this.started && !this.dead && !this.isGuiUntargetable && this.isMapHost()) {
+      this.redMoonSpawnTimer -= dt;
+      const rmCount = this.world.enemies.filter((e) => !e.dead && e.isRedMoonOnly).length;
+      if (this.redMoonSpawnTimer <= 0 && rmCount < 5) {
+        this.redMoonSpawnTimer = 11 + Math.random() * 6;
+        this.spawnRedMoonThreat();
+      }
+    }
+
+    if (!this.redMoonActive && dn.nightIntensity < 0.2) {
       for (let i = this.world.enemies.length - 1; i >= 0; i--) {
         const e = this.world.enemies[i];
-        if (e.isNightThreat) {
+        if (e.isNightThreat || e.isRedMoonOnly) {
           this.burstParticles(e.x, e.y - 8, '#fde047', 12);
           this.world.enemies.splice(i, 1);
         }
@@ -5977,13 +6160,15 @@ export class GameEngine {
 
   private dropLootAt(x: number, y: number, lv: number, count = 1, guaranteedRare = false, isBossDrop = false) {
     const itemLv = Math.max(1, Math.round(lv));
+    const rmBoost = this.redMoonActive ? 1 : 0;
+    const totalCount = count + (rmBoost && count >= 1 ? 1 : 0);
     const dnLuck = this.getDayNightState().luckBonusPct;
-    const rarityBonus = (this.stats.itemRarity + dnLuck + (this.hasBuff('fortune') ? 30 : 0)) / 100;
-    const mapR = this.world.modifier.rarityMult;
+    const rarityBonus = (this.stats.itemRarity + dnLuck + (this.hasBuff('fortune') ? 30 : 0) + (rmBoost ? 45 : 0)) / 100;
+    const mapR = this.world.modifier.rarityMult * (rmBoost ? 1.35 : 1.0);
     const droppedItemsForTeam: EquipmentItem[] = [];
     const protectMs = isBossDrop ? 20000 : 10000;
 
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < totalCount; i++) {
       const roll = Math.random();
       let item: EquipmentItem;
       if (guaranteedRare && i === 0) item = generateItem(itemLv, Math.random() < 0.2 * mapR ? 'unique' : 'rare', undefined, this.characterClass);
@@ -7692,9 +7877,9 @@ export class GameEngine {
               this.damageEnemy(e, tg.damage, Math.random() < 0.25, tg.color === '#ff8b3d', false, 0, false, false, undefined, tg.sourceSkillId);
             }
           }
-        } else if (tg.kind === 'boss_nova' || tg.kind === 'meteor' || tg.kind === 'void_beam' || tg.kind === 'shrine_ring') {
-          this.burstParticles(tg.x, tg.y, tg.color, tg.kind === 'void_beam' ? 24 : 20);
-          this.addShake(0.18, 3.0);
+        } else if (tg.kind === 'boss_nova' || tg.kind === 'meteor' || tg.kind === 'void_beam' || tg.kind === 'shrine_ring' || tg.kind === 'red_moon_lethal') {
+          this.burstParticles(tg.x, tg.y, tg.color, tg.kind === 'red_moon_lethal' ? 28 : tg.kind === 'void_beam' ? 24 : 20);
+          this.addShake(tg.kind === 'red_moon_lethal' ? 0.28 : 0.18, tg.kind === 'red_moon_lethal' ? 4.2 : 3.0);
           if (tg.damage > 0 && !this.isGuiUntargetable && Math.hypot(this.player.x - tg.x, this.player.y - tg.y) <= tg.radius) {
             this.damagePlayer(tg.damage);
             if (tg.affliction) this.applyPlayerAffliction(tg.affliction);
@@ -7906,6 +8091,37 @@ export class GameEngine {
 
       const spd = e.speed * (e.chillTimer > 0 ? 0.65 : 1);
       e.attackTimer = Math.max(0, e.attackTimer - dt);
+
+      // Red Moon Event: Empowered existing bosses & night threats gain a dodgeable lethal attack!
+      if (this.redMoonActive && e.redMoonEmpowered && !e.isRedMoonOnly && d < 255 && !this.hasBuff('invis') && !this.isGuiUntargetable) {
+        e.redMoonLethalCd = (e.redMoonLethalCd ?? 6.5) - dt;
+        if (e.redMoonLethalCd <= 0) {
+          const isBig = e.rarity === 'elite_boss' || e.isUltraMythical || e.chestBoss;
+          e.redMoonLethalCd = isBig ? 5.8 + Math.random() * 2.2 : 7.0 + Math.random() * 2.5;
+          this.audio.playLethalTelegraphWarn();
+          this.spawnFloat(e.x, e.y - 26, '☠ RED MOON LETHAL!', '#ff1744', 1.15);
+          if (isBig) {
+            const perp = Math.atan2(this.player.y - e.y, this.player.x - e.x) + Math.PI * 0.5;
+            for (const s of [-1, 1]) {
+              this.telegraphs.push({
+                id: this.nextEntityId++, kind: 'red_moon_lethal',
+                x: this.player.x + Math.cos(perp) * s * 44,
+                y: this.player.y + Math.sin(perp) * s * 44,
+                radius: 52, timer: 0, duration: 1.5, color: '#ff1744',
+                damage: Math.max(Math.round(e.damage * 2.1), Math.round(this.player.maxHp * 0.48)),
+                fromPlayer: false, affliction: { kind: 'no_healing', duration: 4.0 }
+              });
+            }
+          } else {
+            this.telegraphs.push({
+              id: this.nextEntityId++, kind: 'red_moon_lethal', x: this.player.x, y: this.player.y,
+              radius: 44, timer: 0, duration: 1.4, color: '#ff1744',
+              damage: Math.max(Math.round(e.damage * 2.0), Math.round(this.player.maxHp * 0.42)),
+              fromPlayer: false, affliction: { kind: 'blindness', duration: 2.5 }
+            });
+          }
+        }
+      }
 
       const bossCtx = e.behavior === 'boss' && !this.hasBuff('invis') ? this.getBossCombatTargets(e) : null;
       const bossActive = !!(bossCtx && bossCtx.primary);
@@ -8225,12 +8441,81 @@ export class GameEngine {
             }
           }
           if (Math.random() < 0.22) {
-            const pCol = e.ghostVariant === 'reaper' ? '#ef4444' : e.ghostVariant === 'banshee' ? '#c084fc' : '#67e8f9';
+            const pCol = e.isRedMoonOnly ? '#ff1744' : e.ghostVariant === 'reaper' ? '#ef4444' : e.ghostVariant === 'banshee' ? '#c084fc' : '#67e8f9';
             this.burstParticles(e.x, e.y - 8, pCol, 1);
           }
           e.phaseTimer = (e.phaseTimer ?? 2.0) - dt;
 
-          if (e.ghostVariant === 'phantom') {
+          if (e.ghostVariant === 'crimson_stalker') {
+            // Fast lunging crimson assassin with dodgeable lethal ambush strike!
+            e.x = Math.max(24, Math.min(maxX, e.x + Math.cos(ang) * spd * 1.24 * dt));
+            e.y = Math.max(24, Math.min(maxY, e.y + Math.sin(ang) * spd * 1.24 * dt));
+            if (e.phaseTimer <= 0 && d < 185) {
+              e.phaseTimer = 3.2;
+              this.audio.playLethalTelegraphWarn();
+              this.spawnFloat(e.x, e.y - 26, '☠ ECLIPSE REND!', '#ff1744', 1.15);
+              this.telegraphs.push({
+                id: this.nextEntityId++, kind: 'red_moon_lethal', x: this.player.x, y: this.player.y,
+                radius: 46, timer: 0, duration: 1.4, color: '#ff1744',
+                damage: Math.max(Math.round(e.damage * 2.2), Math.round(this.player.maxHp * 0.45)),
+                fromPlayer: false, affliction: { kind: 'no_healing', duration: 3.5 }
+              });
+            }
+            if (d <= e.attackRange && e.attackTimer <= 0) {
+              e.attackTimer = e.attackCooldown;
+              this.damagePlayer(Math.max(e.damage, Math.round(this.player.maxHp * 0.24)));
+            }
+          } else if (e.ghostVariant === 'blood_harbinger') {
+            // Floating scarlet ritualist dropping twin offset blood rings (clear safe corridor!)
+            const moveDir = d > 105 ? 1 : d < 72 ? -0.6 : 0;
+            const orbitA = ang + Math.PI * 0.5;
+            e.x = Math.max(24, Math.min(maxX, e.x + (Math.cos(ang) * moveDir + Math.cos(orbitA) * 0.55) * spd * dt));
+            e.y = Math.max(24, Math.min(maxY, e.y + (Math.sin(ang) * moveDir + Math.sin(orbitA) * 0.55) * spd * dt));
+            if (e.phaseTimer <= 0 && d < 220) {
+              e.phaseTimer = 4.2;
+              this.audio.playLethalTelegraphWarn();
+              this.spawnFloat(e.x, e.y - 26, '☠ BLOOD SIGILS!', '#ff1744', 1.15);
+              const perp = ang + Math.PI * 0.5;
+              for (const side of [-1, 1]) {
+                this.telegraphs.push({
+                  id: this.nextEntityId++, kind: 'red_moon_lethal',
+                  x: this.player.x + Math.cos(perp) * side * 38,
+                  y: this.player.y + Math.sin(perp) * side * 38,
+                  radius: 42, timer: 0, duration: 1.5, color: '#ff1744',
+                  damage: Math.max(Math.round(e.damage * 2.3), Math.round(this.player.maxHp * 0.48)),
+                  fromPlayer: false, affliction: { kind: 'blindness', duration: 2.5 }
+                });
+              }
+            }
+            if (d <= e.attackRange && e.attackTimer <= 0) {
+              e.attackTimer = e.attackCooldown;
+              this.projectiles.push({
+                id: this.nextEntityId++, fromPlayer: false, kind: 'void_orb',
+                x: e.x, y: e.y - 8, vx: Math.cos(ang) * 145, vy: Math.sin(ang) * 145,
+                damage: Math.round(e.damage * 0.9), crit: false, life: 2.0, maxLife: 2.0, radius: 5, color: '#ff1744',
+                hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0, pierce: 0
+              });
+            }
+          } else if (e.ghostVariant === 'sanguine_revenant') {
+            // Relentless armored juggernaut slamming massive crimson shockwaves!
+            e.x = Math.max(24, Math.min(maxX, e.x + Math.cos(ang) * spd * 1.05 * dt));
+            e.y = Math.max(24, Math.min(maxY, e.y + Math.sin(ang) * spd * 1.05 * dt));
+            if (e.phaseTimer <= 0 && d < 205) {
+              e.phaseTimer = 4.6;
+              this.audio.playLethalTelegraphWarn();
+              this.spawnFloat(e.x, e.y - 30, '☠ SANGUINE CATACLYSM!', '#ff1744', 1.25);
+              this.telegraphs.push({
+                id: this.nextEntityId++, kind: 'red_moon_lethal', x: this.player.x, y: this.player.y,
+                radius: 64, timer: 0, duration: 1.6, color: '#ff1744',
+                damage: Math.max(Math.round(e.damage * 2.6), Math.round(this.player.maxHp * 0.56)),
+                fromPlayer: false, affliction: { kind: 'slowness', duration: 2.5 }
+              });
+            }
+            if (d <= e.attackRange && e.attackTimer <= 0) {
+              e.attackTimer = e.attackCooldown;
+              this.damagePlayer(Math.max(e.damage, Math.round(this.player.maxHp * 0.30)));
+            }
+          } else if (e.ghostVariant === 'phantom') {
             e.x = Math.max(24, Math.min(maxX, e.x + Math.cos(ang) * spd * 1.15 * dt));
             e.y = Math.max(24, Math.min(maxY, e.y + Math.sin(ang) * spd * 1.15 * dt));
             if (e.phaseTimer <= 0 && d < 120) {
@@ -8849,7 +9134,7 @@ export class GameEngine {
     const h = this.cssH;
     const fx = this.gfxSettings.flashIntensity;
 
-    // 1. Volumetric Drifting Ground Fog (Medium / High)
+    // 1. Volumetric Drifting Ground Fog (Medium / High — subtle, smooth, zero lag!)
     if (budget.volumetricFog && solar.fogAlpha > 0.01) {
       octx.save();
       const bands = this.mobileMode ? 2 : 3;
@@ -8869,28 +9154,30 @@ export class GameEngine {
       octx.restore();
     }
 
-    // 2. Angled Volumetric Sun / Moon Light Shafts (Medium / High)
-    if (budget.volumetricShafts && solar.shaftAlpha > 0.008 && fx > 0.05) {
+    // (Diagonal light-shaft stripes removed per user feedback!)
+
+    // 2. Red Moon Crimson Sky Reflection Disc (only during Red Moon event!)
+    if (this.redMoonActive) {
+      const mx = w * 0.84;
+      const my = h * 0.16;
+      const mr = Math.min(w, h) * 0.075;
       octx.save();
-      octx.globalCompositeOperation = 'screen';
-      const cnt = Math.min(budget.shaftCount, this.mobileMode ? 3 : 6);
-      const tilt = solar.shaftAngle * 0.28;
-      for (let i = 0; i < cnt; i++) {
-        const breathe = 0.72 + 0.28 * Math.sin(this.time * 0.48 + i * 1.9);
-        const sx = ((i + 0.5) / cnt) * w + Math.sin(this.time * 0.16 + i) * 34;
-        const bw = 68 + (i % 3) * 34;
-        octx.save();
-        octx.translate(sx, -40);
-        octx.rotate(tilt);
-        octx.globalAlpha = breathe * fx;
-        const sg = octx.createLinearGradient(0, 0, 0, h * 1.35);
-        sg.addColorStop(0, solar.shaftColor);
-        sg.addColorStop(0.58, solar.shaftColor);
-        sg.addColorStop(1, 'rgba(0,0,0,0)');
-        octx.fillStyle = sg;
-        octx.fillRect(-bw * 0.5, 0, bw, h * 1.35);
-        octx.restore();
-      }
+      const corona = octx.createRadialGradient(mx, my, mr * 0.4, mx, my, mr * 3.4);
+      corona.addColorStop(0, 'rgba(255, 32, 68, 0.36)');
+      corona.addColorStop(0.5, 'rgba(180, 12, 34, 0.16)');
+      corona.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      octx.fillStyle = corona;
+      octx.beginPath();
+      octx.arc(mx, my, mr * 3.4, 0, Math.PI * 2);
+      octx.fill();
+      const disc = octx.createRadialGradient(mx - mr * 0.2, my - mr * 0.2, mr * 0.1, mx, my, mr);
+      disc.addColorStop(0, 'rgba(255, 110, 120, 0.55)');
+      disc.addColorStop(0.65, 'rgba(200, 18, 42, 0.48)');
+      disc.addColorStop(1, 'rgba(110, 4, 18, 0.08)');
+      octx.fillStyle = disc;
+      octx.beginPath();
+      octx.arc(mx, my, mr, 0, Math.PI * 2);
+      octx.fill();
       octx.restore();
     }
 
@@ -8963,30 +9250,34 @@ export class GameEngine {
       }
     }
 
-    // 4. Alpha-Safe Selective HDR Bloom Pyramid (2-pass bilinear downsample from #three-canvas -> screen blend!)
-    if (budget.bloom && fx > 0.05 && this.cachedThreeCanvas && this.cachedThreeCanvas.width > 0 && this.cachedThreeCanvas.height > 0) {
-      const bw = Math.max(80, Math.floor(w * 0.22));
-      const bh = Math.max(45, Math.floor(h * 0.22));
-      if (this.bloomCanvas.width !== bw || this.bloomCanvas.height !== bh) {
-        this.bloomCanvas.width = bw;
-        this.bloomCanvas.height = bh;
-      }
-      const bctx = this.bloomCtx;
-      bctx.clearRect(0, 0, bw, bh);
-      bctx.globalCompositeOperation = 'source-over';
-      bctx.globalAlpha = 1;
-      bctx.drawImage(this.cachedThreeCanvas, 0, 0, bw, bh);
-      // Second soft self-add pass boosts glowing highlights naturally without blur-filter lag
-      bctx.globalCompositeOperation = 'lighter';
-      bctx.globalAlpha = 0.45;
-      bctx.drawImage(this.bloomCanvas, -1, 0, bw, bh);
-      bctx.drawImage(this.bloomCanvas, 1, 0, bw, bh);
-      bctx.globalAlpha = 1;
-
+    // 4. Zero-Readback Soft Selective Emissive Bloom (NO WebGL->2D copy, zero lag, gentle glow!)
+    if (budget.bloom && fx > 0.05 && this.dynamicLights.length > 0) {
+      const toSX = (wx: number) => ((wx - cx) / this.logicalW) * w;
+      const toSY = (wy: number) => ((wy - cy) / this.logicalH) * h;
+      const scaleX = w / Math.max(1, this.logicalW);
+      const bCap = Math.min(8, this.dynamicLights.length);
       octx.save();
       octx.globalCompositeOperation = 'screen';
-      octx.globalAlpha = Math.min(0.62, budget.bloomStrength * fx);
-      octx.drawImage(this.bloomCanvas, 0, 0, w, h);
+      for (let i = 0; i < bCap; i++) {
+        const l = this.dynamicLights[i];
+        if ((l.priority ?? 0) < 2 && l.intensity < 0.7) continue;
+        const lx = toSX(l.x);
+        const ly = toSY(l.y);
+        const lr = Math.max(24, l.radius * scaleX * 0.72);
+        if (lx < -lr || lx > w + lr || ly < -lr || ly > h + lr) continue;
+        const ba = Math.min(0.14, l.intensity * budget.bloomStrength * fx * 0.58);
+        if (ba <= 0.008) continue;
+        const r = (l.hex >> 16) & 255;
+        const g = (l.hex >> 8) & 255;
+        const b = l.hex & 255;
+        const grad = octx.createRadialGradient(lx, ly, 2, lx, ly, lr);
+        grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${ba.toFixed(3)})`);
+        grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        octx.fillStyle = grad;
+        octx.beginPath();
+        octx.arc(lx, ly, lr, 0, Math.PI * 2);
+        octx.fill();
+      }
       octx.restore();
     }
 
@@ -8995,6 +9286,37 @@ export class GameEngine {
       octx.save();
       octx.fillStyle = solar.gradeTint;
       octx.fillRect(0, 0, w, h);
+      octx.restore();
+    }
+
+    // 6. Red Moon Event Top-Center Warning Banner (non-blocking, fades smoothly)
+    if (this.redMoonBannerTimer > 0) {
+      const ba = Math.min(1, this.redMoonBannerTimer * 0.75, (7.5 - this.redMoonBannerTimer) * 2.2 + 0.1);
+      octx.save();
+      octx.globalAlpha = Math.max(0, ba);
+      const bw = Math.min(w - 40, this.mobileMode ? 300 : 440);
+      const bx = (w - bw) * 0.5;
+      const by = this.mobileMode ? 52 : 66;
+      const bg = octx.createLinearGradient(bx, by, bx + bw, by);
+      bg.addColorStop(0, 'rgba(69, 6, 18, 0.0)');
+      bg.addColorStop(0.18, 'rgba(69, 6, 18, 0.88)');
+      bg.addColorStop(0.82, 'rgba(69, 6, 18, 0.88)');
+      bg.addColorStop(1, 'rgba(69, 6, 18, 0.0)');
+      octx.fillStyle = bg;
+      octx.fillRect(bx, by, bw, 46);
+      octx.strokeStyle = 'rgba(255, 56, 88, 0.85)';
+      octx.lineWidth = 1.5;
+      octx.beginPath();
+      octx.moveTo(bx + bw * 0.14, by); octx.lineTo(bx + bw * 0.86, by);
+      octx.moveTo(bx + bw * 0.14, by + 46); octx.lineTo(bx + bw * 0.86, by + 46);
+      octx.stroke();
+      octx.textAlign = 'center';
+      octx.font = this.mobileMode ? '800 13px Cinzel, Georgia, serif' : '800 16px Cinzel, Georgia, serif';
+      octx.fillStyle = '#ffccd5';
+      octx.fillText('🩸 THE RED MOON RISES 🩸', w * 0.5, by + 20);
+      octx.font = this.mobileMode ? '600 9.5px Inter, system-ui, sans-serif' : '600 11px Inter, system-ui, sans-serif';
+      octx.fillStyle = '#fda4af';
+      octx.fillText('+50% Enemy HP • +30% DMG • Dodgeable Lethal Strikes • Boosted Loot!', w * 0.5, by + 36);
       octx.restore();
     }
   }
@@ -9047,10 +9369,28 @@ export class GameEngine {
       const tx = Math.round(tg.x - cx), ty = Math.round(tg.y - cy);
       const pct = Math.min(1, tg.timer / tg.duration);
       ctx.save();
-      ctx.strokeStyle = tg.color; ctx.lineWidth = 1.5; ctx.globalAlpha = 0.85;
-      ctx.beginPath(); ctx.ellipse(tx, ty, tg.radius, tg.radius * 0.72, 0, 0, Math.PI * 2); ctx.stroke();
-      ctx.fillStyle = tg.color; ctx.globalAlpha = 0.2 + pct * 0.22;
-      ctx.beginPath(); ctx.ellipse(tx, ty, tg.radius * pct, tg.radius * 0.72 * pct, 0, 0, Math.PI * 2); ctx.fill();
+      if (tg.kind === 'red_moon_lethal') {
+        const pulse = 0.65 + 0.35 * Math.sin(this.time * 22);
+        ctx.fillStyle = `rgba(255, 18, 56, ${(0.18 + pct * 0.24).toFixed(2)})`;
+        ctx.beginPath(); ctx.ellipse(tx, ty, tg.radius, tg.radius * 0.72, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = `rgba(255, 224, 230, ${pulse.toFixed(2)})`;
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash([7, 4]);
+        ctx.beginPath(); ctx.ellipse(tx, ty, tg.radius, tg.radius * 0.72, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = '#ff1744';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.ellipse(tx, ty, tg.radius * pct, tg.radius * 0.72 * pct, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.font = '700 8px Inter, system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#ffe4e6';
+        ctx.fillText('☠ DODGE!', tx, ty + 3);
+      } else {
+        ctx.strokeStyle = tg.color; ctx.lineWidth = 1.5; ctx.globalAlpha = 0.85;
+        ctx.beginPath(); ctx.ellipse(tx, ty, tg.radius, tg.radius * 0.72, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = tg.color; ctx.globalAlpha = 0.2 + pct * 0.22;
+        ctx.beginPath(); ctx.ellipse(tx, ty, tg.radius * pct, tg.radius * 0.72 * pct, 0, 0, Math.PI * 2); ctx.fill();
+      }
       ctx.restore();
     }
 
@@ -9465,7 +9805,7 @@ export class GameEngine {
       glacial: mDefLit.riverStyle === 'glacier' || mDefLit.bossMusic === 'glacial',
       isVoid: mDefLit.bossMusic === 'void' || mDefLit.saga === 'eternal_void' || mDefLit.saga === 'void',
       isClock: mDefLit.bossMusic === 'clockwork'
-    });
+    }, this.redMoonActive);
     const budget = getQualityBudget(this.gfxSettings.quality, this.mobileMode);
     this.collectDynamicLights(cx, cy, solar);
     this.renderTerrainDynamicLights(ctx, cx, cy, solar, budget);
@@ -9642,7 +9982,8 @@ export class GameEngine {
         solar,
         this.dynamicLights,
         budget,
-        this.gfxSettings.flashIntensity
+        this.gfxSettings.flashIntensity,
+        this.redMoonActive
       );
     }
 

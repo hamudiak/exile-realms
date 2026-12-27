@@ -373,7 +373,13 @@ export type EnemyArchetype =
 
 export type EnemyRarity = 'normal' | 'magic' | 'rare' | 'miniboss' | 'elite_boss';
 
-export type GhostVariant = 'phantom' | 'banshee' | 'reaper';
+export type GhostVariant =
+  | 'phantom'
+  | 'banshee'
+  | 'reaper'
+  | 'crimson_stalker'
+  | 'blood_harbinger'
+  | 'sanguine_revenant';
 
 export type OpThreatKind = 'skinwalker' | 'wendigo' | 'weeping_statue' | 'night_crawler' | 'mirror_clone';
 
@@ -438,6 +444,11 @@ export interface Enemy {
   dead?: boolean;
   lastHitSkillId?: SkillId;
   isNightThreat?: boolean;
+  isRedMoonOnly?: boolean;
+  redMoonEmpowered?: boolean;
+  redMoonOrigMaxHp?: number;
+  redMoonOrigDmg?: number;
+  redMoonLethalCd?: number;
   attackAnim?: number;
   specialAnim?: number;
   lookAngle?: number;
@@ -574,7 +585,7 @@ export interface Projectile {
 
 export interface Telegraph {
   id: number;
-  kind: 'rain_arrows' | 'boss_nova' | 'meteor' | 'void_beam' | 'shrine_ring';
+  kind: 'rain_arrows' | 'boss_nova' | 'meteor' | 'void_beam' | 'shrine_ring' | 'red_moon_lethal';
   x: number;
   y: number;
   radius: number;
@@ -1028,6 +1039,7 @@ export interface DynamicEnemySnapshot {
   disguised?: boolean;
   burrowed?: boolean;
   isNightThreat?: boolean;
+  isRedMoonOnly?: boolean;
   ultraBossId?: UltraBossId;
   isUltraMythical?: boolean;
 }

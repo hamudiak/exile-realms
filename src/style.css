@@ -1832,6 +1832,21 @@ html, body {
   .daynight-pill { padding: 2px 7px; font-size: 9.5px; }
   .daynight-pill .dn-bonus { font-size: 8.5px; padding: 0 4px; }
 }
+.daynight-pill.redmoon-active {
+  background: linear-gradient(90deg, rgba(88, 8, 22, 0.94), rgba(136, 14, 34, 0.94));
+  border-color: #ff1744;
+  color: #ffe4e6;
+  box-shadow: 0 0 14px rgba(255, 23, 68, 0.52);
+  animation: redmoonPulse 1.6s ease-in-out infinite;
+}
+.daynight-pill.redmoon-active .dn-bonus {
+  color: #fecdd3;
+  background: rgba(255, 23, 68, 0.28);
+}
+@keyframes redmoonPulse {
+  0%, 100% { box-shadow: 0 0 10px rgba(255, 23, 68, 0.35); }
+  50% { box-shadow: 0 0 20px rgba(255, 23, 68, 0.72); }
+}
 
 /* ===== Phase 1: Graphics & VFX Settings Panel ===== */
 .gfx-panel {

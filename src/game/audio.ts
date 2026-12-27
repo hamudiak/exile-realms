@@ -366,6 +366,58 @@ export class SoundEngine {
     this.updateAmbientBedParams();
   }
 
+  private redMoonActive = false;
+
+  setRedMoonActive(active: boolean) {
+    if (this.redMoonActive === active) return;
+    this.redMoonActive = active;
+    this.updateAmbientBedParams();
+  }
+
+  /** Deep ominous blood-bell toll & eerie tritone resonance when a Red Moon rises. */
+  playRedMoonOmen() {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const freqs = [73.42, 103.83, 146.83]; // D2, G#2 (tritone), D3
+    for (let i = 0; i < freqs.length; i++) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = i === 0 ? 'triangle' : 'sawtooth';
+      osc.frequency.setValueAtTime(freqs[i], now);
+      osc.frequency.exponentialRampToValueAtTime(freqs[i] * 0.96, now + 2.8);
+      const flt = this.ctx.createBiquadFilter();
+      flt.type = 'lowpass';
+      flt.frequency.setValueAtTime(i === 0 ? 220 : 480, now);
+      flt.frequency.exponentialRampToValueAtTime(110, now + 2.6);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(i === 0 ? 0.24 : 0.08, now + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 2.9);
+      osc.connect(flt);
+      flt.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 3.0);
+    }
+  }
+
+  /** Sharp rising warning chime for dodgeable Red Moon lethal telegraphs. */
+  playLethalTelegraphWarn() {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(760, now + 0.28);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.11, now + 0.04);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+    osc.connect(g);
+    g.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.38);
+  }
+
   private getBedProfile(id: MapAmbienceId): { freq: number; q: number; type: BiquadFilterType; vol: number } {
     switch (id) {
       case 'volcanic_hell': return { freq: 145, q: 1.4, type: 'lowpass', vol: 0.095 };
@@ -383,11 +435,12 @@ export class SoundEngine {
     if (!this.ctx || !this.bedFilter || !this.bedGain) return;
     const prof = this.getBedProfile(this.ambienceId);
     const now = this.ctx.currentTime;
-    const nightBoost = 1 + this.nightIntensity * 0.45;
+    const nightBoost = 1 + this.nightIntensity * 0.45 + (this.redMoonActive ? 0.38 : 0);
     const targetVol = this.muted || this.bossTheme ? 0.0001 : prof.vol * nightBoost;
     this.bedFilter.type = prof.type;
-    this.bedFilter.frequency.setTargetAtTime(prof.freq * (1 - this.nightIntensity * 0.22), now, 0.7);
-    this.bedFilter.Q.setTargetAtTime(prof.q, now, 0.5);
+    const freqScale = this.redMoonActive ? 0.62 : (1 - this.nightIntensity * 0.22);
+    this.bedFilter.frequency.setTargetAtTime(prof.freq * freqScale, now, 0.7);
+    this.bedFilter.Q.setTargetAtTime(prof.q + (this.redMoonActive ? 2.4 : 0), now, 0.5);
     this.bedGain.gain.setTargetAtTime(targetVol, now, 0.65);
 
     // Real seamless spooky stereo Void ambience WAV loop inside Void Sanctum!

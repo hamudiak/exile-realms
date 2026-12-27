@@ -127,10 +127,10 @@ export function getQualityBudget(quality: GraphicsQuality, mobileMode: boolean):
       volumetricShafts: false,
       shaftCount: 0,
       volumetricFog: false,
-      max3DPointLights: 2,
-      maxTerrainLights: 14,
+      max3DPointLights: 1,
+      maxTerrainLights: 10,
       nightLightCutouts: false,
-      shadowDistance: 230,
+      shadowDistance: 220,
       particleScale: 0.55,
       aoStrength: 0.78
     };
@@ -138,34 +138,34 @@ export function getQualityBudget(quality: GraphicsQuality, mobileMode: boolean):
   if (quality === 'medium') {
     return {
       quality,
-      pixelRatioCap: mobileMode ? 1.25 : 1.5,
+      pixelRatioCap: 1.15,
       bloom: true,
-      bloomStrength: 0.32,
-      volumetricShafts: true,
-      shaftCount: 3,
+      bloomStrength: 0.14,
+      volumetricShafts: false,
+      shaftCount: 0,
       volumetricFog: true,
-      max3DPointLights: 5,
-      maxTerrainLights: 28,
+      max3DPointLights: 3,
+      maxTerrainLights: 16,
       nightLightCutouts: true,
-      shadowDistance: 360,
-      particleScale: 0.82,
+      shadowDistance: 320,
+      particleScale: 0.80,
       aoStrength: 0.95
     };
   }
   return {
     quality,
-    pixelRatioCap: mobileMode ? 1.45 : 2.0,
+    pixelRatioCap: mobileMode ? 1.25 : 1.4,
     bloom: true,
-    bloomStrength: 0.48,
-    volumetricShafts: true,
-    shaftCount: 6,
+    bloomStrength: 0.20,
+    volumetricShafts: false,
+    shaftCount: 0,
     volumetricFog: true,
-    max3DPointLights: 8,
-    maxTerrainLights: 52,
+    max3DPointLights: 4,
+    maxTerrainLights: 24,
     nightLightCutouts: true,
-    shadowDistance: 520,
+    shadowDistance: 440,
     particleScale: 1.0,
-    aoStrength: 1.1
+    aoStrength: 1.05
   };
 }
 
@@ -197,7 +197,8 @@ function hexToRgba(hex: number, alpha: number): string {
 export function computeSolarLunarState(
   cycleSec: number,
   cycleTotalSec: number,
-  biome: BiomeLightingFlags
+  biome: BiomeLightingFlags,
+  redMoon = false
 ): SolarLunarState {
   // Normalize to 0..360 timeline ratios so scaling DAY_NIGHT_CYCLE_SEC stays exact
   const t = ((cycleSec % cycleTotalSec) + cycleTotalSec) % cycleTotalSec;
@@ -372,6 +373,47 @@ export function computeSolarLunarState(
     const mp = 1 - s / 90;
     gradeHex = mornSunHex;
     gradeAlpha = 0.036 + mp * 0.032;
+  }
+
+  // Red Moon Event Override: crimson moon, blood-tinted fog & deep dramatic contrast
+  if (redMoon) {
+    sunColorHex = 0xff3b4e;
+    hemiSkyHex = 0x5c1122;
+    hemiGroundHex = 0x1b0408;
+    rimColorHex = 0xff1f44;
+    sunIntensity = 1.28;
+    hemiIntensity = 0.72;
+    rimIntensity = 1.68;
+    exposure = 1.12;
+    nightGlowFactor = Math.max(nightGlowFactor, 0.92);
+    isMoonPrimary = true;
+    const rmShadowAlpha = Math.max(shadowAlpha, 0.68);
+    return {
+      lightDirX,
+      lightDirY,
+      lightDirZ,
+      shadowAngle,
+      shadowLength: Math.max(shadowLength, 1.35),
+      shadowAlpha: rmShadowAlpha,
+      sunColorHex,
+      hemiSkyHex,
+      hemiGroundHex,
+      rimColorHex,
+      sunIntensity,
+      hemiIntensity,
+      rimIntensity,
+      exposure,
+      nightGlowFactor,
+      shaftColor: 'rgba(255, 42, 68, 0.095)',
+      shaftAlpha: 0.095,
+      shaftAngle,
+      fogColor: 'rgba(135, 16, 30, 0.185)',
+      fogAlpha: 0.185,
+      gradeTint: 'rgba(155, 12, 28, 0.14)',
+      gradeAlpha: 0.14,
+      isMoonPrimary: true,
+      elevation: activeEl
+    };
   }
 
   return {

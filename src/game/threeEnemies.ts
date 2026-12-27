@@ -137,6 +137,9 @@ function resolveEnemyGltf(key: string, spec: EnemyVisualSpec): { path: string; o
   if (key === 'ghost_phantom') return { path: 'enemies/ghost_phantom.glb', opts: { ...base, targetHeight: 18.0, emissive: 0x06b6d4, emissiveIntensity: 0.38, opacity: 0.8 } };
   if (key === 'ghost_banshee') return { path: 'enemies/skull_phantom.glb', opts: { ...base, targetHeight: 18.5, tint: 0xc084fc, tintStrength: 0.45, emissive: 0x7e22ce, emissiveIntensity: 0.42, opacity: 0.82 } };
   if (key === 'ghost_reaper') return { path: 'enemies/gravedigger_reaper.glb', opts: { ...base, targetHeight: 20.0, tint: 0x111827, tintStrength: 0.68, emissive: 0x991b1b, emissiveIntensity: 0.38, opacity: 0.92 } };
+  if (key === 'ghost_crimson_stalker') return { path: 'enemies/vampire.glb', opts: { ...base, targetHeight: 19.5, tint: 0x991b1b, tintStrength: 0.6, emissive: 0xff1744, emissiveIntensity: 0.48, opacity: 0.94 } };
+  if (key === 'ghost_blood_harbinger') return { path: 'enemies/skull_phantom.glb', opts: { ...base, targetHeight: 19.5, tint: 0xbe123c, tintStrength: 0.62, emissive: 0xff1f44, emissiveIntensity: 0.56, opacity: 0.88 } };
+  if (key === 'ghost_sanguine_revenant') return { path: 'bosses/orc_raider_warden.glb', opts: { ...base, targetHeight: 20.5, tint: 0x450a0a, tintStrength: 0.72, emissive: 0xef4444, emissiveIntensity: 0.52 } };
 
   const raw = key.replace(/^(std|mini|boss)_/, '');
   switch (raw) {
@@ -549,6 +552,26 @@ export class ThreeEnemyRenderer {
       return {
         family: 'ghost', primary: 0x1e1b24, secondary: 0x09080c, accent: 0xef4444, eyeColor: 0xff1f44,
         emissive: 0x7f1d1d, emissiveIntensity: 0.65, textureKind: 'wisp', weaponKind: 'scythe', hasHorns: true, scaleMult: 1.78, transparent: true, opacity: 0.94
+      };
+    }
+    if (e.ghostVariant === 'crimson_stalker') {
+      return {
+        family: 'humanoid', primary: 0x7f1d1d, secondary: 0x1f070c, accent: 0xff1744, eyeColor: 0xfef08a,
+        skin: 0xd6a6a6, metal: 0xff5252, emissive: 0x991b1b, emissiveIntensity: 0.68,
+        textureKind: 'armor', weaponKind: 'claws', hasHorns: true, hasCloak: true, scaleMult: 1.38
+      };
+    }
+    if (e.ghostVariant === 'blood_harbinger') {
+      return {
+        family: 'ghost', primary: 0xbe123c, secondary: 0x2c0612, accent: 0xff4d6d, eyeColor: 0xffffff,
+        emissive: 0xe11d48, emissiveIntensity: 0.85, textureKind: 'wisp', weaponKind: 'staff', hasCrown: true, hasCloak: true, scaleMult: 1.54, transparent: true, opacity: 0.9
+      };
+    }
+    if (e.ghostVariant === 'sanguine_revenant') {
+      return {
+        family: 'boss', primary: 0x3f0b14, secondary: 0x110306, accent: 0xff1744, eyeColor: 0xfde047,
+        metal: 0x991b1b, emissive: 0xb91c1c, emissiveIntensity: 0.72,
+        textureKind: 'magma', weaponKind: 'hammer', hasHorns: true, hasCrown: true, hasCloak: true, scaleMult: 1.74
       };
     }
 
@@ -1037,7 +1060,8 @@ export class ThreeEnemyRenderer {
     solar?: SolarLunarState,
     dynamicLights?: DynamicLightSource[],
     budget?: QualityBudget,
-    flashIntensity = 1.0
+    flashIntensity = 1.0,
+    redMoonActive = false
   ) {
     if (!this.renderer || !this.enabled) return;
 
@@ -1162,7 +1186,13 @@ export class ThreeEnemyRenderer {
         const hf = rig.spec.family === 'ultra' ? 1.45 : rig.spec.family === 'boss' ? 1.3 : 1.0;
         rig.castShadow.rotation.y = -activeSolar.shadowAngle;
         rig.castShadow.scale.set(17.5 * cSc * activeSolar.shadowLength * hf, 1, 12.2 * cSc);
-        (rig.castShadow.material as THREE.MeshBasicMaterial).opacity = activeSolar.shadowAlpha * fade;
+        const csMat = rig.castShadow.material as THREE.MeshBasicMaterial;
+        const wantTex = redMoonActive ? this.pbrLib.redMoonCastShadowTex : this.pbrLib.castShadowTex;
+        if (csMat.map !== wantTex) {
+          csMat.map = wantTex;
+          csMat.needsUpdate = true;
+        }
+        csMat.opacity = Math.min(0.95, activeSolar.shadowAlpha * (redMoonActive ? 1.25 : 1.0) * fade);
       }
 
       // Track closest visible Boss / Ultra Boss for dynamic accent lighting
@@ -1330,7 +1360,7 @@ export class ThreeEnemyRenderer {
           worldCtx.heroes, worldCtx.summons, worldCtx.remotePlayers,
           worldCtx.playerX, worldCtx.playerY, camX, camY, logicalW, logicalH,
           time, dt, mobileMode, worldCtx.epochSec, worldCtx.hiddenPropId,
-          activeSolar, shadowDistLimit, aoStrength
+          activeSolar, shadowDistLimit, aoStrength, redMoonActive
         )
       : 0;
 
