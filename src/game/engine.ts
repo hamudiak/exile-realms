@@ -249,6 +249,7 @@ export class GameEngine {
   private bogTickTimer = 0;
   private lastHazardEpochCycle = new Map<number, number>();
   teammateMapPings = new Map<string, { expiresAt: number; username: string }>();
+  hoveredTeammateId: string | null = null;
   private lastDayNightPhase: DayNightPhase = 'morning';
   private nightThreatSpawnTimer = 8;
   private recentSupportSkillId: SkillId | null = null;
@@ -2807,6 +2808,7 @@ export class GameEngine {
     this.bogTickTimer = 0;
     this.lastHazardEpochCycle.clear();
     this.teammateMapPings.clear();
+    this.hoveredTeammateId = null;
     this.audio.fadeOutAllDragonSfx(0.32);
     this.clearPlayerDebuffs();
     this.resetAfkState();
@@ -2854,6 +2856,7 @@ export class GameEngine {
     this.bogTickTimer = 0;
     this.lastHazardEpochCycle.clear();
     this.teammateMapPings.clear();
+    this.hoveredTeammateId = null;
     this.audio.fadeOutAllDragonSfx(0.32);
     this.clearPlayerDebuffs();
     this.resetAfkState();
@@ -3242,10 +3245,11 @@ export class GameEngine {
   getDayNightState(): DayNightState {
     const t = ((Date.now() / 1000) % DAY_NIGHT_CYCLE_SEC + DAY_NIGHT_CYCLE_SEC) % DAY_NIGHT_CYCLE_SEC;
     const progressPct = Math.round((t / DAY_NIGHT_CYCLE_SEC) * 100);
-    if (t < 108) return { phase: 'morning', isNight: false, nightIntensity: 0, label: 'Morning', luckBonusPct: 25, progressPct };
-    if (t < 210) return { phase: 'day', isNight: false, nightIntensity: 0, label: 'Sunny Day', luckBonusPct: 25, progressPct };
-    if (t < 240) {
-      const p = (t - 210) / 30;
+    // 255s bright Day (Morning + Sunny Day) • 20s Dusk • 65s Deadly Night • 20s Dawn (night noticeably shorter than day)
+    if (t < 120) return { phase: 'morning', isNight: false, nightIntensity: 0, label: 'Morning', luckBonusPct: 25, progressPct };
+    if (t < 255) return { phase: 'day', isNight: false, nightIntensity: 0, label: 'Sunny Day', luckBonusPct: 25, progressPct };
+    if (t < 275) {
+      const p = (t - 255) / 20;
       return { phase: 'dusk', isNight: p > 0.5, nightIntensity: p, label: 'Dusk', luckBonusPct: Math.round(25 * (1 - p)), progressPct };
     }
     if (t < 340) return { phase: 'night', isNight: true, nightIntensity: 1, label: 'Deadly Night', luckBonusPct: 0, progressPct };
@@ -5100,23 +5104,38 @@ export class GameEngine {
       }
     }
     if (fx.dragonId) {
-      const dist = Math.hypot(fx.x - this.player.x, fx.y - this.player.y);
-      if (dist <= 520) {
-        const vol = Math.max(0.12, (1 - dist / 520) * 0.62);
+      const spatial = SoundEngine.computeSpatial(fx.x, fx.y, this.player.x, this.player.y, 820);
+      if (spatial) {
+        const vol = Math.max(0.10, spatial.gain * 0.72);
         if (fx.dragonBreath) {
           this.audio.playDragonSkillSfx(fx.dragonId, 1, fx.dragonBreath.duration, {
             volume: vol,
             fadeOutSec: 0.7,
-            channelKey: `remote_breath_${fx.fromId}`
+            channelKey: `remote_breath_${fx.fromId}`,
+            spatial
           });
         } else if (fx.dragonTailWhip) {
           this.audio.playDragonSkillSfx(fx.dragonId, 2, fx.dragonTailWhip + 1.4, {
             volume: vol,
             fadeOutSec: 0.7,
-            channelKey: `remote_s2_${fx.fromId}`
+            channelKey: `remote_s2_${fx.fromId}`,
+            spatial
           });
         }
       }
+    } else {
+      // Directional stereo spatial SFX for remote players' basic attacks, spells, AoE, dashes & heals
+      this.audio.playRemoteSkillSfx(
+        fx.fromId,
+        String(fx.skillId ?? ''),
+        fx.category,
+        fx.x,
+        fx.y,
+        this.player.x,
+        this.player.y,
+        Boolean(fx.arcs && fx.arcs.length > 0),
+        Boolean(fx.zones && fx.zones.length > 0)
+      );
     }
     if (fx.dragonStrikes) {
       for (const ds of fx.dragonStrikes) {
@@ -5187,6 +5206,12 @@ export class GameEngine {
       if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
       return a.username.localeCompare(b.username);
     });
+  }
+
+  setHoveredTeammate(memberId: string | null) {
+    if (this.hoveredTeammateId === memberId) return;
+    this.hoveredTeammateId = memberId;
+    this.renderMinimap();
   }
 
   pingTeammateOnMap(memberId: string, username?: string): boolean {
@@ -8751,6 +8776,126 @@ export class GameEngine {
       }
     }
 
+    // Co-op Team Member Mini Directional Guide Cursors + Distance (PC & Mobile; same map only!)
+    if (this.net.teamId && this.net.remotePlayers.size > 0) {
+      const nowMs = Date.now();
+      const padL = this.mobileMode ? 44 : 52;
+      const padR = this.mobileMode ? 112 : 185;
+      const padT = this.mobileMode ? 66 : 78;
+      const padB = this.mobileMode ? 94 : 98;
+      const minX = padL, maxX = Math.max(padL + 40, this.cssW - padR);
+      const minY = padT, maxY = Math.max(padT + 40, this.cssH - padB);
+      const midX = this.cssW * 0.5;
+      const midY = this.cssH * 0.5;
+
+      for (const rp of this.net.remotePlayers.values()) {
+        if (rp.teamId !== this.net.teamId || !rp.alive) continue;
+        // Hide directional guide automatically if teammate is on a different map
+        const vit = this.net.teamVitals.get(rp.id);
+        if (vit?.mapId && vit.mapId !== this.world.id) continue;
+
+        const sx = toScreenX(rp.x);
+        const sy = toScreenY(rp.y - 16);
+        const distPx = Math.hypot(rp.x - this.player.x, rp.y - this.player.y);
+        const distM = Math.max(1, Math.round(distPx / 32));
+        const distTxt = `${distM}m`;
+        const isHighlighted =
+          this.hoveredTeammateId === rp.id ||
+          ((this.teammateMapPings.get(rp.id)?.expiresAt ?? 0) > nowMs);
+        const guideCol = isHighlighted
+          ? (Math.sin(this.time * 16) > 0 ? '#4ade80' : '#bbf7d0')
+          : (rp.teamColor || '#38bdf8');
+
+        const onScreen = sx >= minX - 18 && sx <= maxX + 18 && sy >= minY - 18 && sy <= maxY + 18;
+        if (onScreen) {
+          if (distPx > 140) {
+            octx.save();
+            octx.font = `700 ${this.mobileMode ? 9 : 10}px Inter, system-ui, sans-serif`;
+            octx.textAlign = 'center';
+            octx.textBaseline = 'middle';
+            const tagY = sy - 36;
+            const tw = octx.measureText(distTxt).width + 10;
+            octx.fillStyle = 'rgba(8, 12, 22, 0.78)';
+            octx.strokeStyle = guideCol;
+            octx.lineWidth = 1.2;
+            octx.beginPath();
+            octx.roundRect(sx - tw / 2, tagY - 7, tw, 14, 7);
+            octx.fill();
+            octx.stroke();
+            octx.fillStyle = guideCol;
+            octx.fillText(distTxt, sx, tagY + 0.5);
+            octx.restore();
+          }
+          continue;
+        }
+
+        // Off-screen: clamp co-op directional guide arrow + short name + distance along safe viewport edge
+        const vx = sx - midX;
+        const vy = sy - midY;
+        const ang = Math.atan2(vy, vx);
+        const dx = Math.cos(ang);
+        const dy = Math.sin(ang);
+        const tx = dx > 0.001 ? (maxX - midX) / dx : dx < -0.001 ? (minX - midX) / dx : Infinity;
+        const ty = dy > 0.001 ? (maxY - midY) / dy : dy < -0.001 ? (minY - midY) / dy : Infinity;
+        const tEdge = Math.max(20, Math.min(tx, ty));
+        const ax = Math.max(minX, Math.min(maxX, midX + dx * tEdge));
+        const ay = Math.max(minY, Math.min(maxY, midY + dy * tEdge));
+
+        const shortName = rp.username.length > 9 ? `${rp.username.slice(0, 8)}…` : rp.username;
+        const label = this.mobileMode ? distTxt : `${shortName} • ${distTxt}`;
+
+        octx.save();
+        octx.font = `700 ${this.mobileMode ? 9 : 10}px Inter, system-ui, sans-serif`;
+        const lw = octx.measureText(label).width;
+        const pillW = lw + 16;
+        const pillH = this.mobileMode ? 17 : 19;
+
+        // Pill positioned slightly inward from pointer tip
+        const px = Math.max(minX + pillW / 2 - 4, Math.min(maxX - pillW / 2 + 4, ax - dx * 18));
+        const py = Math.max(minY + pillH / 2 - 4, Math.min(maxY - pillH / 2 + 4, ay - dy * 18));
+
+        // Shadow + directional pointer arrow
+        octx.save();
+        octx.translate(ax, ay);
+        octx.rotate(ang);
+        octx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+        octx.beginPath();
+        octx.moveTo(10, 1);
+        octx.lineTo(-5, -6.5);
+        octx.lineTo(-2, 1);
+        octx.lineTo(-5, 8.5);
+        octx.closePath();
+        octx.fill();
+        octx.fillStyle = guideCol;
+        octx.strokeStyle = '#070b14';
+        octx.lineWidth = 1.4;
+        octx.beginPath();
+        octx.moveTo(9, 0);
+        octx.lineTo(-5, -6.5);
+        octx.lineTo(-2, 0);
+        octx.lineTo(-5, 6.5);
+        octx.closePath();
+        octx.fill();
+        octx.stroke();
+        octx.restore();
+
+        // Compact pill badge showing name & distance
+        octx.fillStyle = isHighlighted ? 'rgba(6, 46, 22, 0.90)' : 'rgba(9, 13, 24, 0.86)';
+        octx.strokeStyle = guideCol;
+        octx.lineWidth = isHighlighted ? 1.8 : 1.3;
+        octx.beginPath();
+        octx.roundRect(px - pillW / 2, py - pillH / 2, pillW, pillH, 9);
+        octx.fill();
+        octx.stroke();
+
+        octx.fillStyle = '#f8fafc';
+        octx.textAlign = 'center';
+        octx.textBaseline = 'middle';
+        octx.fillText(label, px, py + 0.5);
+        octx.restore();
+      }
+    }
+
     // Lighter Floating Damage / Heal Numbers (smaller, faster fade, single loop save)
     if (this.floatingTexts.length > 0) {
       const basePx = this.mobileMode ? 10 : 11;
@@ -8977,7 +9122,7 @@ export class GameEngine {
     }
 
     this.minimapTimer += this.lastFrameDt;
-    if (this.minimapTimer >= (this.teammateMapPings.size > 0 ? 0.033 : 0.1)) {
+    if (this.minimapTimer >= (this.teammateMapPings.size > 0 || this.hoveredTeammateId ? 0.033 : 0.1)) {
       this.minimapTimer = 0;
       this.renderMinimap();
     }
@@ -10540,26 +10685,29 @@ export class GameEngine {
         const tx = (rp.x / 16) * sx;
         const ty = (rp.y / 16) * sy;
         const ping = this.teammateMapPings.get(rp.id);
-        if (ping && nowMs < ping.expiresAt) {
+        const isPinged = Boolean(ping && nowMs < ping.expiresAt);
+        const isHovered = this.hoveredTeammateId === rp.id;
+        if (isPinged || isHovered) {
           const blink = Math.sin(this.time * 16) > 0;
           mc.save();
-          for (let r = 0; r < 2; r++) {
-            const p = (this.time * 1.65 + r * 0.5) % 1;
-            mc.strokeStyle = r === 0 ? '#22c55e' : '#86efac';
-            mc.lineWidth = 2.2;
-            mc.globalAlpha = (1 - p) * 0.95;
+          // Flashing green overlay bordered circles strictly on the MINIMAP!
+          for (let r = 0; r < 3; r++) {
+            const p = (this.time * 1.65 + r * 0.333) % 1;
+            mc.strokeStyle = r === 0 ? '#22c55e' : r === 1 ? '#4ade80' : '#bbf7d0';
+            mc.lineWidth = 2.4 - r * 0.35;
+            mc.globalAlpha = (1 - p) * 0.98;
             mc.beginPath();
-            mc.arc(tx, ty, 5 + p * 14, 0, Math.PI * 2);
+            mc.arc(tx, ty, 5 + p * 17, 0, Math.PI * 2);
             mc.stroke();
           }
           mc.globalAlpha = 1;
           mc.fillStyle = '#052e16';
-          mc.beginPath(); mc.arc(tx, ty, 5.8, 0, Math.PI * 2); mc.fill();
+          mc.beginPath(); mc.arc(tx, ty, 6.2, 0, Math.PI * 2); mc.fill();
           mc.fillStyle = blink ? '#4ade80' : '#ffffff';
-          mc.beginPath(); mc.arc(tx, ty, 4.2, 0, Math.PI * 2); mc.fill();
-          mc.strokeStyle = blink ? '#22c55e' : '#16a34a';
-          mc.lineWidth = 1.6;
-          mc.beginPath(); mc.arc(tx, ty, 6.2, 0, Math.PI * 2); mc.stroke();
+          mc.beginPath(); mc.arc(tx, ty, 4.3, 0, Math.PI * 2); mc.fill();
+          mc.strokeStyle = blink ? '#22c55e' : '#86efac';
+          mc.lineWidth = 2.0;
+          mc.beginPath(); mc.arc(tx, ty, 7.2, 0, Math.PI * 2); mc.stroke();
           mc.restore();
         } else {
           if (ping && nowMs >= ping.expiresAt) this.teammateMapPings.delete(rp.id);

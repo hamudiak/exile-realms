@@ -242,16 +242,14 @@ html, body {
   display: flex; flex-direction: column; gap: 2.5px; cursor: pointer;
 }
 .party-member.self { border-color: rgba(253, 230, 138, 0.65); }
-.party-member.leader-pingable:hover { border-color: #4ade80; box-shadow: 0 0 8px rgba(34, 197, 94, 0.45); }
-.party-member.pm-pinged { border-color: #4ade80; animation: pmPingPulse 0.7s ease-in-out infinite alternate; }
-@keyframes pmPingPulse { from { box-shadow: 0 0 4px rgba(34, 197, 94, 0.55); } to { box-shadow: 0 0 12px rgba(74, 222, 128, 0.95); } }
+.party-member:not(.self):hover { border-color: rgba(212, 176, 106, 0.78); background: rgba(18, 24, 38, 0.92); }
 .party-member.dead { opacity: 0.5; filter: grayscale(0.6); }
 .pm-avatar {
   width: 15px; height: 15px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
   font-size: 9px; flex-shrink: 0; background: rgba(30, 41, 59, 0.95); border: 1px solid rgba(168, 134, 76, 0.55);
 }
 .pm-avatar.support { border-color: rgba(56, 189, 248, 0.75); background: rgba(12, 45, 72, 0.92); }
-.party-member.leader-pingable:hover .pm-avatar { border-color: #4ade80; background: rgba(20, 83, 45, 0.9); }
+.party-member.leader-pingable:hover .pm-avatar { border-color: rgba(253, 230, 138, 0.85); }
 .pm-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: 10px; font-weight: 700; color: #f8fafc; }
 .pm-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
 .pm-lv { font-size: 9px; color: #fde68a; flex-shrink: 0; }

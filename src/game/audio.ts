@@ -89,7 +89,39 @@ export class SoundEngine {
   private spookyTimer: number | null = null;
   private dragonBuffers = new Map<string, AudioBuffer>();
   private dragonLoading = new Map<string, Promise<AudioBuffer | null>>();
-  private activeDragonSfx = new Map<string, { src: AudioBufferSourceNode; gain: GainNode; stopped: boolean }>();
+  private activeDragonSfx = new Map<string, { src: AudioBufferSourceNode; gain: GainNode; panner?: StereoPannerNode; stopped: boolean }>();
+  private lastRemoteSfxAt = new Map<string, number>();
+
+  /** Compute headphone stereo pan (-1 left .. +1 right) & distance gain relative to local player. */
+  static computeSpatial(srcX: number, srcY: number, listenerX: number, listenerY: number, maxDist = 780): { pan: number; gain: number } | null {
+    const dx = srcX - listenerX;
+    const dy = srcY - listenerY;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxDist) return null;
+    const pan = Math.max(-1, Math.min(1, dx / 260));
+    const gain = Math.max(0.08, Math.pow(1 - dist / maxDist, 1.25));
+    return { pan, gain };
+  }
+
+  private connectOutput(node: AudioNode, spatial?: { pan: number; gain: number }): GainNode | null {
+    if (!this.ctx) return null;
+    if (!spatial) {
+      node.connect(this.ctx.destination);
+      return null;
+    }
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(Math.max(0.0001, Math.min(1.5, spatial.gain)), this.ctx.currentTime);
+    node.connect(g);
+    if (typeof this.ctx.createStereoPanner === 'function') {
+      const p = this.ctx.createStereoPanner();
+      p.pan.setValueAtTime(Math.max(-1, Math.min(1, spatial.pan)), this.ctx.currentTime);
+      g.connect(p);
+      p.connect(this.ctx.destination);
+    } else {
+      g.connect(this.ctx.destination);
+    }
+    return g;
+  }
 
   isMuted(): boolean { return this.muted; }
 
@@ -175,7 +207,7 @@ export class SoundEngine {
     dragonId: DragonId,
     slot: 1 | 2,
     durationSec: number,
-    opts?: { volume?: number; fadeOutSec?: number; channelKey?: string }
+    opts?: { volume?: number; fadeOutSec?: number; channelKey?: string; spatial?: { pan: number; gain: number } }
   ) {
     if (this.muted || !this.ctx) return;
     if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
@@ -206,16 +238,24 @@ export class SoundEngine {
       gain.gain.exponentialRampToValueAtTime(0.0001, now + playDur);
 
       src.connect(gain);
-      gain.connect(this.ctx.destination);
+      let panner: StereoPannerNode | undefined;
+      if (opts?.spatial && typeof this.ctx.createStereoPanner === 'function') {
+        panner = this.ctx.createStereoPanner();
+        panner.pan.setValueAtTime(Math.max(-1, Math.min(1, opts.spatial.pan)), now);
+        gain.connect(panner);
+        panner.connect(this.ctx.destination);
+      } else {
+        gain.connect(this.ctx.destination);
+      }
 
-      const entry = { src, gain, stopped: false };
+      const entry = { src, gain, panner, stopped: false };
       if (channelKey) this.activeDragonSfx.set(channelKey, entry);
       src.onended = () => {
         entry.stopped = true;
         if (channelKey && this.activeDragonSfx.get(channelKey) === entry) {
           this.activeDragonSfx.delete(channelKey);
         }
-        try { src.disconnect(); gain.disconnect(); } catch { /* noop */ }
+        try { src.disconnect(); gain.disconnect(); panner?.disconnect(); } catch { /* noop */ }
       };
       src.start(now);
       src.stop(now + playDur + 0.03);
@@ -227,7 +267,7 @@ export class SoundEngine {
     } else {
       void this.loadDragonBuffer(key).then((buf) => {
         if (buf) startBuffer(buf);
-        else this.playBossRoar();
+        else this.playBossRoar(opts?.spatial);
       });
     }
   }
@@ -546,16 +586,17 @@ export class SoundEngine {
     }, 2800);
   }
 
-  private tone(freq: number, endFreq: number, dur: number, type: OscillatorType, vol = 0.08, delay = 0, filterFreq?: number) {
+  private tone(freq: number, endFreq: number, dur: number, type: OscillatorType, vol = 0.08, delay = 0, filterFreq?: number, spatial?: { pan: number; gain: number }) {
     if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime + delay;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
+    const outVol = spatial ? vol * Math.max(0.05, spatial.gain) : vol;
     osc.type = type;
     osc.frequency.setValueAtTime(freq, now);
     if (endFreq !== freq) osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + dur);
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(vol, now + Math.min(0.012, dur * 0.2));
+    gain.gain.linearRampToValueAtTime(outVol, now + Math.min(0.012, dur * 0.2));
     gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
     if (filterFreq) {
       const f = this.ctx.createBiquadFilter();
@@ -564,12 +605,12 @@ export class SoundEngine {
       osc.connect(f);
       f.connect(gain);
     } else osc.connect(gain);
-    gain.connect(this.ctx.destination);
+    this.connectOutput(gain, spatial ? { pan: spatial.pan, gain: 1 } : undefined);
     osc.start(now);
     osc.stop(now + dur + 0.02);
   }
 
-  private noiseBurst(dur: number, filterType: BiquadFilterType, startFreq: number, endFreq: number, vol = 0.07, q = 1.8, delay = 0) {
+  private noiseBurst(dur: number, filterType: BiquadFilterType, startFreq: number, endFreq: number, vol = 0.07, q = 1.8, delay = 0, spatial?: { pan: number; gain: number }) {
     if (this.muted || !this.ctx || !this.noiseBuf || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime + delay;
     const src = this.ctx.createBufferSource();
@@ -579,60 +620,58 @@ export class SoundEngine {
     filter.Q.setValueAtTime(q, now);
     filter.frequency.setValueAtTime(startFreq, now);
     if (endFreq !== startFreq) filter.frequency.exponentialRampToValueAtTime(Math.max(60, endFreq), now + dur);
+    const outVol = spatial ? vol * Math.max(0.05, spatial.gain) : vol;
     const gain = this.ctx.createGain();
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(vol, now + Math.min(0.008, dur * 0.15));
+    gain.gain.linearRampToValueAtTime(outVol, now + Math.min(0.008, dur * 0.15));
     gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(this.ctx.destination);
+    this.connectOutput(gain, spatial ? { pan: spatial.pan, gain: 1 } : undefined);
     src.start(now);
     src.stop(now + dur + 0.02);
   }
 
-  playBow() {
+  playBow(spatial?: { pan: number; gain: number }) {
     const v = 0.93 + Math.random() * 0.14;
-    // Layered bowstring twang + crisp arrow fletching whoosh + woody riser thump
-    this.noiseBurst(0.085, 'bandpass', 2800 * v, 620, 0.082, 2.4);
-    this.noiseBurst(0.055, 'highpass', 4200 * v, 1800, 0.036, 1.8, 0.012);
-    this.tone(285 * v, 72, 0.13, 'triangle', 0.1, 0, 1100);
-    this.tone(1320 * v, 440, 0.09, 'sine', 0.038, 0.006);
+    this.noiseBurst(0.085, 'bandpass', 2800 * v, 620, 0.082, 2.4, 0, spatial);
+    this.noiseBurst(0.055, 'highpass', 4200 * v, 1800, 0.036, 1.8, 0.012, spatial);
+    this.tone(285 * v, 72, 0.13, 'triangle', 0.1, 0, 1100, spatial);
+    this.tone(1320 * v, 440, 0.09, 'sine', 0.038, 0.006, undefined, spatial);
   }
-  playHit(crit = false) {
+  playHit(crit = false, spatial?: { pan: number; gain: number }) {
     const v = 0.9 + Math.random() * 0.18;
     if (crit) {
-      // Heavy metallic crunch + deep sub punch + resonant ring echo
-      this.noiseBurst(0.14, 'bandpass', 3600 * v, 840, 0.095, 1.6);
-      this.noiseBurst(0.09, 'lowpass', 720, 120, 0.09, 1.2);
-      this.tone(210 * v, 44, 0.19, 'sine', 0.125);
-      this.tone(1480 * v, 520, 0.18, 'sawtooth', 0.048, 0, 2400);
-      this.tone(920 * v, 360, 0.14, 'triangle', 0.032, 0.04, 1600);
+      this.noiseBurst(0.14, 'bandpass', 3600 * v, 840, 0.095, 1.6, 0, spatial);
+      this.noiseBurst(0.09, 'lowpass', 720, 120, 0.09, 1.2, 0, spatial);
+      this.tone(210 * v, 44, 0.19, 'sine', 0.125, 0, undefined, spatial);
+      this.tone(1480 * v, 520, 0.18, 'sawtooth', 0.048, 0, 2400, spatial);
+      this.tone(920 * v, 360, 0.14, 'triangle', 0.032, 0.04, 1600, spatial);
     } else {
-      this.noiseBurst(0.068, 'lowpass', 1650 * v, 300, 0.058, 1.2);
-      this.tone(168 * v, 52, 0.095, 'triangle', 0.082, 0, 560);
+      this.noiseBurst(0.068, 'lowpass', 1650 * v, 300, 0.058, 1.2, 0, spatial);
+      this.tone(168 * v, 52, 0.095, 'triangle', 0.082, 0, 560, spatial);
     }
   }
-  playArc() {
+  playArc(spatial?: { pan: number; gain: number }) {
     const v = 0.92 + Math.random() * 0.16;
-    // Crisp crackling plasma snap + resonant lightning whip + thunder sub tail
-    this.noiseBurst(0.16, 'highpass', 4200, 1100, 0.072, 2.2);
-    this.noiseBurst(0.22, 'bandpass', 1400, 420, 0.048, 3.0, 0.04);
-    this.tone(1080 * v, 190, 0.19, 'sawtooth', 0.06, 0, 3000);
-    this.tone(132, 42, 0.2, 'sine', 0.085);
+    this.noiseBurst(0.16, 'highpass', 4200, 1100, 0.072, 2.2, 0, spatial);
+    this.noiseBurst(0.22, 'bandpass', 1400, 420, 0.048, 3.0, 0.04, spatial);
+    this.tone(1080 * v, 190, 0.19, 'sawtooth', 0.06, 0, 3000, spatial);
+    this.tone(132, 42, 0.2, 'sine', 0.085, 0, undefined, spatial);
   }
-  playDash() {
-    this.noiseBurst(0.24, 'bandpass', 380, 2600, 0.092, 2.2);
-    this.noiseBurst(0.18, 'highpass', 2200, 900, 0.038, 1.8, 0.04);
-    this.tone(440, 88, 0.21, 'sine', 0.072);
+  playDash(spatial?: { pan: number; gain: number }) {
+    this.noiseBurst(0.24, 'bandpass', 380, 2600, 0.092, 2.2, 0, spatial);
+    this.noiseBurst(0.18, 'highpass', 2200, 900, 0.038, 1.8, 0.04, spatial);
+    this.tone(440, 88, 0.21, 'sine', 0.072, 0, undefined, spatial);
   }
-  playRain() {
-    for (let i = 0; i < 5; i++) this.noiseBurst(0.12, 'bandpass', 2800 - i * 190, 580, 0.048, 2.8, i * 0.042);
-    this.tone(210, 48, 0.26, 'triangle', 0.092, 0.04);
+  playRain(spatial?: { pan: number; gain: number }) {
+    for (let i = 0; i < 5; i++) this.noiseBurst(0.12, 'bandpass', 2800 - i * 190, 580, 0.048, 2.8, i * 0.042, spatial);
+    this.tone(210, 48, 0.26, 'triangle', 0.092, 0.04, undefined, spatial);
   }
-  playFlask() {
-    this.noiseBurst(0.08, 'highpass', 3200, 1600, 0.028, 3.0);
-    this.tone(493.88, 739.99, 0.12, 'sine', 0.06);
-    this.tone(739.99, 1046.5, 0.15, 'sine', 0.05, 0.07);
+  playFlask(spatial?: { pan: number; gain: number }) {
+    this.noiseBurst(0.08, 'highpass', 3200, 1600, 0.028, 3.0, 0, spatial);
+    this.tone(493.88, 739.99, 0.12, 'sine', 0.06, 0, undefined, spatial);
+    this.tone(739.99, 1046.5, 0.15, 'sine', 0.05, 0.07, undefined, spatial);
   }
   playClick() { this.tone(720, 510, 0.04, 'triangle', 0.032); }
   playLoot(tier: 'normal' | 'magic' | 'rare' | 'unique' | 'currency' | 'gem' | 'summon') {
@@ -661,16 +700,16 @@ export class SoundEngine {
     this.tone(880, 880, 0.68, 'sine', 0.092, 0.32);
     this.noiseBurst(0.35, 'highpass', 3000, 1400, 0.032, 2.2, 0.28);
   }
-  playBossRoar() {
-    this.noiseBurst(0.68, 'lowpass', 580, 96, 0.115, 1.6);
-    this.noiseBurst(0.45, 'bandpass', 1400, 320, 0.065, 2.6, 0.05);
-    this.tone(112, 38, 0.72, 'sawtooth', 0.105, 0, 420);
-    this.tone(56, 32, 0.85, 'sine', 0.085, 0.02);
+  playBossRoar(spatial?: { pan: number; gain: number }) {
+    this.noiseBurst(0.68, 'lowpass', 580, 96, 0.115, 1.6, 0, spatial);
+    this.noiseBurst(0.45, 'bandpass', 1400, 320, 0.065, 2.6, 0.05, spatial);
+    this.tone(112, 38, 0.72, 'sawtooth', 0.105, 0, 420, spatial);
+    this.tone(56, 32, 0.85, 'sine', 0.085, 0.02, undefined, spatial);
   }
-  playVaal() {
-    this.noiseBurst(0.42, 'bandpass', 560, 3600, 0.08, 2.0);
-    this.tone(160, 780, 0.52, 'sawtooth', 0.082, 0, 2400);
-    this.tone(90, 44, 0.48, 'sine', 0.085, 0.05);
+  playVaal(spatial?: { pan: number; gain: number }) {
+    this.noiseBurst(0.42, 'bandpass', 560, 3600, 0.08, 2.0, 0, spatial);
+    this.tone(160, 780, 0.52, 'sawtooth', 0.082, 0, 2400, spatial);
+    this.tone(90, 44, 0.48, 'sine', 0.085, 0.05, undefined, spatial);
   }
   playVoidRift() {
     this.noiseBurst(0.88, 'bandpass', 1900, 160, 0.1, 3.4);
@@ -678,11 +717,50 @@ export class SoundEngine {
     this.tone(415.3, 277.18, 0.85, 'sine', 0.075, 0.12);
     this.tone(622.25, 311.13, 0.7, 'triangle', 0.04, 0.22, 1100);
   }
-  playSummon() {
-    this.noiseBurst(0.32, 'bandpass', 880, 2600, 0.052, 2.2);
-    this.tone(261.63, 392.0, 0.4, 'triangle', 0.072, 0);
-    this.tone(392.0, 587.33, 0.48, 'sine', 0.065, 0.08);
-    this.tone(130.81, 196.0, 0.42, 'sine', 0.05, 0.04);
+  playSummon(spatial?: { pan: number; gain: number }) {
+    this.noiseBurst(0.32, 'bandpass', 880, 2600, 0.052, 2.2, 0, spatial);
+    this.tone(261.63, 392.0, 0.4, 'triangle', 0.072, 0, undefined, spatial);
+    this.tone(392.0, 587.33, 0.48, 'sine', 0.065, 0.08, undefined, spatial);
+    this.tone(130.81, 196.0, 0.42, 'sine', 0.05, 0.04, undefined, spatial);
+  }
+  /** Play directional stereo SFX for another player's basic attack, skill, or cast (PC/Mobile headsets). */
+  playRemoteSkillSfx(
+    fromId: string,
+    skillId: string,
+    category: string,
+    srcX: number,
+    srcY: number,
+    listenerX: number,
+    listenerY: number,
+    hasArcs: boolean,
+    hasZones: boolean
+  ) {
+    if (this.muted || !this.ctx) return;
+    if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+    const spatial = SoundEngine.computeSpatial(srcX, srcY, listenerX, listenerY, 820);
+    if (!spatial) return;
+    const nowMs = performance.now();
+    const prev = this.lastRemoteSfxAt.get(fromId) ?? 0;
+    if (nowMs - prev < 75) return; // gentle anti-clip throttle per remote player
+    this.lastRemoteSfxAt.set(fromId, nowMs);
+
+    const s: { pan: number; gain: number } = { pan: spatial.pan, gain: spatial.gain * 0.78 };
+    const id = skillId.toLowerCase();
+    if (category === 'vaal' || id.includes('vaal') || id.includes('cataclysm') || id.includes('nova')) {
+      this.playVaal(s);
+    } else if (category === 'summon' || id.includes('summon') || id.includes('necro')) {
+      this.playSummon(s);
+    } else if (category === 'support' || id.includes('heal') || id.includes('ward') || id.includes('shield') || id.includes('blessing')) {
+      this.playFlask(s);
+    } else if (id.includes('dash') || id.includes('blink') || id.includes('leap') || id.includes('vault')) {
+      this.playDash(s);
+    } else if (hasArcs || category === 'spell' || id.includes('arc') || id.includes('bolt') || id.includes('beam') || id.includes('thunder') || id.includes('lightning')) {
+      this.playArc(s);
+    } else if (hasZones || category === 'aoe' || category === 'area' || id.includes('rain') || id.includes('storm') || id.includes('meteor')) {
+      this.playRain(s);
+    } else {
+      this.playBow(s);
+    }
   }
   playSpookyCreak() {
     // Hollow wood/stone groan + eerie minor-second whisper when AFK ambush awakens
