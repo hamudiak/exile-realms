@@ -12,8 +12,9 @@ export function getMapThreatScale(mapDef: MapDef, progressionBonus = 0): ThreatS
   const lv = Math.max(1, mapDef.levelRange[1]);
   const order = Math.max(0, mapDef.order ?? 0);
   const prog = Math.max(0, progressionBonus);
-  const hpMult = 1 + (lv - 1) * 0.36 + Math.pow(Math.max(0, lv - 5), 1.44) * 0.12 + order * 0.06 + prog * 0.05;
-  const dmgMult = 1 + (lv - 1) * 0.24 + Math.pow(Math.max(0, lv - 5), 1.28) * 0.065 + order * 0.038 + prog * 0.03;
+  // Difficulty Buff: tougher world threats, OP encounters, night threats & hazards across all 180 maps
+  const hpMult = (1 + (lv - 1) * 0.36 + Math.pow(Math.max(0, lv - 5), 1.44) * 0.12 + order * 0.06 + prog * 0.05) * 1.55;
+  const dmgMult = (1 + (lv - 1) * 0.24 + Math.pow(Math.max(0, lv - 5), 1.28) * 0.065 + order * 0.038 + prog * 0.03) * 1.40;
   const speedMult = 1 + Math.min(0.45, Math.max(0, lv - 8) * 0.0065);
   const cdMult = Math.max(0.66, 1 - Math.max(0, lv - 8) * 0.0045);
   return { hpMult, dmgMult, speedMult, cdMult, effectiveLv: Math.max(lv, mapDef.bossLevel) };

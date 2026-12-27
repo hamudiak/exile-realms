@@ -103,8 +103,11 @@ function makeEnemyEntity(
       : rarity === 'miniboss'
       ? 1 + Math.pow(Math.max(0, lv - 4), 1.22) * 0.052
       : 1;
-  const maxHp = Math.round(tpl.hp * lvHp * rHp * bossTierHp * modifier.monsterHpMult);
-  const damage = Math.round(tpl.damage * lvDmg * rDmg * bossTierDmg * modifier.monsterDmgMult);
+  // Difficulty Buff: tougher enemies, bosses & elite bosses (player power stays rebalanced!)
+  const diffHpMult = rarity === 'elite_boss' ? 1.75 : rarity === 'miniboss' ? 1.65 : 1.35;
+  const diffDmgMult = rarity === 'elite_boss' ? 1.50 : rarity === 'miniboss' ? 1.45 : 1.30;
+  const maxHp = Math.round(tpl.hp * lvHp * rHp * bossTierHp * modifier.monsterHpMult * diffHpMult);
+  const damage = Math.round(tpl.damage * lvDmg * rDmg * bossTierDmg * modifier.monsterDmgMult * diffDmgMult);
   const mods: string[] = [];
   if (rarity === 'rare' || rarity === 'miniboss') {
     const m1 = RARE_ENEMY_MODS[Math.floor(rng() * RARE_ENEMY_MODS.length)];
@@ -175,8 +178,8 @@ function makeGhostEntity(
       : variant === 'banshee'
       ? { name: 'Wailing Banshee', rarity: 'rare' as EnemyRarity, hpMult: 3.6, dmgMult: 1.9, speed: 50, aggro: 215, range: 88, cd: 2.2, rad: 11, mods: ['Spectral', 'Soul-Scream'] }
       : { name: 'Pale Phantom', rarity: 'rare' as EnemyRarity, hpMult: 3.2, dmgMult: 1.8, speed: 56, aggro: 195, range: 22, cd: 1.1, rad: 10, mods: ['Spectral', 'Phasing'] };
-  const maxHp = Math.round(baseHp * lvHp * cfg.hpMult * modifier.monsterHpMult);
-  const damage = Math.round(baseDmg * lvDmg * cfg.dmgMult * modifier.monsterDmgMult);
+  const maxHp = Math.round(baseHp * lvHp * cfg.hpMult * modifier.monsterHpMult * 1.55);
+  const damage = Math.round(baseDmg * lvDmg * cfg.dmgMult * modifier.monsterDmgMult * 1.45);
   return {
     id,
     archetype: 'ashen_wraith',
@@ -505,8 +508,8 @@ export function generateVoidSanctum(
   const mapLvDelta = Math.max(0, src.bossLevel - 6);
   const scaledMod: MapModifier = {
     ...modifier,
-    monsterHpMult: +(modifier.monsterHpMult * (1 + mapLvDelta * 0.22 + Math.pow(mapLvDelta, 1.38) * 0.065)).toFixed(2),
-    monsterDmgMult: +(modifier.monsterDmgMult * (1 + mapLvDelta * 0.14 + Math.pow(mapLvDelta, 1.24) * 0.042)).toFixed(2),
+    monsterHpMult: +(modifier.monsterHpMult * 1.65 * (1 + mapLvDelta * 0.22 + Math.pow(mapLvDelta, 1.38) * 0.065)).toFixed(2),
+    monsterDmgMult: +(modifier.monsterDmgMult * 1.45 * (1 + mapLvDelta * 0.14 + Math.pow(mapLvDelta, 1.24) * 0.042)).toFixed(2),
     rarityMult: +(modifier.rarityMult * (1 + mapLvDelta * 0.11)).toFixed(2),
     xpMult: +(modifier.xpMult * (1 + mapLvDelta * 0.13)).toFixed(2)
   };

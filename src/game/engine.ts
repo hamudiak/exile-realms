@@ -2383,6 +2383,7 @@ export class GameEngine {
     this.audio.fadeOutDragonSkillSfx('local_breath', 0.42);
     this.recomputeStats();
     if (this.isMounted) {
+      this.breakInvisibility('mounted dragon');
       this.quicksandSinkTimer = 0;
       this.quicksandLastWarnSec = 0;
       this.biomeSlowMult = 1;
@@ -4356,6 +4357,7 @@ export class GameEngine {
       return;
     }
     this.player.mana -= def.manaCost;
+    this.breakInvisibility(`summoned ${def.name}`);
     // Cooldown starts ONLY after units decay (30s) or die from an enemy attack!
 
     const mapLv = MAPS[this.world.id]?.bossLevel ?? 1;
@@ -4458,6 +4460,15 @@ export class GameEngine {
     return this.buffs.some((b) => b.id === id);
   }
 
+  private breakInvisibility(reason?: string) {
+    const idx = this.buffs.findIndex((b) => b.id === 'invis');
+    if (idx === -1) return;
+    this.buffs.splice(idx, 1);
+    this.spawnFloat(this.player.x, this.player.y - 28, 'REVEALED!', '#cbd5e1', 1.15);
+    this.burstParticles(this.player.x, this.player.y - 8, '#cbd5e1', 14);
+    if (reason) this.onToast(`Invisibility broken — ${reason}!`);
+  }
+
   private rollPlayerDamage(mult = 1): { damage: number; crit: boolean; fire: number; cold: boolean; light: number } {
     const base = this.stats.physDmg + this.stats.fireDmg + this.stats.coldDmg + this.stats.lightDmg;
     const spread = 0.88 + Math.random() * 0.24;
@@ -4502,6 +4513,7 @@ export class GameEngine {
     if (this.dragonSkillCooldowns[slotIdx] > 0) return;
 
     const ds = getDragonStats(mount.dragonId, mount.level, this.stats);
+    this.breakInvisibility('cast dragon skill');
     const cdr = Math.max(0.62, 1 - this.stats.cooldownRed / 100);
     const manaFrac = sk.manaCostPct * ds.manaCostMult;
     const fullCost = Math.round(this.player.maxMana * manaFrac);
@@ -4658,6 +4670,10 @@ export class GameEngine {
     if (gb.cleansePoison) {
       this.playerDebuffs.poison = 0;
       this.playerDebuffs.no_healing = 0;
+    }
+    // Any cast/skill breaks invisibility immediately (except casting the invisibility veil/sanctuary itself!)
+    if (def.mechanism !== 'sup_invis_veil' && def.mechanism !== 'sup_invis_dome') {
+      this.breakInvisibility(`cast ${def.name}`);
     }
 
     const dx = this.mouse.wx - this.player.x;
@@ -5990,6 +6006,7 @@ export class GameEngine {
     sourceSkillId?: SkillId
   ) {
     if (e.dead) return;
+    if (!sourceSummon) this.breakInvisibility('hit enemy');
     if (sourceSkillId) e.lastHitSkillId = sourceSkillId;
     if (e.opThreatKind === 'skinwalker' && e.disguised) {
       e.disguised = false;
@@ -6930,6 +6947,7 @@ export class GameEngine {
       } else {
         const def = DRAGONS[mount.dragonId];
         const ds = getDragonStats(mount.dragonId, mount.level, this.stats);
+    this.breakInvisibility('cast dragon skill');
         bs.remaining -= dt;
         bs.angle = this.mobileMode
           ? this.mobileAimAngle
