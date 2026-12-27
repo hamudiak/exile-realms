@@ -968,13 +968,15 @@ function expandDragonriderTree() {
 
 expandDragonriderTree();
 
-// Balance Pass: Nerf all passive skill tree node upgrades by 50% (enemies/bosses untouched)
+// Balance Pass: Nerf all passive skill tree node upgrades by 50%,
+// and further halve AoE radius & cooldown reduction upgrades (25% of original) for fair endgame balance!
 export const PASSIVE_TREE_BALANCE_MULT = 0.5;
 for (const n of PASSIVE_NODES) {
   const scaledLines: string[] = [];
   for (const [k, v] of Object.entries(n.stats)) {
     if (typeof v !== 'number') continue;
-    const raw = v * PASSIVE_TREE_BALANCE_MULT;
+    const extraMult = (k === 'aoeScale' || k === 'cooldownRed') ? 0.5 : 1;
+    const raw = v * PASSIVE_TREE_BALANCE_MULT * extraMult;
     // Keep 0.5 granularity for extraProj (2 nodes = +1 proj) and crisp 0.1/integer rounding for others
     const nv = k === 'extraProj' ? Math.max(0.5, Math.round(raw * 2) / 2) : Math.round(raw * 10) / 10;
     (n.stats as Record<string, number>)[k] = nv;

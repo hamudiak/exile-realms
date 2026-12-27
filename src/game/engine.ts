@@ -19,6 +19,7 @@ import {
   gemAppliesToSkill,
   generateItem,
   isPerfectGemForSkill,
+  resolveGemProjectileVisual,
   rollChestBossUltraRare,
   rollDropGemId,
   rollUltraMythicalGear
@@ -143,7 +144,8 @@ import { MAX_PLAYERS_PER_SERVER, SERVER_SHARD_COUNT, drawWorldTerrain, findRando
 const SAVE_KEY = 'exile_realms_save_v2';
 const SHARD_KEY = 'exile_last_shards_v1';
 export const WORLD_LOOT_LIFETIME_SEC = 60;
-export const SKILL_MAX_LEVEL = 15;
+export const SKILL_MAX_LEVEL = 100;
+export const PLAYER_MAX_LEVEL = 1000;
 export const DAY_NIGHT_CYCLE_SEC = 360;
 
 export type DayNightPhase = 'morning' | 'day' | 'dusk' | 'night' | 'dawn';
@@ -2673,7 +2675,9 @@ export class GameEngine {
   }
 
   xpNeededForLevel(lv: number): number {
-    const base = 80 + (lv - 1) * 55 + Math.pow(lv - 1, 1.45) * 20;
+    if (lv >= PLAYER_MAX_LEVEL) return 999999999;
+    // Smooth polynomial curve designed for Lv.1–1000 (rewarding progression without exponential blowup)
+    const base = 80 + (lv - 1) * 65 + Math.pow(lv - 1, 1.38) * 18;
     return Math.round(base / 0.3);
   }
 
@@ -2681,14 +2685,16 @@ export class GameEngine {
     const prevMaxHp = this.player.maxHp || 100;
     const prevMaxMana = this.player.maxMana || 60;
     const isSup = this.characterClass === 'support';
+    // Soft-cap base level scaling after Lv.100 (0.5x rate) so Lv.1000 feels strong yet fair vs bosses & threats
+    const effLv = this.level <= 100 ? this.level - 1 : 99 + (this.level - 100) * 0.5;
     const s: ComputedStats = {
-      maxHp: Math.round(100 + (this.level - 1) * 4.2),
-      maxMana: Math.round((60 + (this.level - 1) * 1.8) * (isSup ? 1.15 : 1)),
-      physDmg: Math.round(8 + (this.level - 1) * 0.6), fireDmg: 0, coldDmg: 0, lightDmg: isSup ? Math.round(6 + (this.level - 1) * 0.6) : 0,
+      maxHp: Math.round(100 + effLv * 4.2),
+      maxMana: Math.round((60 + effLv * 1.6) * (isSup ? 1.12 : 1)),
+      physDmg: Math.round(8 + effLv * 0.55), fireDmg: 0, coldDmg: 0, lightDmg: isSup ? Math.round(6 + effLv * 0.5) : 0,
       attackSpeed: 0, critChance: 8, moveSpeed: 0, armor: 10, eleResist: 0,
       lifeOnKill: 2, itemRarity: 0, manaRegen: isSup ? 6.5 : 5, lifeRegen: isSup ? 2.5 : 1.5, extraProj: 0,
-      aoeScale: isSup ? 12 : 0, cooldownRed: isSup ? 12 : 0, lifeLeech: 0, vaalChargeRate: 0,
-      healPower: isSup ? 20 : 0, shieldPower: isSup ? 20 : 0, auraEffect: isSup ? 15 : 0, threatWard: isSup ? 15 : 0,
+      aoeScale: isSup ? 6 : 0, cooldownRed: isSup ? 6 : 0, lifeLeech: 0, vaalChargeRate: 0,
+      healPower: isSup ? 12 : 0, shieldPower: isSup ? 12 : 0, auraEffect: isSup ? 10 : 0, threatWard: isSup ? 10 : 0,
       mountHp: 0, mountDmg: 0, mountSpeed: 0, mountManaEff: 0, cryptonFind: 0
     };
     for (const item of Object.values(this.equipped)) {
@@ -2703,6 +2709,14 @@ export class GameEngine {
         if (typeof v === 'number') s[k as keyof ComputedStats] += v;
       }
     }
+    // Smart balance caps so endgame Lv.1000 / full-tree builds stay challenging against bosses & world threats
+    s.aoeScale = Math.min(60, s.aoeScale);
+    s.cooldownRed = Math.min(32, s.cooldownRed);
+    s.critChance = Math.min(75, s.critChance);
+    s.lifeLeech = Math.min(15, s.lifeLeech);
+    s.eleResist = Math.min(70, s.eleResist);
+    s.attackSpeed = Math.min(140, s.attackSpeed);
+    s.moveSpeed = Math.min(85, s.moveSpeed);
     if (this.isMounted) {
       const m = this.getEquippedMount();
       if (m) {
@@ -3416,19 +3430,20 @@ export class GameEngine {
   }
 
   killsNeededForSkillLevel(level: number): number {
-    return Math.round(8 * Math.pow(1.38, Math.max(0, level - 1)));
+    // Smooth polynomial curve achievable up to Skill Lv.100 (8 kills at Lv.1 -> ~1,750 kills at Lv.99)
+    return Math.round(8 + Math.pow(Math.max(0, level - 1), 1.55) * 1.4);
   }
 
   getSkillLevelMultipliers(skillId: SkillId) {
     const lv = Math.max(1, Math.min(SKILL_MAX_LEVEL, this.skillProgress[skillId]?.level ?? 1));
-    const b = lv - 1;
-    // 50% balance nerf to skill level-up bonuses (Lv.1–15)
+    const t = (lv - 1) / Math.max(1, SKILL_MAX_LEVEL - 1); // 0..1 across Lv.1..100
+    // Smart concave scaling: tightly nerfed AoE radius (max +22% at Lv.100) & fair CD cap (-18% at Lv.100)
     return {
       level: lv,
-      dmgMult: 1 + b * 0.05,
-      healMult: 1 + b * 0.05,
-      cdMult: Math.max(0.875, 1 - b * 0.0075),
-      aoeMult: 1 + b * 0.01
+      dmgMult: 1 + 1.15 * Math.pow(t, 0.72),
+      healMult: 1 + 0.90 * Math.pow(t, 0.72),
+      cdMult: Math.max(0.82, 1 - 0.18 * Math.pow(t, 0.75)),
+      aoeMult: 1 + 0.22 * Math.pow(t, 0.8)
     };
   }
 
@@ -3530,8 +3545,8 @@ export class GameEngine {
       }
     }
 
-    // Pass 2: Round-robin fill ALL remaining sockets (up to maxSockets = 3) on every equipped skill
-    for (let round = 0; round < 3; round++) {
+    // Pass 2: Round-robin fill ALL remaining sockets (up to maxSockets = 4) on every equipped skill
+    for (let round = 0; round < 4; round++) {
       for (const sid of validSkills) {
         const slot = this.skillSlots[sid];
         if (slot.gems.length >= SKILLS[sid].maxSockets) continue;
@@ -3712,13 +3727,14 @@ export class GameEngine {
           break;
       }
     }
-    // 50% balance nerf to all gem bonus magnitudes (keeping base 1.0 intact)
+    // 50% balance nerf to all gem bonus magnitudes, and extra 50% nerf on AoE radius bonuses (25% original)
     const h = (v: number) => 1 + (v - 1) * 0.5;
+    const hAoe = (v: number) => 1 + (v - 1) * 0.25;
     return {
       manaMult,
       dmgMult: h(dmgMult),
       cdMult: h(cdMult),
-      aoeMult: h(aoeMult),
+      aoeMult: hAoe(aoeMult),
       durMult: h(durMult),
       healMult: h(healMult),
       shieldMult: h(shieldMult),
@@ -4424,7 +4440,7 @@ export class GameEngine {
     if (this.dragonSkillCooldowns[slotIdx] > 0) return;
 
     const ds = getDragonStats(mount.dragonId, mount.level, this.stats);
-    const cdr = Math.max(0.45, 1 - this.stats.cooldownRed / 100);
+    const cdr = Math.max(0.62, 1 - this.stats.cooldownRed / 100);
     const manaFrac = sk.manaCostPct * ds.manaCostMult;
     const fullCost = Math.round(this.player.maxMana * manaFrac);
 
@@ -4437,7 +4453,7 @@ export class GameEngine {
       const aimAngle = this.mobileMode
         ? this.mobileAimAngle
         : Math.atan2(this.mouse.wy - (this.player.y - 16), this.mouse.wx - this.player.x);
-      this.dragonSkillCooldowns[0] = sk.cooldown * cdr;
+      this.dragonSkillCooldowns[0] = sk.cooldown * 1.35 * cdr;
       this.dragonBreathState = {
         active: true,
         remaining: sk.duration,
@@ -4477,7 +4493,7 @@ export class GameEngine {
         return;
       }
       this.player.mana -= fullCost;
-      this.dragonSkillCooldowns[1] = sk.cooldown * cdr;
+      this.dragonSkillCooldowns[1] = sk.cooldown * 1.35 * cdr;
       this.dragonTailWhipTimer = sk.duration;
       this.audio.playDragonSkillSfx(mount.dragonId, 2, sk.duration + 1.5, {
         volume: 0.84,
@@ -4569,9 +4585,9 @@ export class GameEngine {
     const skLv = this.getSkillLevelMultipliers(skillId);
     const haste = gb.cdMult;
     const clarityCd = (this.hasBuff('clarity') ? 0.825 : 1) * (this.hasBuff('speed_aura') ? 0.875 : 1);
-    const cdr = Math.max(0.5, (1 - this.stats.cooldownRed / 100) * clarityCd * skLv.cdMult);
+    const cdr = Math.max(0.62, (1 - this.stats.cooldownRed / 100) * clarityCd * skLv.cdMult);
     const aspdBuff = (this.hasBuff('haste') ? 0.125 : 0) + (this.hasBuff('fury') ? 0.125 : 0) + (this.hasBuff('chrono') ? 0.175 : 0) + (this.hasBuff('speed_aura') ? 0.2 : 0) + (this.hasBuff('chorus_aura') ? 0.15 : 0);
-    const aspd = Math.max(0.5, 1 / (1 + this.stats.attackSpeed / 100 + aspdBuff));
+    const aspd = Math.max(0.58, 1 / (1 + this.stats.attackSpeed / 100 + aspdBuff));
     slot.cooldown = ((skillId === 'split_arrow' || skillId === 'radiant_bolt') ? def.baseCooldown * aspd : def.baseCooldown * cdr) * haste;
     if (def.category === 'support' || def.mechanism.startsWith('sup_')) {
       this.recentSupportSkillId = skillId;
@@ -5425,8 +5441,18 @@ export class GameEngine {
       }
     }
 
-    // Tag newly spawned projectiles/telegraphs/zones with sourceSkillId for kill-based skill leveling!
-    for (let i = prevProjLen; i < this.projectiles.length; i++) this.projectiles[i].sourceSkillId = skillId;
+    // Tag newly spawned projectiles/telegraphs/zones with sourceSkillId AND distinct gem visual styles!
+    const gemVis = resolveGemProjectileVisual(gems);
+    for (let i = prevProjLen; i < this.projectiles.length; i++) {
+      const p = this.projectiles[i];
+      p.sourceSkillId = skillId;
+      if (gemVis) {
+        p.gemStyle = gemVis.gemStyle;
+        p.gemCore = gemVis.core;
+        p.gemAccent = gemVis.accent;
+        p.color = gemVis.color;
+      }
+    }
     for (let i = prevTeleLen; i < this.telegraphs.length; i++) this.telegraphs[i].sourceSkillId = skillId;
     for (let i = prevZoneLen; i < this.groundZones.length; i++) this.groundZones[i].sourceSkillId = skillId;
 
@@ -5434,7 +5460,8 @@ export class GameEngine {
       const projs = this.projectiles.slice(prevProjLen, prevProjLen + 16).map((p) => ({
         kind: p.kind, x: p.x, y: p.y, vx: p.vx, vy: p.vy,
         life: p.life, radius: p.radius, color: p.color,
-        homing: p.homing, splashRadius: p.splashRadius, pierce: p.pierce
+        homing: p.homing, splashRadius: p.splashRadius, pierce: p.pierce,
+        gemStyle: p.gemStyle, gemCore: p.gemCore, gemAccent: p.gemAccent
       }));
       const arcs = this.lightningArcs.slice(prevArcLen, prevArcLen + 8).map((a) => ({
         points: a.points, color: a.color, life: a.maxLife
@@ -5474,7 +5501,8 @@ export class GameEngine {
           damage: 0, crit: false, life: p.life, maxLife: p.life,
           radius: p.radius, color: p.color, hitIds: new Set(),
           forkLeft: 0, chainLeft: 0, addFire: 0, addCold: false, lifeLeech: 0,
-          pierce: p.pierce ?? 0, homing: p.homing, splashRadius: p.splashRadius
+          pierce: p.pierce ?? 0, homing: p.homing, splashRadius: p.splashRadius,
+          gemStyle: p.gemStyle, gemCore: p.gemCore, gemAccent: p.gemAccent
         });
       }
     }
@@ -5982,7 +6010,7 @@ export class GameEngine {
     const isMini = e.rarity === 'miniboss';
     const isUltra = !!e.isUltraMythical;
 
-    // Kill-based Skill Leveling (Lv.1 → Max Lv.15) — ONLY enemy kills grant skill XP!
+    // Kill-based Skill Leveling (Lv.1 → Max Lv.100) — ONLY enemy kills grant skill XP!
     const killCredit = isUltra ? 25 : isElite ? 12 : isMini ? 6 : e.rarity === 'rare' ? 3 : e.rarity === 'magic' ? 2 : 1;
     if (creditedSkill) this.awardSkillKills(creditedSkill, killCredit);
     if (this.recentSupportSkillId && this.recentSupportSkillTimer > 0 && this.recentSupportSkillId !== creditedSkill) {
@@ -6271,9 +6299,13 @@ export class GameEngine {
   }
 
   private gainXp(amount: number) {
+    if (this.level >= PLAYER_MAX_LEVEL) {
+      this.xp = 0;
+      return;
+    }
     this.xp += amount;
     let needed = this.xpNeededForLevel(this.level);
-    while (this.xp >= needed) {
+    while (this.xp >= needed && this.level < PLAYER_MAX_LEVEL) {
       this.xp -= needed;
       this.level += 1;
       this.unspentPassives += 1;
@@ -6283,7 +6315,13 @@ export class GameEngine {
       this.audio.playLevelUp();
       this.burstParticles(this.player.x, this.player.y - 8, '#ffe678', 22);
       this.spawnFloat(this.player.x, this.player.y - 26, `LEVEL ${this.level}!`, '#ffe678', 1.35);
-      this.onToast(`Reached Level ${this.level}! +1 Passive Point`, 'level');
+      this.onToast(
+        this.level >= PLAYER_MAX_LEVEL
+          ? `★ MAX LEVEL ${PLAYER_MAX_LEVEL} REACHED!`
+          : `Reached Level ${this.level}/${PLAYER_MAX_LEVEL}! +1 Passive Point`,
+        'level'
+      );
+      if (this.level >= PLAYER_MAX_LEVEL) { this.xp = 0; break; }
       needed = this.xpNeededForLevel(this.level);
       this.saveGame();
       this.onStateChange();
@@ -7087,6 +7125,29 @@ export class GameEngine {
         }
       }
       pr.x += pr.vx * dt; pr.y += pr.vy * dt;
+      // Lightweight gem-styled flying trails (distinct embers, sparks, frost glints, poison drops, void & prismatic motes!)
+      if (pr.gemStyle && this.particles.length < (this.mobileMode ? 90 : 180) && Math.random() < (this.mobileMode ? 0.3 : 0.55)) {
+        const tc =
+          pr.gemStyle === 'omni'
+            ? ['#f43f5e', '#facc15', '#4ade80', '#38bdf8', '#c084fc'][Math.floor((this.time * 18 + pr.id) % 5)]
+            : pr.gemStyle === 'flame' || pr.gemStyle === 'solar_flame' || pr.gemStyle === 'magma'
+              ? (Math.random() < 0.5 ? pr.color : (pr.gemAccent || '#fde047'))
+              : pr.gemStyle === 'poison'
+                ? (Math.random() < 0.55 ? '#4ade80' : '#a3e635')
+                : pr.gemStyle === 'spark' || pr.gemStyle === 'spark_arc'
+                  ? (Math.random() < 0.5 ? '#e0f2fe' : pr.color)
+                  : (pr.gemAccent || pr.color);
+        this.particles.push({
+          x: pr.x + (Math.random() - 0.5) * 4,
+          y: pr.y + (Math.random() - 0.5) * 4,
+          vx: (Math.random() - 0.5) * (pr.gemStyle === 'spark' || pr.gemStyle === 'spark_arc' ? 36 : 16),
+          vy: (pr.gemStyle === 'flame' || pr.gemStyle === 'solar_flame' ? -20 : pr.gemStyle === 'poison' ? 14 : (Math.random() - 0.5) * 14),
+          life: pr.gemStyle === 'flame' || pr.gemStyle === 'solar_flame' ? 0.22 : 0.16,
+          maxLife: pr.gemStyle === 'flame' || pr.gemStyle === 'solar_flame' ? 0.22 : 0.16,
+          color: tc,
+          size: pr.gemStyle === 'magma' || pr.gemStyle === 'void' ? 2.5 : 1.8
+        });
+      }
       const ttile = this.world.tiles[Math.floor(pr.y / 16) * this.world.width + Math.floor(pr.x / 16)];
       if (ttile === 'cliff') { this.burstParticles(pr.x, pr.y, pr.color, 3); this.projectiles.splice(i, 1); continue; }
 
@@ -8898,17 +8959,65 @@ export class GameEngine {
       ctx.restore();
     }
 
-    // 5. Projectiles & Lightning Arcs (skip save/restore for unrotated projectiles)
+    // 5. Projectiles & Lightning Arcs (gem-styled colors, flames, sparkles, frost, poison, void & prismatic omni!)
     for (const pr of this.projectiles) {
       const px = Math.round(pr.x - cx), py = Math.round(pr.y - cy);
+      const gs = pr.gemStyle;
+      const drawCol = gs === 'omni'
+        ? ['#f43f5e', '#facc15', '#4ade80', '#38bdf8', '#c084fc'][Math.floor((this.time * 14 + pr.id) % 5)]
+        : pr.color;
+      const coreCol = pr.gemCore || '#fff';
+      const accCol = pr.gemAccent || drawCol;
+
       if (pr.fromPlayer && (pr.kind === 'arrow' || pr.kind === 'fire_arrow' || pr.kind === 'spirit_arrow')) {
         const a = Math.atan2(pr.vy, pr.vx);
         ctx.save();
         ctx.translate(px, py); ctx.rotate(a);
+        if (gs === 'flame' || gs === 'solar_flame' || gs === 'magma') {
+          ctx.fillStyle = accCol; ctx.globalAlpha = 0.55;
+          ctx.fillRect(-10, -2.5, 9, 5);
+          ctx.globalAlpha = 1;
+        } else if (gs === 'spark' || gs === 'spark_arc' || gs === 'sparkle_gold' || gs === 'omni') {
+          ctx.fillStyle = accCol;
+          ctx.fillRect(-8, -2, 3, 1); ctx.fillRect(-6, 2, 3, 1);
+          ctx.fillRect(-2, -3, 2, 6);
+        } else if (gs === 'poison') {
+          ctx.fillStyle = accCol; ctx.globalAlpha = 0.7;
+          ctx.fillRect(-8, -2, 2, 2); ctx.fillRect(-5, 1.5, 2, 2);
+          ctx.globalAlpha = 1;
+        } else if (gs === 'frost' || gs === 'frost_nova') {
+          ctx.fillStyle = '#e0f2fe';
+          ctx.beginPath(); ctx.moveTo(6, 0); ctx.lineTo(0, -3.5); ctx.lineTo(-6, 0); ctx.lineTo(0, 3.5); ctx.closePath(); ctx.fill();
+        } else if (gs === 'void' || gs === 'shadow' || gs === 'blood') {
+          ctx.fillStyle = accCol; ctx.globalAlpha = 0.55;
+          ctx.beginPath(); ctx.arc(-2, 0, 4.2, 0, Math.PI * 2); ctx.fill();
+          ctx.globalAlpha = 1;
+        }
         ctx.fillStyle = '#121216'; ctx.fillRect(-5, -1, 10, 3);
-        ctx.fillStyle = pr.color; ctx.fillRect(-4, 0, 8, 1);
-        ctx.fillStyle = '#fff'; ctx.fillRect(2, -1, 2, 3);
+        ctx.fillStyle = drawCol; ctx.fillRect(-4, 0, 8, 1.5);
+        ctx.fillStyle = coreCol; ctx.fillRect(2, -1, 2.5, 3);
         ctx.restore();
+      } else if (gs) {
+        ctx.save();
+        // Distinct styled glow/halo behind gem-modified spells & bolts
+        ctx.globalAlpha = gs === 'void' || gs === 'solar_flame' || gs === 'omni' ? 0.52 : 0.42;
+        ctx.fillStyle = accCol;
+        if (gs === 'frost' || gs === 'frost_nova' || gs === 'prism') {
+          ctx.translate(px, py); ctx.rotate(this.time * 8 + pr.id);
+          ctx.fillRect(-4.5, -4.5, 9, 9);
+        } else if (gs === 'spark' || gs === 'spark_arc' || gs === 'sparkle_gold') {
+          ctx.fillRect(px - 5, py - 1, 10, 2);
+          ctx.fillRect(px - 1, py - 5, 2, 10);
+        } else if (gs === 'poison') {
+          ctx.beginPath(); ctx.arc(px, py, 5.2, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#a3e635'; ctx.fillRect(px - 2, py + 3, 2, 2);
+        } else {
+          ctx.beginPath(); ctx.arc(px, py, gs === 'magma' || gs === 'solar_flame' ? 5.8 : 4.8, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.restore();
+        ctx.fillStyle = '#121216'; ctx.fillRect(px - 3, py - 3, 6, 6);
+        ctx.fillStyle = drawCol; ctx.fillRect(px - 2, py - 2, 4, 4);
+        ctx.fillStyle = coreCol; ctx.fillRect(px - 1, py - 1, 2, 2);
       } else {
         ctx.fillStyle = '#121216'; ctx.fillRect(px - 3, py - 3, 6, 6);
         ctx.fillStyle = pr.color; ctx.fillRect(px - 2, py - 2, 4, 4);

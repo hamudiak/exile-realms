@@ -402,12 +402,17 @@ export const SKILLS: Record<SkillId, SkillDef> = {
   }
 };
 
-// Balance Pass: Nerf all player active skill power & durations by 50% and increase CDs by 50%
+// Balance Pass:
+// - All player active skills now have 4 gem sockets (up from 3)
+// - Power & durations nerfed 50%, radius nerfed 35% (tighter tactical AoE)
+// - Cooldowns increased further (~2.025x original) so gameplay stays challenging and strategic
 // (Enemies, bosses, elite bosses, void bosses, ultra bosses & world threats are untouched!)
 for (const def of Object.values(SKILLS)) {
-  def.baseCooldown = Math.round(def.baseCooldown * 1.5 * 100) / 100;
+  def.maxSockets = 4;
+  def.baseCooldown = Math.round(def.baseCooldown * 2.025 * 100) / 100;
   if (typeof def.dmgMult === 'number') def.dmgMult = Math.round(def.dmgMult * 0.5 * 100) / 100;
   if (typeof def.duration === 'number') def.duration = Math.max(1, Math.round(def.duration * 0.5 * 10) / 10);
+  if (typeof def.radius === 'number') def.radius = Math.max(28, Math.round(def.radius * 0.72));
 }
 
 export const SKILL_ORDER: SkillId[] = Object.keys(SKILLS);

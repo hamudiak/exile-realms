@@ -242,6 +242,9 @@ export interface GroundZone {
   cleansePoison?: boolean;
   visualOnly?: boolean;
   sourceSkillId?: SkillId;
+  gemStyle?: GemProjStyle;
+  gemCore?: string;
+  gemAccent?: string;
 }
 
 export interface SkillProgress {
@@ -487,6 +490,11 @@ export interface PlayerAfflictionPayload {
   poisonDps?: number;
 }
 
+export type GemProjStyle =
+  | 'flame' | 'solar_flame' | 'magma' | 'spark' | 'spark_arc'
+  | 'frost' | 'frost_nova' | 'poison' | 'gale' | 'prism'
+  | 'sparkle_gold' | 'blood' | 'void' | 'shadow' | 'holy' | 'omni';
+
 export interface Projectile {
   id: number;
   fromPlayer: boolean;
@@ -523,6 +531,9 @@ export interface Projectile {
   startY?: number;
   visualOnly?: boolean;
   sourceSkillId?: SkillId;
+  gemStyle?: GemProjStyle;
+  gemCore?: string;
+  gemAccent?: string;
 }
 
 export interface Telegraph {
@@ -541,6 +552,9 @@ export interface Telegraph {
   affliction?: PlayerAfflictionPayload;
   visualOnly?: boolean;
   sourceSkillId?: SkillId;
+  gemStyle?: GemProjStyle;
+  gemCore?: string;
+  gemAccent?: string;
 }
 
 export interface LightningArc {
@@ -1160,6 +1174,7 @@ export interface RemoteSkillFxPayload {
     x: number; y: number; vx: number; vy: number;
     life: number; radius: number; color: string;
     homing?: boolean; splashRadius?: number; pierce?: number;
+    gemStyle?: GemProjStyle; gemCore?: string; gemAccent?: string;
   }>;
   arcs?: Array<{ points: { x: number; y: number }[]; color: string; life: number }>;
   telegraphs?: Array<{ kind: Telegraph['kind']; x: number; y: number; radius: number; duration: number; color: string }>;

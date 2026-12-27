@@ -1550,7 +1550,7 @@ export class GameUI {
 
   private renderSummonsModal() {
     this.modalTitle.textContent = `Summons & Legions — ${SUMMON_ORDER.length} Races`;
-    this.modalSubtitle.textContent = '10% drop on Mini-Bosses • 20% on Elite Bosses • 30s active decay • 45s CD after decay or death • +1 unit at Lv.5+';
+    this.modalSubtitle.textContent = '10% drop on Mini-Bosses • 20% on Elite Bosses • 24s active decay • 68s CD after decay or death • +1 unit at Lv.6/9/12';
     const grid = document.createElement('div'); grid.className = 'summons-grid';
     SUMMON_ORDER.forEach((sid) => {
       const def = SUMMON_SKILLS[sid], lv = this.engine.summonLevels[sid] ?? 0, owned = lv > 0;
@@ -2759,7 +2759,7 @@ export class GameUI {
     autoBtn.type = 'button';
     autoBtn.className = 'autolink-btn';
     autoBtn.textContent = '✦ Smart Auto-Link Best';
-    autoBtn.title = 'Pools stash + equipped skill gems, prioritizes Perfection Gems, and fills all 3 sockets per equipped skill';
+    autoBtn.title = 'Pools stash + equipped skill gems, prioritizes Perfection Gems, and fills all 4 sockets per equipped skill';
     autoBtn.addEventListener('click', () => {
       this.selectedStashIndices.clear();
       this.engine.autoLinkBestGems();
@@ -2818,7 +2818,7 @@ export class GameUI {
         const slot = this.engine.skillSlots[sid] ?? { id: sid, cooldown: 0, gems: [] };
         const eqIdx = this.engine.equippedSkills.indexOf(sid);
         const prog = this.engine.skillProgress[sid] ?? { level: 1, kills: 0 };
-        const isMax = prog.level >= 15;
+        const isMax = prog.level >= 100;
         const need = isMax ? 1 : this.engine.killsNeededForSkillLevel(prog.level);
         const pct = isMax ? 100 : Math.min(100, Math.round((prog.kills / Math.max(1, need)) * 100));
         const mults = this.engine.getSkillLevelMultipliers(sid);
@@ -2839,7 +2839,7 @@ export class GameUI {
           </div>
           <div class="skill-xp-wrap">
             <div class="skill-xp-bar"><div class="skill-xp-fill ${isMax ? 'max' : ''}" style="width:${pct}%"></div></div>
-            <div class="skill-xp-meta"><span>${isMax ? 'Mastered Lv.15' : `${prog.kills}/${need} kills`}</span><span>${bonusTxt}</span></div>
+            <div class="skill-xp-meta"><span>${isMax ? 'Mastered Lv.100' : `${prog.kills}/${need} kills`}</span><span>${bonusTxt}</span></div>
           </div>
           <div class="skill-card-desc">${def.description}</div>
           <div class="skill-equip-row"></div>

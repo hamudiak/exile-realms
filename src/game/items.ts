@@ -4,6 +4,7 @@ import {
   CurrencyType,
   EquipSlot,
   EquipmentItem,
+  GemProjStyle,
   ItemAffix,
   ItemRarity,
   SkillId,
@@ -400,6 +401,56 @@ export function rollDropGemId(isBossOrChest: boolean): SupportGemId {
     return MASTERY_SUPPORT_GEM_IDS[Math.floor(Math.random() * MASTERY_SUPPORT_GEM_IDS.length)];
   }
   return STANDARD_SUPPORT_GEM_IDS[Math.floor(Math.random() * STANDARD_SUPPORT_GEM_IDS.length)];
+}
+
+export interface GemProjectileVisual {
+  gemStyle: GemProjStyle;
+  color: string;
+  core: string;
+  accent: string;
+}
+
+const GEM_PROJ_VISUALS: Record<SupportGemId, GemProjectileVisual> = {
+  added_fire:     { gemStyle: 'flame',        color: '#ff6a1a', core: '#fff0a6', accent: '#ff2e00' },
+  perf_pyro:      { gemStyle: 'solar_flame',  color: '#ff3d00', core: '#fff7c2', accent: '#facc15' },
+  perf_cataclysm: { gemStyle: 'magma',        color: '#f97316', core: '#fde047', accent: '#b91c1c' },
+  chain:          { gemStyle: 'spark',        color: '#38bdf8', core: '#e0f2fe', accent: '#7dd3fc' },
+  perf_tempest:   { gemStyle: 'spark_arc',    color: '#60a5fa', core: '#f8fafc', accent: '#c084fc' },
+  hypothermia:    { gemStyle: 'frost',        color: '#67e8f9', core: '#ffffff', accent: '#0ea5e9' },
+  perf_glacier:   { gemStyle: 'frost_nova',   color: '#38bdf8', core: '#e0f2fe', accent: '#bae6fd' },
+  perf_venom:     { gemStyle: 'poison',       color: '#4ade80', core: '#ecfccb', accent: '#15803d' },
+  gmp:            { gemStyle: 'gale',         color: '#34d399', core: '#ecfdf5', accent: '#059669' },
+  fork:           { gemStyle: 'prism',        color: '#2dd4bf', core: '#f0fdfa', accent: '#5eead4' },
+  perf_volley:    { gemStyle: 'sparkle_gold', color: '#fde047', core: '#fffbeb', accent: '#f59e0b' },
+  life_leech:     { gemStyle: 'blood',        color: '#f43f5e', core: '#ffe4e6', accent: '#9f1239' },
+  perf_chaos:     { gemStyle: 'void',         color: '#c084fc', core: '#fae8ff', accent: '#6b21a8' },
+  perf_assassin:  { gemStyle: 'shadow',       color: '#e879f9', core: '#fdf4ff', accent: '#581c87' },
+  faster_attacks: { gemStyle: 'sparkle_gold', color: '#facc15', core: '#fefce8', accent: '#eab308' },
+  conc_area:      { gemStyle: 'void',         color: '#d8b4fe', core: '#faf5ff', accent: '#9333ea' },
+  perf_sanctuary: { gemStyle: 'holy',         color: '#4ade80', core: '#dcfce7', accent: '#fef08a' },
+  perf_radiant:   { gemStyle: 'holy',         color: '#fef08a', core: '#ffffff', accent: '#fbbf24' },
+  perf_aegis:     { gemStyle: 'frost',        color: '#22d3ee', core: '#ecfeff', accent: '#0284c7' },
+  perf_aura:      { gemStyle: 'sparkle_gold', color: '#f5d0fe', core: '#ffffff', accent: '#fde68a' },
+  perf_veil:      { gemStyle: 'shadow',       color: '#cbd5e1', core: '#f8fafc', accent: '#64748b' },
+  perf_zone:      { gemStyle: 'prism',        color: '#2dd4bf', core: '#ccfbf1', accent: '#0d9488' },
+  perf_vaal:      { gemStyle: 'solar_flame',  color: '#fb7185', core: '#fef08a', accent: '#dc2626' },
+  perf_omni:      { gemStyle: 'omni',         color: '#facc15', core: '#ffffff', accent: '#38bdf8' }
+};
+
+// Priority picks the most visually expressive linked gem so elemental/mastery styles shine clearly!
+const GEM_STYLE_PRIORITY: SupportGemId[] = [
+  'perf_omni', 'perf_vaal', 'perf_pyro', 'perf_venom', 'perf_tempest', 'perf_glacier',
+  'perf_chaos', 'perf_assassin', 'perf_cataclysm', 'perf_volley', 'perf_radiant', 'perf_sanctuary',
+  'perf_aegis', 'perf_aura', 'perf_veil', 'perf_zone',
+  'added_fire', 'hypothermia', 'chain', 'life_leech', 'fork', 'conc_area', 'gmp', 'faster_attacks'
+];
+
+export function resolveGemProjectileVisual(gems: SupportGemId[]): GemProjectileVisual | null {
+  if (!gems || gems.length === 0) return null;
+  for (const gid of GEM_STYLE_PRIORITY) {
+    if (gems.includes(gid)) return GEM_PROJ_VISUALS[gid];
+  }
+  return GEM_PROJ_VISUALS[gems[0]] ?? null;
 }
 
 const BASES: Record<EquipSlot, { name: string; minLv: number; stat: StatKey; base: number; scale: number; icon: string }[]> = {
