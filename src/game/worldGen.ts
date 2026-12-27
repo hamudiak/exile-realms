@@ -242,11 +242,14 @@ function bakeTerrainChunk(world: WorldMap, cx: number, cy: number): HTMLCanvasEl
     return t === 'road' || t === 'bridge';
   };
 
+  // HD 2x super-sampled (32px per tile) realistic organic terrain & wood chunk baking!
+  const SC = 2;
+  const ts = tileSize * SC;
   const c = document.createElement('canvas');
-  c.width = tw * tileSize;
-  c.height = th * tileSize;
+  c.width = tw * ts;
+  c.height = th * ts;
   const tctx = c.getContext('2d')!;
-  tctx.imageSmoothingEnabled = false;
+  tctx.imageSmoothingEnabled = true;
 
   for (let ly = 0; ly < th; ly++) {
     const ty = ty0 + ly;
@@ -254,84 +257,155 @@ function bakeTerrainChunk(world: WorldMap, cx: number, cy: number): HTMLCanvasEl
       const tx = tx0 + lx;
       const tDef = TERRITORIES[territories[idx(tx, ty)]];
       const tile = tiles[idx(tx, ty)];
-      const px = lx * tileSize;
-      const py = ly * tileSize;
+      const px = lx * ts;
+      const py = ly * ts;
       const nMacro = valueNoise(tx, ty, 6.5, seed + 41);
+      const nMid = valueNoise(tx, ty, 2.8, seed + 97);
 
+      // Base layered organic ground with smooth macro/midtone mottling (zero blocky pixel squares!)
       tctx.fillStyle = tDef.groundColors[0];
-      tctx.fillRect(px, py, tileSize, tileSize);
-      if (nMacro > 0.58) { tctx.fillStyle = tDef.groundColors[1]; tctx.fillRect(px, py, tileSize, tileSize); }
-      else if (nMacro < 0.34) { tctx.fillStyle = tDef.groundColors[2]; tctx.fillRect(px, py, tileSize, tileSize); }
+      tctx.fillRect(px, py, ts, ts);
+      const blotCol = nMacro > 0.56 ? tDef.groundColors[1] : nMacro < 0.36 ? tDef.groundColors[2] : tDef.groundColors[3];
+      tctx.globalAlpha = 0.28 + nMid * 0.32;
+      tctx.fillStyle = blotCol;
+      tctx.beginPath();
+      tctx.ellipse(px + ts * (0.25 + nMid * 0.5), py + ts * (0.25 + nMacro * 0.5), ts * 0.72, ts * 0.62, nMacro * Math.PI, 0, Math.PI * 2);
+      tctx.fill();
+      tctx.globalAlpha = 1;
 
-      for (let s = 0; s < 8; s++) {
-        const sx = px + Math.floor(hash2d(tx * 13 + s, ty * 17 + s, seed + 3) * 14);
-        const sy = py + Math.floor(hash2d(tx * 29 + s, ty * 7 + s, seed + 19) * 14);
-        tctx.fillStyle = s % 4 === 0 ? tDef.groundColors[3] : s % 3 === 0 ? tDef.groundColors[2] : tDef.groundColors[1];
-        tctx.fillRect(sx, sy, 2, s % 3 === 0 ? 2 : 1);
+      // Fine organic soil grain, tiny pebbles & subtle sunlit blades
+      for (let s = 0; s < 14; s++) {
+        const sx = px + hash2d(tx * 13 + s, ty * 17 + s, seed + 3) * (ts - 2);
+        const sy = py + hash2d(tx * 29 + s, ty * 7 + s, seed + 19) * (ts - 2);
+        const sr = 0.8 + hash2d(tx + s * 5, ty + s * 3, seed + 29) * 1.9;
+        tctx.fillStyle = s % 5 === 0 ? tDef.groundColors[3] : s % 3 === 0 ? tDef.groundColors[2] : tDef.groundColors[1];
+        tctx.globalAlpha = 0.26 + (s % 4) * 0.1;
+        tctx.beginPath();
+        tctx.ellipse(sx, sy, sr, sr * 0.72, (s * 0.9), 0, Math.PI * 2);
+        tctx.fill();
       }
+      tctx.globalAlpha = 1;
 
       if (tile === 'road') {
+        // Worn packed dirt / cobble road with soft organic shoulders & gravel specks
         tctx.fillStyle = tDef.roadColor;
-        tctx.fillRect(px, py, tileSize, tileSize);
-        if (!isRoadLike(tx, ty - 1)) { tctx.fillStyle = tDef.roadEdge; tctx.fillRect(px, py, tileSize, 2); }
-        if (!isRoadLike(tx, ty + 1)) { tctx.fillStyle = tDef.roadEdge; tctx.fillRect(px, py + tileSize - 2, tileSize, 2); }
-        if (!isRoadLike(tx - 1, ty)) { tctx.fillStyle = tDef.roadEdge; tctx.fillRect(px, py, 2, tileSize); }
-        if (!isRoadLike(tx + 1, ty)) { tctx.fillStyle = tDef.roadEdge; tctx.fillRect(px + tileSize - 2, py, 2, tileSize); }
-        for (let r = 0; r < 3; r++) {
-          const rx = px + 2 + Math.floor(hash2d(tx * 9 + r, ty * 5 + r, seed + 71) * 12);
-          const ry = py + 2 + Math.floor(hash2d(tx * 3 + r, ty * 11 + r, seed + 73) * 12);
-          tctx.fillStyle = r % 2 === 0 ? tDef.roadEdge : '#b08b63';
-          tctx.globalAlpha = 0.35;
-          tctx.fillRect(rx, ry, 2, 1);
+        tctx.fillRect(px, py, ts, ts);
+        tctx.globalAlpha = 0.22;
+        tctx.fillStyle = '#000';
+        tctx.fillRect(px, py + ts * 0.28, ts, ts * 0.12);
+        tctx.fillRect(px, py + ts * 0.62, ts, ts * 0.12);
+        tctx.globalAlpha = 1;
+        const sh = 4;
+        if (!isRoadLike(tx, ty - 1)) { tctx.fillStyle = tDef.roadEdge; tctx.fillRect(px, py, ts, sh); }
+        if (!isRoadLike(tx, ty + 1)) { tctx.fillStyle = tDef.roadEdge; tctx.fillRect(px, py + ts - sh, ts, sh); }
+        if (!isRoadLike(tx - 1, ty)) { tctx.fillStyle = tDef.roadEdge; tctx.fillRect(px, py, sh, ts); }
+        if (!isRoadLike(tx + 1, ty)) { tctx.fillStyle = tDef.roadEdge; tctx.fillRect(px + ts - sh, py, sh, ts); }
+        for (let r = 0; r < 6; r++) {
+          const rx = px + 3 + hash2d(tx * 9 + r, ty * 5 + r, seed + 71) * (ts - 6);
+          const ry = py + 3 + hash2d(tx * 3 + r, ty * 11 + r, seed + 73) * (ts - 6);
+          tctx.fillStyle = r % 2 === 0 ? tDef.roadEdge : '#cbb18b';
+          tctx.globalAlpha = 0.34;
+          tctx.beginPath();
+          tctx.ellipse(rx, ry, 2.0, 1.3, r, 0, Math.PI * 2);
+          tctx.fill();
+        }
+        tctx.globalAlpha = 1;
+      } else if (tile === 'ruin_floor') {
+        // Carved weathered ashlar flagstones with mortar AO, soft bevels & subtle hairline cracks
+        const rf = tDef.ruinFloor ?? '#5d605d';
+        tctx.fillStyle = '#1f2329';
+        tctx.fillRect(px, py, ts, ts);
+        const cells: [number, number][] = [[2, 2], [17, 2], [2, 17], [17, 17]];
+        cells.forEach(([ox, oy], ci) => {
+          const tone = hash2d(tx + ci * 3, ty + ci * 7, seed + 55);
+          tctx.fillStyle = rf;
+          tctx.fillRect(px + ox, py + oy, 13, 13);
+          tctx.fillStyle = tone > 0.55 ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.14)';
+          tctx.fillRect(px + ox, py + oy, 13, 13);
+          tctx.fillStyle = 'rgba(255,255,255,0.18)';
+          tctx.fillRect(px + ox, py + oy, 12, 1.5);
+          tctx.fillRect(px + ox, py + oy, 1.5, 12);
+          if (tone > 0.72) {
+            tctx.strokeStyle = 'rgba(18,20,24,0.45)';
+            tctx.lineWidth = 0.9;
+            tctx.beginPath();
+            tctx.moveTo(px + ox + 3, py + oy + 2);
+            tctx.lineTo(px + ox + 7, py + oy + 7);
+            tctx.lineTo(px + ox + 10, py + oy + 11);
+            tctx.stroke();
+          }
+        });
+      } else if (tile === 'cliff') {
+        // Layered geological rock strata with sunlit rim & deep fissure shadows
+        tctx.fillStyle = tDef.cliffTop; tctx.fillRect(px, py, ts, 9);
+        tctx.fillStyle = 'rgba(255,255,255,0.14)'; tctx.fillRect(px, py, ts, 2.5);
+        tctx.fillStyle = '#141518'; tctx.fillRect(px, py + 9, ts, 2);
+        const cg = tctx.createLinearGradient(px, py + 11, px, py + ts);
+        cg.addColorStop(0, tDef.cliffFace);
+        cg.addColorStop(1, tDef.cliffDark);
+        tctx.fillStyle = cg; tctx.fillRect(px, py + 11, ts, ts - 11);
+        tctx.strokeStyle = 'rgba(10,12,16,0.42)';
+        tctx.lineWidth = 1.2;
+        for (let cr = 0; cr < 3; cr++) {
+          const cxr = px + 5 + hash2d(tx + cr * 5, ty, seed + 131) * (ts - 10);
+          tctx.beginPath(); tctx.moveTo(cxr, py + 11); tctx.lineTo(cxr + (cr - 1) * 2.5, py + ts - 2); tctx.stroke();
+        }
+      } else if (tile === 'water') {
+        // Smooth deep water/lava with undulating surface reflections & pebbly shoreline banks
+        const wg = tctx.createLinearGradient(px, py, px + ts, py + ts);
+        wg.addColorStop(0, mapDef.waterBase);
+        wg.addColorStop(0.55, mapDef.waterMid);
+        wg.addColorStop(1, mapDef.waterBase);
+        tctx.fillStyle = wg; tctx.fillRect(px, py, ts, ts);
+        tctx.fillStyle = 'rgba(255,255,255,0.08)';
+        tctx.beginPath(); tctx.ellipse(px + 10, py + 12, 8, 2.2, 0.1, 0, Math.PI * 2); tctx.fill();
+        tctx.beginPath(); tctx.ellipse(px + 23, py + 24, 6, 1.8, -0.1, 0, Math.PI * 2); tctx.fill();
+        if (tx > 0 && tiles[idx(tx - 1, ty)] !== 'water' && tiles[idx(tx - 1, ty)] !== 'bridge') {
+          tctx.fillStyle = mapDef.waterBank; tctx.fillRect(px, py, 7, ts);
+          tctx.fillStyle = mapDef.waterFoam; tctx.globalAlpha = 0.72;
+          tctx.fillRect(px + 7, py + (ty % 2) * 8, 2.2, 14);
           tctx.globalAlpha = 1;
         }
-      } else if (tile === 'ruin_floor') {
-        const rf = tDef.ruinFloor ?? '#5d605d';
-        tctx.fillStyle = '#2d3035';
-        tctx.fillRect(px, py, tileSize, tileSize);
-        tctx.fillStyle = rf;
-        tctx.fillRect(px + 1, py + 1, 6, 6);
-        tctx.fillRect(px + 9, py + 1, 6, 6);
-        tctx.fillRect(px + 1, py + 9, 6, 6);
-        tctx.fillRect(px + 9, py + 9, 6, 6);
-        tctx.fillStyle = '#7b7f7c';
-        tctx.fillRect(px + 1, py + 1, 4, 1);
-        tctx.fillRect(px + 9, py + 9, 4, 1);
-      } else if (tile === 'cliff') {
-        tctx.fillStyle = tDef.cliffTop; tctx.fillRect(px, py, tileSize, 5);
-        tctx.fillStyle = '#141518'; tctx.fillRect(px, py + 5, tileSize, 1);
-        tctx.fillStyle = tDef.cliffFace; tctx.fillRect(px, py + 6, tileSize, 7);
-        tctx.fillStyle = tDef.cliffDark; tctx.fillRect(px, py + 12, tileSize, 4);
-      } else if (tile === 'water') {
-        tctx.fillStyle = mapDef.waterBase; tctx.fillRect(px, py, tileSize, tileSize);
-        tctx.fillStyle = mapDef.waterMid; tctx.globalAlpha = 0.45;
-        tctx.fillRect(px + 3, py + 2, 4, 12); tctx.fillRect(px + 10, py, 3, 14);
-        tctx.globalAlpha = 1;
-        if (tx > 0 && tiles[idx(tx - 1, ty)] !== 'water' && tiles[idx(tx - 1, ty)] !== 'bridge') {
-          tctx.fillStyle = mapDef.waterBank; tctx.fillRect(px, py, 4, tileSize);
-          tctx.fillStyle = mapDef.waterFoam; tctx.fillRect(px + 4, py + (ty % 2) * 4, 1, 7);
-        }
         if (tx < width - 1 && tiles[idx(tx + 1, ty)] !== 'water' && tiles[idx(tx + 1, ty)] !== 'bridge') {
-          tctx.fillStyle = mapDef.waterBank; tctx.fillRect(px + tileSize - 4, py, 4, tileSize);
-          tctx.fillStyle = mapDef.waterFoam; tctx.fillRect(px + tileSize - 5, py + ((ty + 1) % 2) * 5, 1, 7);
+          tctx.fillStyle = mapDef.waterBank; tctx.fillRect(px + ts - 7, py, 7, ts);
+          tctx.fillStyle = mapDef.waterFoam; tctx.globalAlpha = 0.72;
+          tctx.fillRect(px + ts - 9.2, py + ((ty + 1) % 2) * 9, 2.2, 14);
+          tctx.globalAlpha = 1;
         }
       } else if (tile === 'bridge') {
-        const plank = mapDef.bridgeStyle === 'iron' ? '#494e59' : mapDef.bridgeStyle === 'frost_wood' ? '#7b6c61' : '#946138';
-        const plankHi = mapDef.bridgeStyle === 'iron' ? '#636a78' : mapDef.bridgeStyle === 'frost_wood' ? '#96867a' : '#b57b4a';
-        const dark = mapDef.bridgeStyle === 'iron' ? '#252830' : '#422816';
-        const rail = mapDef.bridgeStyle === 'iron' ? '#7e8696' : '#c9935b';
-        tctx.fillStyle = dark; tctx.fillRect(px, py, tileSize, tileSize);
-        for (let ox = 1; ox < tileSize; ox += 4) {
-          tctx.fillStyle = plank; tctx.fillRect(px + ox, py + 1, 3, tileSize - 2);
-          tctx.fillStyle = plankHi; tctx.fillRect(px + ox, py + 1, 1, tileSize - 2);
+        // Realistic wood-grain plank bridge with beveled edges, grain fibers, iron nail heads & heavy rails!
+        const plank = mapDef.bridgeStyle === 'iron' ? '#494e59' : mapDef.bridgeStyle === 'frost_wood' ? '#7b6c61' : '#8c5a34';
+        const plankHi = mapDef.bridgeStyle === 'iron' ? '#687080' : mapDef.bridgeStyle === 'frost_wood' ? '#a09184' : '#b8804e';
+        const plankLo = mapDef.bridgeStyle === 'iron' ? '#363a42' : mapDef.bridgeStyle === 'frost_wood' ? '#574c44' : '#5e391f';
+        const dark = mapDef.bridgeStyle === 'iron' ? '#1e2128' : '#331d10';
+        const rail = mapDef.bridgeStyle === 'iron' ? '#8b95a8' : '#c9935b';
+        tctx.fillStyle = dark; tctx.fillRect(px, py, ts, ts);
+        for (let ox = 2; ox < ts; ox += 7.5) {
+          const pw = 6.2;
+          const pg = tctx.createLinearGradient(px + ox, py, px + ox + pw, py);
+          pg.addColorStop(0, plankHi); pg.addColorStop(0.45, plank); pg.addColorStop(1, plankLo);
+          tctx.fillStyle = pg; tctx.fillRect(px + ox, py + 2, pw, ts - 4);
+          // Subtle longitudinal wood-grain fibers
+          tctx.strokeStyle = 'rgba(30,16,8,0.28)';
+          tctx.lineWidth = 0.8;
+          tctx.beginPath();
+          tctx.moveTo(px + ox + 1.8, py + 3); tctx.lineTo(px + ox + 2.2, py + ts - 3);
+          tctx.moveTo(px + ox + 4.3, py + 3); tctx.lineTo(px + ox + 3.9, py + ts - 3);
+          tctx.stroke();
+          // Tiny iron nail heads on both ends of each plank
+          tctx.fillStyle = '#1d2026';
+          tctx.fillRect(px + ox + 1.5, py + 5.5, 1.5, 1.5);
+          tctx.fillRect(px + ox + 3.5, py + ts - 7, 1.5, 1.5);
         }
         if (ty > 0 && tiles[idx(tx, ty - 1)] !== 'bridge') {
-          tctx.fillStyle = dark; tctx.fillRect(px, py, tileSize, 4);
-          tctx.fillStyle = rail; tctx.fillRect(px, py + 1, tileSize, 2);
+          tctx.fillStyle = dark; tctx.fillRect(px, py, ts, 7);
+          tctx.fillStyle = rail; tctx.fillRect(px, py + 2, ts, 3.2);
+          tctx.fillStyle = 'rgba(255,255,255,0.22)'; tctx.fillRect(px, py + 2, ts, 1);
         }
         if (ty < height - 1 && tiles[idx(tx, ty + 1)] !== 'bridge') {
-          tctx.fillStyle = dark; tctx.fillRect(px, py + tileSize - 4, tileSize, 4);
-          tctx.fillStyle = rail; tctx.fillRect(px, py + tileSize - 3, tileSize, 2);
+          tctx.fillStyle = dark; tctx.fillRect(px, py + ts - 7, ts, 7);
+          tctx.fillStyle = rail; tctx.fillRect(px, py + ts - 5.2, ts, 3.2);
+          tctx.fillStyle = 'rgba(255,255,255,0.22)'; tctx.fillRect(px, py + ts - 5.2, ts, 1);
         }
       }
     }
@@ -371,7 +445,7 @@ export function drawWorldTerrain(
         world.terrainChunks.delete(key);
         world.terrainChunks.set(key, chunk);
       }
-      ctx.drawImage(chunk, cx * chunkPx - camX, cy * chunkPx - camY);
+      ctx.drawImage(chunk, cx * chunkPx - camX, cy * chunkPx - camY, chunkPx, chunkPx);
     }
   }
 }

@@ -1,3 +1,4 @@
+import { buildSpookyHdFlaskIcon, buildSpookyHdSkillIcon } from './hdIcons';
 import { SKILLS, SKILL_ORDER } from './skills';
 import { SUMMON_ORDER, SUMMON_SKILLS } from './summons';
 import { CritterKind, EnemyArchetype, PropType, SkillDef, SummonSkillId } from './types';
@@ -1146,11 +1147,12 @@ export class SpriteBank {
     ];
     for (const k of iconKeys) this.icons[k] = buildIcon(k);
 
-    // Ensure ALL 49 active skills have sharp procedural icons
+    // Upgrade Health, Mana & Speed Potion Flasks + ALL Active Skill Bar icons to modern spooky 96x96 HD painted icons!
+    this.icons['flask_life'] = buildSpookyHdFlaskIcon('flask_life');
+    this.icons['flask_mana'] = buildSpookyHdFlaskIcon('flask_mana');
+    this.icons['flask_quick'] = buildSpookyHdFlaskIcon('flask_quick');
     for (const sid of SKILL_ORDER) {
-      if (!this.icons[`skill_${sid}`]) {
-        this.icons[`skill_${sid}`] = buildDynamicSkillIcon(SKILLS[sid]);
-      }
+      this.icons[`skill_${sid}`] = buildSpookyHdSkillIcon(SKILLS[sid]);
     }
     // Ensure ALL 18 summon races have sharp colored jewel icons
     for (const sid of SUMMON_ORDER) {

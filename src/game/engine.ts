@@ -252,6 +252,7 @@ export class GameEngine {
   private pendingResumePos: { mapId: MapId; x: number; y: number; fromVoid: boolean } | null = null;
   private lastAutoSavePosAt = 0;
   private fireGrassBurnTimer = 0;
+  private lastActiveBossId: number | null = null;
   private summonsSyncTimer = 0;
   private hazardSyncTimer = 0;
   private biomeSlowMult = 1;
@@ -8345,6 +8346,10 @@ export class GameEngine {
         }
       }
 
+      const eSpd = Math.hypot(e.vx, e.vy);
+      if (!e.dead && (e.isNightThreat || e.behavior === 'ghost' || !!e.opThreatKind || e.rarity === 'miniboss' || e.rarity === 'elite_boss') && eSpd > 20 && Math.hypot(e.x - this.player.x, e.y - this.player.y) < 165) {
+        this.audio.playChaseTension(SoundEngine.computeSpatial(e.x, e.y, this.player.x, this.player.y, 460) ?? undefined);
+      }
       // Collect compact enemy state tuple for 10 Hz live multiplayer batch sync
       if (shouldSendBatch && enemyBatch.length < 32) {
         const flags =
@@ -8392,7 +8397,12 @@ export class GameEngine {
     }
 
     // Interact prompt
-    // Dynamic Boss Fight Music per map type!
+    // Dynamic Boss Fight Music + cinematic Boss/Elite/Void War Horn on engagement!
+    const curBossId = this.activeBoss ? this.activeBoss.id : null;
+    if (curBossId !== null && curBossId !== this.lastActiveBossId) {
+      this.audio.playBossEngageHorn();
+    }
+    this.lastActiveBossId = curBossId;
     this.audio.setBossMusic(this.activeBoss ? MAPS[this.world.id].bossMusic : null);
 
     this.nearestPrompt = null;
@@ -8651,7 +8661,7 @@ export class GameEngine {
   private render() {
     const ctx = this.ctx;
     const octx = this.octx;
-    ctx.imageSmoothingEnabled = false;
+    ctx.imageSmoothingEnabled = true;
     octx.clearRect(0, 0, this.cssW, this.cssH);
 
     const sx = this.shakeTime > 0 ? Math.round((Math.random() - 0.5) * this.shakeMag * 2) : 0;

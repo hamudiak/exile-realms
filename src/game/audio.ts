@@ -61,7 +61,10 @@ const DRAGON_SFX_URLS: Record<string, string> = {
   inferno_solar_blaze: './sfx/inferno_solar_blaze.mp3',
   inferno_cinder_cataclysm: './sfx/inferno_cinder_cataclysm.mp3',
   nemesis_frost_torrent: './sfx/nemesis_frost_torrent.mp3',
-  nemesis_maelstrom: './sfx/nemesis_maelstrom.mp3'
+  nemesis_maelstrom: './sfx/nemesis_maelstrom.mp3',
+  void_ambience: './sfx/void_ambience.wav',
+  chase_tension: './sfx/chase_tension.wav',
+  boss_war_horn: './sfx/boss_war_horn.wav'
 };
 
 const DRAGON_SFX_MAP: Record<DragonId, [string, string]> = {
@@ -92,6 +95,10 @@ export class SoundEngine {
   private dragonLoading = new Map<string, Promise<AudioBuffer | null>>();
   private activeDragonSfx = new Map<string, { src: AudioBufferSourceNode; gain: GainNode; panner?: StereoPannerNode; stopped: boolean }>();
   private lastRemoteSfxAt = new Map<string, number>();
+  private voidAmbSrc: AudioBufferSourceNode | null = null;
+  private voidAmbGain: GainNode | null = null;
+  private lastChaseSfxAt = 0;
+  private lastBossHornAt = 0;
 
   /** Compute headphone stereo pan (-1 left .. +1 right) & distance gain relative to local player. */
   static computeSpatial(srcX: number, srcY: number, listenerX: number, listenerY: number, maxDist = 780): { pan: number; gain: number } | null {
@@ -382,6 +389,86 @@ export class SoundEngine {
     this.bedFilter.frequency.setTargetAtTime(prof.freq * (1 - this.nightIntensity * 0.22), now, 0.7);
     this.bedFilter.Q.setTargetAtTime(prof.q, now, 0.5);
     this.bedGain.gain.setTargetAtTime(targetVol, now, 0.65);
+
+    // Real seamless spooky stereo Void ambience WAV loop inside Void Sanctum!
+    const wantVoidLoop = this.ambienceId === 'void_celestial' && !this.muted;
+    if (wantVoidLoop) {
+      this.ensureVoidAmbienceLoop();
+      if (this.voidAmbGain) {
+        this.voidAmbGain.gain.setTargetAtTime(this.bossTheme ? 0.22 : 0.42, now, 0.8);
+      }
+    } else if (this.voidAmbGain) {
+      this.voidAmbGain.gain.setTargetAtTime(0.0001, now, 0.6);
+    }
+  }
+
+  private ensureVoidAmbienceLoop() {
+    if (!this.ctx || this.voidAmbSrc) return;
+    const startLoop = (buf: AudioBuffer) => {
+      if (!this.ctx || this.voidAmbSrc) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, this.ctx.currentTime);
+      src.connect(gain);
+      gain.connect(this.ctx.destination);
+      src.start();
+      this.voidAmbSrc = src;
+      this.voidAmbGain = gain;
+      const target = this.ambienceId === 'void_celestial' && !this.muted ? (this.bossTheme ? 0.22 : 0.42) : 0.0001;
+      gain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.8);
+    };
+    const cached = this.dragonBuffers.get('void_ambience');
+    if (cached) startLoop(cached);
+    else void this.loadDragonBuffer('void_ambience').then((b) => { if (b) startLoop(b); });
+  }
+
+  /** Plays scary stereo chase tension sting (heartbeat + bowed metal horror shriek) when a threat closes in. */
+  playChaseTension(spatial?: { pan: number; gain: number }) {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastChaseSfxAt < 8500) return;
+    this.lastChaseSfxAt = nowMs;
+    const play = (buf: AudioBuffer) => {
+      if (!this.ctx || this.muted) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      const g = this.ctx.createGain();
+      const v = spatial ? Math.max(0.18, Math.min(0.65, spatial.gain * 0.62)) : 0.42;
+      g.gain.setValueAtTime(0.0001, this.ctx.currentTime);
+      g.gain.linearRampToValueAtTime(v, this.ctx.currentTime + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.0001, this.ctx.currentTime + buf.duration);
+      src.connect(g);
+      this.connectOutput(g, spatial);
+      src.start();
+    };
+    const cached = this.dragonBuffers.get('chase_tension');
+    if (cached) play(cached);
+    else void this.loadDragonBuffer('chase_tension').then((b) => { if (b) play(b); });
+  }
+
+  /** Plays deep cinematic war horn + sub-bass rumble when fighting any Boss, Elite Boss, Void Boss, or Ultra Boss! */
+  playBossEngageHorn() {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const nowMs = performance.now();
+    if (nowMs - this.lastBossHornAt < 9000) return;
+    this.lastBossHornAt = nowMs;
+    const play = (buf: AudioBuffer) => {
+      if (!this.ctx || this.muted) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, this.ctx.currentTime);
+      g.gain.linearRampToValueAtTime(0.55, this.ctx.currentTime + 0.12);
+      g.gain.exponentialRampToValueAtTime(0.0001, this.ctx.currentTime + buf.duration);
+      src.connect(g);
+      g.connect(this.ctx.destination);
+      src.start();
+    };
+    const cached = this.dragonBuffers.get('boss_war_horn');
+    if (cached) play(cached);
+    else void this.loadDragonBuffer('boss_war_horn').then((b) => { if (b) play(b); });
   }
 
   private triggerSpookyAmbienceCue() {
@@ -721,32 +808,30 @@ export class SoundEngine {
     this.tone(493.88, 739.99, 0.12, 'sine', 0.06, 0, undefined, spatial);
     this.tone(739.99, 1046.5, 0.15, 'sine', 0.05, 0.07, undefined, spatial);
   }
-  playClick() { this.tone(720, 510, 0.04, 'triangle', 0.032); }
+  // Modern, soft, refined UI & notification sounds (gentle harmonic sine chimes, zero harshness!)
+  playClick() { this.tone(587.33, 523.25, 0.036, 'sine', 0.022); }
   playLoot(tier: 'normal' | 'magic' | 'rare' | 'unique' | 'currency' | 'gem' | 'summon') {
     if (tier === 'summon') {
-      this.tone(293.66, 293.66, 0.72, 'triangle', 0.095);
-      this.tone(440, 440, 0.65, 'sine', 0.085, 0.08);
-      this.tone(659.25, 659.25, 0.72, 'sine', 0.085, 0.16);
-      this.tone(880, 880, 0.6, 'sine', 0.045, 0.26);
+      this.tone(392.0, 392.0, 0.52, 'sine', 0.055);
+      this.tone(587.33, 587.33, 0.55, 'sine', 0.05, 0.07);
+      this.tone(783.99, 783.99, 0.62, 'sine', 0.045, 0.14);
     } else if (tier === 'unique') {
-      this.tone(196, 196, 0.78, 'triangle', 0.11);
-      this.tone(587.33, 587.33, 0.62, 'sine', 0.085, 0.06);
-      this.tone(880, 880, 0.85, 'sine', 0.088, 0.14);
-      this.noiseBurst(0.28, 'highpass', 3400, 1600, 0.035, 2.4, 0.1);
+      this.tone(329.63, 329.63, 0.55, 'sine', 0.06);
+      this.tone(493.88, 493.88, 0.58, 'sine', 0.055, 0.08);
+      this.tone(659.25, 659.25, 0.72, 'sine', 0.055, 0.16);
     } else if (tier === 'rare') {
-      this.tone(523.25, 523.25, 0.32, 'triangle', 0.078);
-      this.tone(783.99, 783.99, 0.4, 'sine', 0.068, 0.06);
+      this.tone(523.25, 523.25, 0.28, 'sine', 0.048);
+      this.tone(659.25, 659.25, 0.36, 'sine', 0.042, 0.06);
     } else if (tier === 'currency' || tier === 'gem') {
-      this.tone(659.25, 659.25, 0.24, 'sine', 0.058);
-      this.tone(987.77, 987.77, 0.28, 'sine', 0.048, 0.05);
-    } else if (tier === 'magic') this.tone(520, 620, 0.12, 'sine', 0.042);
+      this.tone(659.25, 659.25, 0.20, 'sine', 0.038);
+      this.tone(880.0, 880.0, 0.24, 'sine', 0.032, 0.05);
+    } else if (tier === 'magic') this.tone(493.88, 587.33, 0.11, 'sine', 0.028);
   }
   playLevelUp() {
-    this.tone(293.66, 293.66, 0.32, 'triangle', 0.09, 0);
-    this.tone(440, 440, 0.36, 'triangle', 0.09, 0.1);
-    this.tone(587.33, 587.33, 0.48, 'sine', 0.09, 0.2);
-    this.tone(880, 880, 0.68, 'sine', 0.092, 0.32);
-    this.noiseBurst(0.35, 'highpass', 3000, 1400, 0.032, 2.2, 0.28);
+    this.tone(392.0, 392.0, 0.32, 'sine', 0.055, 0);
+    this.tone(493.88, 493.88, 0.36, 'sine', 0.052, 0.09);
+    this.tone(587.33, 587.33, 0.44, 'sine', 0.055, 0.18);
+    this.tone(783.99, 783.99, 0.62, 'sine', 0.052, 0.27);
   }
   playBossRoar(spatial?: { pan: number; gain: number }) {
     this.noiseBurst(0.68, 'lowpass', 580, 96, 0.115, 1.6, 0, spatial);
