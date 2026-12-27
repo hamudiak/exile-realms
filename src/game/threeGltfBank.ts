@@ -306,8 +306,9 @@ export class ThreeGltfBank {
     };
   }
 
-  setAnimState(inst: GltfInstance, state: 'idle' | 'move' | 'attack', dt: number) {
+  setAnimState(inst: GltfInstance, state: 'idle' | 'move' | 'attack', dt: number, timeScale?: number) {
     if (!inst.mixer) return;
+    const scale = Math.max(0.35, Math.min(2.8, timeScale ?? (state === 'move' ? 1.15 : 1.0)));
     if (inst.activeState !== state) {
       const target =
         state === 'attack'
@@ -323,13 +324,21 @@ export class ThreeGltfBank {
           : inst.idleAction;
       if (target && target !== prev) {
         target.reset();
-        target.setEffectiveTimeScale(state === 'move' ? 1.15 : 1.0);
+        target.setEffectiveTimeScale(scale);
         target.setEffectiveWeight(1);
         target.fadeIn(0.14);
         target.play();
         if (prev) prev.fadeOut(0.14);
       }
       inst.activeState = state;
+    } else {
+      const cur =
+        inst.activeState === 'attack'
+          ? inst.attackAction
+          : inst.activeState === 'move'
+          ? inst.moveAction
+          : inst.idleAction;
+      if (cur) cur.setEffectiveTimeScale(scale);
     }
     inst.mixer.update(Math.min(0.08, Math.max(0, dt)));
   }

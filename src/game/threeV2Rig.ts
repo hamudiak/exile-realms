@@ -463,23 +463,32 @@ export class ThreeV2AssetLoader {
     }
   }
 
-  updateAnim(inst: V2RigInstance, state: V2AnimState, dt: number) {
+  updateAnim(inst: V2RigInstance, state: V2AnimState, dt: number, timeScale = 1.0) {
     if (!inst.mixer) return;
+    const clampedScale = Math.max(0.35, Math.min(2.8, timeScale));
     if (inst.activeState !== state) {
       const next =
         inst.actions[state] ??
         (state === 'run' ? inst.actions.walk : undefined) ??
+        (state === 'walk' ? inst.actions.run : undefined) ??
         (state === 'attack_2' ? inst.actions.attack_1 : undefined) ??
         inst.actions.idle;
       const prev = inst.activeState ? inst.actions[inst.activeState] : undefined;
       if (next && next !== prev) {
         next.reset();
         next.setEffectiveWeight(1);
-        next.fadeIn(state === 'hit' || state === 'death' ? 0.06 : 0.14);
+        next.setEffectiveTimeScale(clampedScale);
+        next.fadeIn(state === 'hit' || state === 'death' ? 0.06 : 0.16);
         next.play();
-        if (prev) prev.fadeOut(0.14);
+        if (prev) prev.fadeOut(0.16);
       }
       inst.activeState = state;
+    } else if (inst.activeState) {
+      const cur =
+        inst.actions[inst.activeState] ??
+        (inst.activeState === 'run' ? inst.actions.walk : undefined) ??
+        (inst.activeState === 'walk' ? inst.actions.run : undefined);
+      if (cur) cur.setEffectiveTimeScale(clampedScale);
     }
     inst.mixer.update(Math.min(0.08, Math.max(0, dt)));
   }

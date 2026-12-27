@@ -1247,12 +1247,24 @@ export class NetManager {
         this.remoteSummons.delete(id);
         continue;
       }
-      p.x += (p.targetX - p.x) * Math.min(1, dt * 10);
-      p.y += (p.targetY - p.y) * Math.min(1, dt * 10);
-      if (p.moving && p.moveAngle === undefined && Math.hypot(p.targetX - p.x, p.targetY - p.y) > 1) {
-        p.moveAngle = Math.atan2(p.targetY - p.y, p.targetX - p.x);
+      const prevX = p.x;
+      const prevY = p.y;
+      const lerpAlpha = Math.min(1, dt * 11.5);
+      p.x += (p.targetX - p.x) * lerpAlpha;
+      p.y += (p.targetY - p.y) * lerpAlpha;
+      const stepX = p.x - prevX;
+      const stepY = p.y - prevY;
+      const instSpeed = dt > 0.0001 ? Math.hypot(stepX, stepY) / dt : 0;
+      p.actualSpeed = (p.actualSpeed ?? 0) + (Math.min(340, instSpeed) - (p.actualSpeed ?? 0)) * Math.min(1, dt * 14);
+      if (instSpeed > 6 && p.actualSpeed > 4) {
+        if (p.moveAngle === undefined) p.moveAngle = Math.atan2(stepY, stepX);
+        else {
+          const want = Math.atan2(stepY, stepX);
+          const diff = Math.atan2(Math.sin(want - p.moveAngle), Math.cos(want - p.moveAngle));
+          p.moveAngle += diff * Math.min(1, dt * 12);
+        }
       }
-      if (p.moving) p.anim += dt * 10;
+      if ((p.actualSpeed ?? 0) > 5) p.anim += ((p.actualSpeed ?? 0) / 84) * dt * 11;
       else p.anim = 0;
       p.hitFlash = Math.max(0, p.hitFlash - dt);
       p.dragonTailWhip = Math.max(0, (p.dragonTailWhip ?? 0) - dt);

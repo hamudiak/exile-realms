@@ -1102,15 +1102,17 @@ export class ThreeEnemyRenderer {
       rig.body.rotation.y = mc.yaw;
       if (rig.disguiseGroup) rig.disguiseGroup.rotation.y = mc.yaw;
 
-      const moving = stepDist > 0.06 || Math.hypot(e.vx, e.vy) > 4;
+      const actualSpeed = dt > 0.0001 && stepDist < 90 ? Math.min(300, stepDist / dt) : Math.hypot(e.vx, e.vy);
+      const moving = actualSpeed > 3.5;
       const stride = moving ? Math.sin(e.animTimer * 2.1) : 0;
       const breath = Math.sin(time * 3.1 + e.id) * 0.04;
       const atk = e.attackAnim ?? 0;
       const spc = e.specialAnim ?? 0;
 
       rig.body.scale.set(1 - breath * 0.35, 1 + breath, 1 - breath * 0.35);
+      // Only add procedural step bounce on non-skinned fallback meshes & floating ghosts/slimes
       rig.body.position.y =
-        Math.abs(stride) * (rig.spec.family === 'slime' ? 2.4 : 1.0) +
+        (!rig.v2Rig && !rig.gltf ? Math.abs(stride) * (rig.spec.family === 'slime' ? 2.4 : 1.0) : 0) +
         (spc > 0 ? Math.sin(spc * Math.PI) * 5.2 : 0) +
         (rig.spec.family === 'ghost' ? Math.sin(time * 3.8 + e.id) * 2.2 : 0);
       rig.body.rotation.x = atk > 0 ? Math.sin(atk * Math.PI) * 0.24 : e.hitFlash > 0 ? -0.22 : 0;
@@ -1132,16 +1134,25 @@ export class ThreeEnemyRenderer {
             ? 'attack_1'
             : e.hitFlash > 0
             ? 'hit'
-            : moving
-            ? (e.rarity === 'normal' ? 'walk' : 'run')
-            : 'idle';
-        this.v2Loader.updateAnim(rig.v2Rig, v2State, dt);
+            : !moving
+            ? 'idle'
+            : actualSpeed < 64
+            ? 'walk'
+            : 'run';
+        const v2Scale =
+          v2State === 'walk'
+            ? Math.max(0.5, Math.min(1.65, actualSpeed / 44))
+            : v2State === 'run'
+            ? Math.max(0.85, Math.min(2.4, actualSpeed / 70))
+            : 1.0;
+        this.v2Loader.updateAnim(rig.v2Rig, v2State, dt, v2Scale);
       } else if (rig.gltf?.mixer && !isDisguised) {
         const st = atk > 0.05 || spc > 0.05 ? 'attack' : moving ? 'move' : 'idle';
-        this.gltfBank.setAnimState(rig.gltf, st, dt);
+        const mScale = st === 'move' ? Math.max(0.55, Math.min(2.4, actualSpeed / 52)) : 1.0;
+        this.gltfBank.setAnimState(rig.gltf, st, dt, mScale);
       }
       if (rig.disguiseGltf?.mixer && isDisguised) {
-        this.gltfBank.setAnimState(rig.disguiseGltf, moving ? 'move' : 'idle', dt);
+        this.gltfBank.setAnimState(rig.disguiseGltf, moving ? 'move' : 'idle', dt, moving ? Math.max(0.6, Math.min(2.2, actualSpeed / 48)) : 1.0);
       }
 
       if (!rig.gltf && !rig.v2Rig) {

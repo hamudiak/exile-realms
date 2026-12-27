@@ -312,6 +312,7 @@ export class GameEngine {
   isMounted = false;
   playerMoveAngle = 0;
   playerFaceLeft = false;
+  playerGroundSpeed = 0;
   dragonSkillCooldowns: [number, number] = [0, 0];
   dragonBreathState: { active: boolean; remaining: number; maxDur: number; tickTimer: number; angle: number; dragonId: DragonId } | null = null;
   dragonTailWhipTimer = 0;
@@ -6512,13 +6513,16 @@ export class GameEngine {
       if (this.serverPortalFx.timer <= 0) this.serverPortalFx = null;
     }
 
-    // Player movement with dust & smooth directional facing (disabled while any GUI is open)
+    // Real-physics player movement: smooth momentum acceleration/braking, wall-slide true speed & synced gait cadence
     if (this.isGuiUntargetable || this.serverSwitching) {
       this.player.vx = 0; this.player.vy = 0; this.player.anim = 0;
+      this.playerGroundSpeed = 0;
     } else if (this.player.dashTimer > 0) {
       this.player.dashTimer -= dt;
+      const px0 = this.player.x, py0 = this.player.y;
       const res = this.resolveSolidMove(this.player.x, this.player.y, this.player.dashVx * dt, this.player.dashVy * dt, 5, this.isMounted);
       this.player.x = res.x; this.player.y = res.y;
+      this.playerGroundSpeed = dt > 0.0001 ? Math.hypot(res.x - px0, res.y - py0) / dt : 0;
       if (Math.hypot(this.player.dashVx, this.player.dashVy) > 2) {
         this.playerMoveAngle = Math.atan2(this.player.dashVy, this.player.dashVx);
         if (Math.abs(this.player.dashVx) > 2) this.playerFaceLeft = this.player.dashVx < 0;
@@ -6531,27 +6535,74 @@ export class GameEngine {
       if (this.keys.has('a') || this.keys.has('arrowleft')) mx -= 1;
       if (this.keys.has('d') || this.keys.has('arrowright')) mx += 1;
       if (this.playerDebuffs.dizziness > 0) { mx = -mx; my = -my; }
-      if (mx !== 0 || my !== 0) {
+      const hasInput = mx !== 0 || my !== 0;
+      if (hasInput) {
         const len = Math.hypot(mx, my); mx /= len; my /= len;
-        this.playerMoveAngle = Math.atan2(my, mx);
-        if (Math.abs(mx) > 0.08) this.playerFaceLeft = mx < 0;
         const slowMult = this.playerDebuffs.slowness > 0 ? 0.5 : 1;
         const flyMult = this.isMounted ? 1.5 * (1 + this.stats.mountSpeed / 100) : 1;
-        const speed = 84 * slowMult * this.biomeSlowMult * flyMult * (1 + this.stats.moveSpeed / 100 + (this.hasBuff('quicksilver') ? 0.38 : 0) + (this.hasBuff('haste') ? 0.25 : 0) + (this.hasBuff('chrono') ? 0.35 : 0) + (this.hasBuff('runic_overdrive') ? 0.25 : 0) + (this.hasBuff('speed_aura') ? 0.45 : 0) + (this.hasBuff('chorus_aura') ? 0.3 : 0) + (this.hasBuff('sanctuary_blessing') ? 0.3 : 0) + (this.hasBuff('invis') ? 0.3 : 0));
-        this.player.vx = mx * speed; this.player.vy = my * speed;
+        const maxSpeed = 84 * slowMult * this.biomeSlowMult * flyMult * (1 + this.stats.moveSpeed / 100 + (this.hasBuff('quicksilver') ? 0.38 : 0) + (this.hasBuff('haste') ? 0.25 : 0) + (this.hasBuff('chrono') ? 0.35 : 0) + (this.hasBuff('runic_overdrive') ? 0.25 : 0) + (this.hasBuff('speed_aura') ? 0.45 : 0) + (this.hasBuff('chorus_aura') ? 0.3 : 0) + (this.hasBuff('sanctuary_blessing') ? 0.3 : 0) + (this.hasBuff('invis') ? 0.3 : 0));
+        const targetVx = mx * maxSpeed;
+        const targetVy = my * maxSpeed;
+        // Snappier reversal when changing direction so controls stay crisp yet physically weighty
+        const reversing = this.player.vx * targetVx + this.player.vy * targetVy < 0;
+        const accel = this.isMounted ? 8.5 : (reversing ? 19.0 : 14.0);
+        const alpha = Math.min(1, dt * accel);
+        this.player.vx += (targetVx - this.player.vx) * alpha;
+        this.player.vy += (targetVy - this.player.vy) * alpha;
+      } else {
+        // Natural ground friction / braking deceleration
+        const decel = this.isMounted ? 6.5 : 16.0;
+        const damp = Math.max(0, 1 - dt * decel);
+        this.player.vx *= damp;
+        this.player.vy *= damp;
+        if (Math.hypot(this.player.vx, this.player.vy) < 1.8) {
+          this.player.vx = 0; this.player.vy = 0;
+        }
+      }
+
+      const velMag = Math.hypot(this.player.vx, this.player.vy);
+      if (velMag > 0.5) {
+        const px0 = this.player.x, py0 = this.player.y;
         const res = this.resolveSolidMove(this.player.x, this.player.y, this.player.vx * dt, this.player.vy * dt, 5, this.isMounted);
         this.player.x = res.x; this.player.y = res.y;
-        this.player.anim += dt * 11;
-        if (Math.abs(mx) > Math.abs(my)) this.player.facing = mx < 0 ? 1 : 2;
-        else this.player.facing = my < 0 ? 3 : 0;
-        this.player.stepDustTimer -= dt;
-        if (this.player.stepDustTimer <= 0) {
-          this.player.stepDustTimer = 0.22;
-          this.particles.push({ x: this.player.x + (Math.random() - 0.5) * 6, y: this.player.y, vx: -mx * 10, vy: -4, size: 2, color: 'rgba(210,198,175,0.65)', life: 0.35, maxLife: 0.35 });
+        const movedDist = Math.hypot(res.x - px0, res.y - py0);
+        const actualSpeed = dt > 0.0001 ? movedDist / dt : 0;
+        this.playerGroundSpeed = actualSpeed;
+        // Face actual travel direction (or input direction while pressed against thin edge)
+        const dirX = movedDist > 0.08 ? res.x - px0 : (hasInput ? mx : this.player.vx);
+        const dirY = movedDist > 0.08 ? res.y - py0 : (hasInput ? my : this.player.vy);
+        if (Math.hypot(dirX, dirY) > 0.01) {
+          this.playerMoveAngle = Math.atan2(dirY, dirX);
+          if (Math.abs(dirX) > 0.05) this.playerFaceLeft = dirX < 0;
+          if (Math.abs(dirX) > Math.abs(dirY)) this.player.facing = dirX < 0 ? 1 : 2;
+          else this.player.facing = dirY < 0 ? 3 : 0;
         }
-        this.revealFog();
+        // Sync stride animation & footstep dust strictly to true ground speed (zero wall-moonwalking!)
+        if (actualSpeed > 4) {
+          this.player.anim += (actualSpeed / 84) * dt * 11;
+          this.player.stepDustTimer -= dt;
+          if (this.player.stepDustTimer <= 0 && !this.isMounted) {
+            this.player.stepDustTimer = Math.max(0.08, Math.min(0.42, 0.22 * (84 / Math.max(24, actualSpeed))));
+            const nx = -Math.cos(this.playerMoveAngle);
+            const ny = -Math.sin(this.playerMoveAngle);
+            this.particles.push({
+              x: this.player.x + (Math.random() - 0.5) * 6,
+              y: this.player.y,
+              vx: nx * Math.min(28, actualSpeed * 0.14),
+              vy: ny * Math.min(18, actualSpeed * 0.08) - 4,
+              size: 2,
+              color: 'rgba(210,198,175,0.65)',
+              life: 0.35,
+              maxLife: 0.35
+            });
+          }
+          this.revealFog();
+        } else {
+          this.player.anim = 0;
+        }
       } else {
-        this.player.vx = 0; this.player.vy = 0; this.player.anim = 0;
+        this.playerGroundSpeed = 0;
+        this.player.anim = 0;
       }
     }
 
@@ -8247,7 +8298,8 @@ export class GameEngine {
             x: rp.x,
             y: rp.y,
             angle: rp.moveAngle ?? fallbackAng,
-            moving: rp.moving,
+            moving: (rp.actualSpeed ?? (rp.moving ? 84 : 0)) > 4,
+            speed: rp.actualSpeed ?? (rp.moving ? 84 : 0),
             anim: rp.anim,
             characterClass: rp.characterClass ?? 'damage_dealer',
             cloakColor: rp.teamColor || (rp.characterClass === 'support' ? '#38bdf8' : '#d93848'),
@@ -8294,7 +8346,7 @@ export class GameEngine {
           scaleY
         });
       } else if (!this.dead) {
-        const moving = Math.hypot(this.player.vx, this.player.vy) > 5;
+        const moving = this.playerGroundSpeed > 4;
         let opacity = this.hasBuff('invis') ? 0.34 : this.isGuiUntargetable ? 0.72 : 1;
         let scaleX = 1;
         let scaleY = 1;
@@ -8316,6 +8368,7 @@ export class GameEngine {
           y: this.player.y + 2,
           angle: this.playerMoveAngle,
           moving,
+          speed: this.playerGroundSpeed,
           anim: this.player.anim,
           characterClass: this.characterClass,
           cloakColor: this.net.teamColor || (this.characterClass === 'support' ? '#38bdf8' : '#d93848'),

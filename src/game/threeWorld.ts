@@ -30,6 +30,7 @@ export interface HeroRenderEntry {
   y: number;
   angle: number;
   moving: boolean;
+  speed?: number;
   anim: number;
   characterClass: CharacterClass;
   cloakColor: string;
@@ -1250,7 +1251,8 @@ export class ThreeWorldManager {
         o.animA.scale.set(1, br, 1);
         o.animA.rotation.x = grazePitch;
         if (o.gltf?.mixer) {
-          this.gltfBank.setAnimState(o.gltf, isMoving ? 'move' : 'idle', dt);
+          const cSpd = Math.hypot(c.vx, c.vy);
+          this.gltfBank.setAnimState(o.gltf, isMoving ? 'move' : 'idle', dt, isMoving ? Math.max(0.65, Math.min(2.2, cSpd / 28)) : 1.0);
         }
       }
     }
@@ -1275,9 +1277,17 @@ export class ThreeWorldManager {
       hy.x = h.x;
       hy.y = h.y;
 
+      const spd = h.speed ?? (h.moving ? 84 : 0);
+      const isActuallyMoving = spd > 4;
       if (o.animA) {
+        o.animA.rotation.order = 'YXZ';
         o.animA.rotation.y = hy.yaw;
-        const bob = h.moving && !o.gltf?.mixer && !o.v2Rig?.mixer ? Math.abs(Math.sin(h.anim * 2.2)) * 1.6 : 0;
+        // Real speed-scaled forward momentum lean & subtle turn banking!
+        const targetPitch = isActuallyMoving ? Math.min(0.20, spd / 720) : 0;
+        const targetBank = isActuallyMoving ? Math.max(-0.14, Math.min(0.14, -diff * 0.28)) : 0;
+        o.animA.rotation.x += (targetPitch - o.animA.rotation.x) * Math.min(1, dt * 12);
+        o.animA.rotation.z += (targetBank - o.animA.rotation.z) * Math.min(1, dt * 12);
+        const bob = isActuallyMoving && !o.gltf?.mixer && !o.v2Rig?.mixer ? Math.abs(Math.sin(h.anim * 2.2)) * 1.6 : 0;
         o.animA.position.y = bob;
         o.animA.scale.set(h.scaleX ?? 1, h.scaleY ?? 1, 1);
       }
@@ -1287,11 +1297,27 @@ export class ThreeWorldManager {
           void this.v2Loader.applySkin(o.v2Rig, o.v2Spec, nextSkin);
         }
         this.v2Loader.setLodLevel(o.v2Rig, mobileMode && h.id !== 'local_player' ? 1 : 0);
-        const v2State = h.recoil && h.recoil > 0.05 ? 'attack_1' : h.moving ? 'run' : 'idle';
-        this.v2Loader.updateAnim(o.v2Rig, v2State, dt);
+        const v2State =
+          h.recoil && h.recoil > 0.05
+            ? 'attack_1'
+            : !isActuallyMoving
+            ? 'idle'
+            : spd < 105
+            ? 'walk'
+            : 'run';
+        const v2Scale =
+          v2State === 'attack_1'
+            ? 1.25
+            : v2State === 'walk'
+            ? Math.max(0.52, Math.min(1.58, spd / 62))
+            : v2State === 'run'
+            ? Math.max(0.95, Math.min(2.65, spd / 86))
+            : 1.0;
+        this.v2Loader.updateAnim(o.v2Rig, v2State, dt, v2Scale);
       } else if (o.gltf?.mixer) {
-        const animState = h.recoil && h.recoil > 0.05 ? 'attack' : h.moving ? 'move' : 'idle';
-        this.gltfBank.setAnimState(o.gltf, animState, dt);
+        const animState = h.recoil && h.recoil > 0.05 ? 'attack' : isActuallyMoving ? 'move' : 'idle';
+        const moveScale = isActuallyMoving ? Math.max(0.55, Math.min(2.5, spd / 72)) : 1.0;
+        this.gltfBank.setAnimState(o.gltf, animState, dt, animState === 'attack' ? 1.25 : moveScale);
       }
       if (o.animB) {
         // Floating Support crystal crest

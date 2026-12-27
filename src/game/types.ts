@@ -847,6 +847,7 @@ export interface RemotePlayer {
   targetY: number;
   facing: number;
   moving: boolean;
+  actualSpeed?: number;
   hp: number;
   maxHp: number;
   mana?: number;
