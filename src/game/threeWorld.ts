@@ -968,9 +968,9 @@ export class ThreeWorldManager {
       fallbackGroup: fb,
       gltfParent: body,
       gltfSpec: heroGltf,
-      v2Spec: !isSup && V2_VERTICAL_SLICE_SPECS.player_damage_dealer.enabled
-        ? V2_VERTICAL_SLICE_SPECS.player_damage_dealer
-        : undefined,
+      v2Spec: isSup
+        ? V2_VERTICAL_SLICE_SPECS.player_support
+        : V2_VERTICAL_SLICE_SPECS.player_damage_dealer,
       animA: body,
       animB: supportHalo,
       legs,

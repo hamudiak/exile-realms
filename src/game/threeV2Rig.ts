@@ -39,7 +39,7 @@ export interface V2PbrMapPaths {
 }
 
 export interface V2UnitSpec {
-  id: 'player_damage_dealer' | 'barrow_skeleton';
+  id: 'player_damage_dealer' | 'player_support' | 'barrow_skeleton';
   enabled: boolean;
   lodPaths: {
     lod0: string;
@@ -60,6 +60,18 @@ export const V2_VERTICAL_SLICE_SPECS: Record<V2UnitSpec['id'], V2UnitSpec> = {
       lod0: 'v2/player/player_damage_dealer_lod0.glb',
       lod1: 'v2/player/player_damage_dealer_lod1.glb',
       lod2: 'v2/player/player_damage_dealer_lod2.glb'
+    },
+    targetHeight: 24.5,
+    yawOffset: 0,
+    skinMaps: {}
+  },
+  player_support: {
+    id: 'player_support',
+    enabled: true,
+    lodPaths: {
+      lod0: 'v2/player/player_support_lod0.glb',
+      lod1: 'v2/player/player_support_lod1.glb',
+      lod2: 'v2/player/player_support_lod2.glb'
     },
     targetHeight: 24.5,
     yawOffset: 0,
@@ -362,7 +374,7 @@ export class ThreeV2AssetLoader {
       activeSkin: initialSkin
     };
 
-    if (spec.id === 'player_damage_dealer') {
+    if (spec.id === 'player_damage_dealer' || spec.id === 'player_support') {
       this.setEquippedSlots(inst, DEFAULT_PLAYER_EQUIP);
     }
     this.setLodLevel(inst, 0);
@@ -447,8 +459,8 @@ export class ThreeV2AssetLoader {
           mat.color.setHex(tier === 'legendary' ? 0x5c3e33 : tier === 'rare' ? 0x7b96ad : inst.baseColors[i]);
           mat.metalness = tier === 'common' ? inst.baseMetalness[i] : 0.78;
         }
-      } else if (spec.id === 'player_damage_dealer') {
-        if (name.includes('Mat_DarkSteel')) {
+      } else if (spec.id === 'player_damage_dealer' || spec.id === 'player_support') {
+        if (name.includes('Mat_DarkSteel') || name.includes('Mat_SupportSteel')) {
           mat.color.setHex(tier === 'legendary' ? 0xe5c47a : tier === 'rare' ? 0x8fb8e6 : inst.baseColors[i]);
           mat.emissive.setHex(tier === 'legendary' ? 0x70450a : 0x000000);
           mat.emissiveIntensity = tier === 'legendary' ? 0.25 : 0;
@@ -458,6 +470,8 @@ export class ThreeV2AssetLoader {
           mat.roughness = tier === 'legendary' ? 0.25 : tier === 'rare' ? 0.30 : inst.baseRoughness[i];
         } else if (name.includes('Mat_CrimsonWool')) {
           mat.color.setHex(tier === 'legendary' ? 0x9f1724 : tier === 'rare' ? 0x355c8e : inst.baseColors[i]);
+        } else if (name.includes('Mat_SupportCloak')) {
+          mat.color.setHex(tier === 'legendary' ? 0xd9a441 : tier === 'rare' ? 0x38bdf8 : inst.baseColors[i]);
         }
       }
     }

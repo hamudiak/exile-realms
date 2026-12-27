@@ -352,6 +352,7 @@ export class ThreeEnemyRenderer {
     ]);
     this.v2Loader = new ThreeV2AssetLoader();
     this.v2Loader.preload(V2_VERTICAL_SLICE_SPECS.player_damage_dealer);
+    this.v2Loader.preload(V2_VERTICAL_SLICE_SPECS.player_support);
     this.v2Loader.preload(V2_VERTICAL_SLICE_SPECS.barrow_skeleton);
     this.dragonManager = new ThreeDragonManager(this.scene);
     this.worldManager = new ThreeWorldManager(this.scene, this.pbrLib, this.gltfBank, this.v2Loader);
