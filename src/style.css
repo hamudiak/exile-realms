@@ -226,6 +226,349 @@ html, body {
 .hb-key { position: absolute; bottom: -4px; right: -2px; font-size: 8.5px; font-weight: 700; background: #141926; border: 1px solid var(--border-brass); border-radius: 3px; padding: 0 3px; }
 .hb-badge { position: absolute; top: -5px; left: -5px; min-width: 16px; height: 16px; border-radius: 999px; background: #dc2626; border: 1px solid #fecaca; font-size: 9.5px; font-weight: 700; display: flex; align-items: center; justify-content: center; padding: 0 3px; }
 
+/* ============ PUBG-Style Voice Chat UI (Exile Realms Dark-Fantasy Theme) ============ */
+.minimap-voice-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+#voice-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: auto;
+}
+.voice-fab {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: rgba(14, 18, 28, 0.9);
+  border: 1.5px solid rgba(168, 134, 76, 0.55);
+  color: #e2e8f0;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+  transition: transform 0.12s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  padding: 0;
+}
+.voice-fab:hover { transform: scale(1.06); }
+.voice-fab .vc-ico { width: 17px; height: 17px; display: block; }
+.voice-fab .vc-lbl {
+  font-size: 7.5px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  line-height: 1;
+  margin-top: 1px;
+  color: #cbd5e1;
+}
+.voice-fab.mode-all {
+  border-color: #eab308;
+  color: #fef08a;
+  box-shadow: 0 0 10px rgba(234, 179, 8, 0.28), 0 4px 12px rgba(0, 0, 0, 0.55);
+}
+.voice-fab.mode-all .vc-lbl { color: #fde047; }
+.voice-fab.mode-team {
+  border-color: #22c55e;
+  color: #bbf7d0;
+  box-shadow: 0 0 10px rgba(34, 197, 94, 0.3), 0 4px 12px rgba(0, 0, 0, 0.55);
+}
+.voice-fab.mode-team .vc-lbl { color: #86efac; }
+.voice-fab.mode-off {
+  border-color: rgba(239, 68, 68, 0.65);
+  color: #cbd5e1;
+}
+.voice-fab.mode-off .vc-lbl { color: #fca5a5; }
+.voice-fab.panel-open { transform: scale(1.06); background: rgba(28, 34, 52, 0.96); }
+.voice-fab.speaking-pulse {
+  animation: vcSpeakPulse 0.65s ease-in-out infinite alternate;
+}
+@keyframes vcSpeakPulse {
+  from { box-shadow: 0 0 8px rgba(74, 222, 128, 0.45); }
+  to { box-shadow: 0 0 18px rgba(250, 204, 21, 0.85), 0 0 24px rgba(74, 222, 128, 0.5); }
+}
+.vc-sub-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 8.5px;
+  font-weight: 900;
+  border: 1px solid #0b0e16;
+}
+.vc-sub-badge.team { background: #16a34a; color: #fff; }
+.vc-sub-badge.off { background: #dc2626; color: #fff; }
+
+/* PUBG-style Floating Mixer Panel */
+#voice-panel, #voice-mic-panel {
+  width: 248px;
+  background: linear-gradient(180deg, rgba(16, 20, 32, 0.95), rgba(10, 13, 22, 0.96));
+  border: 1.5px solid var(--border-gold);
+  border-radius: 10px;
+  padding: 10px 10px 9px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.78), 0 0 18px rgba(212, 168, 76, 0.14);
+  backdrop-filter: blur(8px);
+  pointer-events: auto;
+}
+#voice-mic-panel { width: 224px; }
+
+.vp-modes {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-around;
+  gap: 8px;
+}
+.vp-mode-btn {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+  color: #cbd5e1;
+}
+.vp-circle {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgba(24, 30, 44, 0.85);
+  border: 2px solid rgba(100, 116, 139, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+.vp-circle svg { width: 22px; height: 22px; display: block; color: #e2e8f0; }
+.vp-badge {
+  position: absolute;
+  bottom: -2px;
+  right: -2px;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  font-weight: 900;
+  border: 1.5px solid #0e121c;
+}
+.vp-badge.team { background: #16a34a; color: #ecfdf5; }
+.vp-badge.off { background: #dc2626; color: #fff; }
+.vp-mode-lbl { font-size: 11px; font-weight: 700; color: #cbd5e1; }
+.vp-mode-btn.active[data-hear="all"] .vp-circle,
+.vp-mode-btn.active[data-speak="all"] .vp-circle {
+  border-color: #eab308;
+  background: rgba(74, 58, 18, 0.72);
+  box-shadow: 0 0 14px rgba(234, 179, 8, 0.4);
+}
+.vp-mode-btn.active[data-hear="all"] .vp-mode-lbl,
+.vp-mode-btn.active[data-speak="all"] .vp-mode-lbl { color: #fef08a; }
+.vp-mode-btn.active[data-hear="team"] .vp-circle,
+.vp-mode-btn.active[data-speak="team"] .vp-circle {
+  border-color: #22c55e;
+  background: rgba(16, 62, 34, 0.76);
+  box-shadow: 0 0 14px rgba(34, 197, 94, 0.42);
+}
+.vp-mode-btn.active[data-hear="team"] .vp-mode-lbl,
+.vp-mode-btn.active[data-speak="team"] .vp-mode-lbl { color: #86efac; }
+.vp-mode-btn.active[data-hear="off"] .vp-circle,
+.vp-mode-btn.active[data-speak="off"] .vp-circle {
+  border-color: #ef4444;
+  background: rgba(72, 18, 24, 0.78);
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.35);
+}
+.vp-mode-btn.active[data-hear="off"] .vp-mode-lbl,
+.vp-mode-btn.active[data-speak="off"] .vp-mode-lbl { color: #fca5a5; }
+
+.vp-divider {
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(212, 176, 106, 0.42), transparent);
+  margin: 8px 0 6px;
+}
+.vp-hint {
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: #e2e8f0;
+  margin-bottom: 6px;
+}
+.vp-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 210px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
+}
+.vp-empty {
+  text-align: center;
+  font-size: 10.5px;
+  color: #94a3b8;
+  padding: 10px 6px;
+  line-height: 1.35;
+}
+.vp-row { display: flex; flex-direction: column; gap: 2px; }
+.vp-peer-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 9.5px;
+  padding: 0 2px;
+}
+.vp-pname {
+  font-weight: 700;
+  color: #f1f5f9;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vp-st { font-size: 8.5px; font-weight: 700; white-space: nowrap; flex-shrink: 0; }
+.vp-st.live { color: #4ade80; }
+.vp-st.ok { color: #fde68a; }
+.vp-st.locked { color: #c084fc; }
+.vp-st.muted { color: #64748b; }
+
+.vp-bar-line { display: flex; align-items: center; gap: 4px; }
+.vp-slot-badge {
+  width: 24px;
+  height: 28px;
+  border-radius: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 900;
+  color: #fef9c3;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+.vp-track {
+  position: relative;
+  flex: 1;
+  height: 28px;
+  border-radius: 3px;
+  background: rgba(6, 8, 14, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  overflow: hidden;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+.vp-row.speaking .vp-track {
+  border-color: #4ade80;
+  box-shadow: 0 0 8px rgba(74, 222, 128, 0.4);
+}
+.vp-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  pointer-events: none;
+  transition: width 0.04s linear;
+}
+.vp-fill.team {
+  background: linear-gradient(90deg, rgba(84, 96, 108, 0.92), rgba(146, 162, 174, 0.92));
+}
+.vp-fill.pub {
+  background: linear-gradient(90deg, rgba(96, 88, 72, 0.9), rgba(164, 148, 114, 0.9));
+}
+.vp-row.muted .vp-track { background: rgba(12, 8, 10, 0.95); }
+.vp-track-label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 800;
+  color: #f8fafc;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+}
+.vp-vol-ico.muted { filter: drop-shadow(0 0 3px rgba(239, 68, 68, 0.9)); }
+.vp-thumb {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 10px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #f8fafc, #cbd5e1);
+  border: 1px solid #0f172a;
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.8);
+  pointer-events: none;
+}
+.vp-quick-btn {
+  width: 20px;
+  height: 28px;
+  border-radius: 3px;
+  background: rgba(20, 26, 40, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #e2e8f0;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+  padding: 0;
+  flex-shrink: 0;
+}
+.vp-quick-btn:hover { border-color: var(--border-gold); color: #fef08a; }
+.vp-footer {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 9.5px;
+  color: #cbd5e1;
+}
+.vp-switch-mic {
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(34, 42, 64, 0.92);
+  border: 1px solid rgba(212, 176, 106, 0.45);
+  color: #fde68a;
+  font-size: 9.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.vp-mic-note {
+  text-align: center;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #fde68a;
+  line-height: 1.35;
+}
+
+@media (max-height: 540px), (pointer: coarse) {
+  .voice-fab { width: 32px; height: 32px; }
+  .voice-fab .vc-ico { width: 14px; height: 14px; }
+  .voice-fab .vc-lbl { font-size: 6.5px; }
+  #voice-panel { width: 222px; padding: 7px 8px; }
+  #voice-mic-panel { width: 196px; padding: 7px 8px; }
+  .vp-circle { width: 36px; height: 36px; }
+  .vp-circle svg { width: 18px; height: 18px; }
+  .vp-sliders { max-height: 140px; gap: 5px; }
+  .vp-slot-badge, .vp-track, .vp-quick-btn { height: 24px; }
+  .vp-track-label { font-size: 11.5px; }
+}
+
 .minimap-wrap { padding: 4px; width: fit-content; }
 #minimap-canvas { display: block; width: 148px; height: 148px; border-radius: 6px; }
 .mm-footer { display: flex; justify-content: space-between; gap: 6px; width: 148px; padding: 3px 3px 0; font-size: 9.5px; font-weight: 600; color: #f3d78a; }

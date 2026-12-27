@@ -1,7 +1,7 @@
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { TEAM_COLORS } from './mapCatalog';
 import { supabase } from './supabase';
-import { BossAttackFxPayload, CharacterClass, ChatMessagePayload, CurrencyType, DragonId, EnemyBatchSyncTuple, EnemyHitSyncPayload, EnemyKillSyncPayload, EnemyRespawnSyncPayload, EquipmentItem, MapId, PlayerAfflictionPayload, PlayerPlatform, RemotePlayer, RemoteSkillFxPayload, RemoteSummonSnapshot, ServerPlayerInfo, ServerWorldState, SharedLootPayload, SocialRequest, TeamMemberVitals, TeamSupportPayload, TradeOffer, UltraBossSpawnPayload, WorldEventSyncPayload } from './types';
+import { BossAttackFxPayload, CharacterClass, ChatMessagePayload, CurrencyType, DragonId, EnemyBatchSyncTuple, EnemyHitSyncPayload, EnemyKillSyncPayload, EnemyRespawnSyncPayload, EquipmentItem, MapId, PlayerAfflictionPayload, PlayerPlatform, RemotePlayer, RemoteSkillFxPayload, RemoteSummonSnapshot, ServerPlayerInfo, ServerWorldState, SharedLootPayload, SocialRequest, TeamMemberVitals, TeamSupportPayload, TradeOffer, UltraBossSpawnPayload, VoiceSignalPayload, VoiceStatePayload, WorldEventSyncPayload } from './types';
 
 export interface NetCallbacks {
   onToast: (msg: string, cls?: string) => void;
@@ -45,6 +45,8 @@ export interface NetCallbacks {
   onSharedLootClaimed: (syncId: string, byId: string) => void;
   onRemoteSummonsReceived: (snap: RemoteSummonSnapshot) => void;
   onWorldStateSyncReceived: (state: ServerWorldState) => void;
+  onVoiceSignal?: (sig: VoiceSignalPayload) => void;
+  onVoiceState?: (st: VoiceStatePayload) => void;
   getLocalWorldState: () => ServerWorldState;
   isMapHost: () => boolean;
   onStateChange: () => void;
@@ -145,6 +147,16 @@ export class NetManager {
     ch.on('presence', { event: 'join' }, syncRoster);
     ch.on('presence', { event: 'leave' }, syncRoster);
 
+    // Server-wide WebRTC Voice Chat signaling & state (works across all maps & cross-play!)
+    ch.on('broadcast', { event: 'voice_signal' }, ({ payload }) => {
+      if (!payload || payload.toId !== this.userId || payload.fromId === this.userId) return;
+      this.cb.onVoiceSignal?.(payload as VoiceSignalPayload);
+    });
+    ch.on('broadcast', { event: 'voice_state' }, ({ payload }) => {
+      if (!payload || !payload.id || payload.id === this.userId) return;
+      this.cb.onVoiceState?.(payload as VoiceStatePayload);
+    });
+
     this.serverChannel = ch;
     await ch.subscribe((status) => {
       if (status === 'SUBSCRIBED' && this.serverChannel === ch) {
@@ -172,6 +184,25 @@ export class NetManager {
       characterClass: this.characterClass,
       teamColor: this.teamColor
     }).catch(() => {});
+  }
+
+  broadcastVoiceSignal(payload: VoiceSignalPayload) {
+    if (!this.userId) return;
+    if (this.serverChannel) {
+      this.serverChannel.send({ type: 'broadcast', event: 'voice_signal', payload }).catch(() => {});
+    } else if (this.teamChannel) {
+      this.teamChannel.send({ type: 'broadcast', event: 'voice_signal', payload }).catch(() => {});
+    }
+  }
+
+  broadcastVoiceState(payload: VoiceStatePayload) {
+    if (!this.userId) return;
+    if (this.serverChannel) {
+      this.serverChannel.send({ type: 'broadcast', event: 'voice_state', payload }).catch(() => {});
+    }
+    if (this.teamChannel) {
+      this.teamChannel.send({ type: 'broadcast', event: 'voice_state', payload }).catch(() => {});
+    }
   }
 
   async leaveServerChannel() {
@@ -203,6 +234,15 @@ export class NetManager {
       if (!payload || payload.fromId === this.userId) return;
       if (!this.teamId || payload.teamId !== this.teamId) return;
       this.cb.onTeamSupportReceived(payload as TeamSupportPayload);
+    });
+
+    ch.on('broadcast', { event: 'voice_signal' }, ({ payload }) => {
+      if (!payload || payload.toId !== this.userId || payload.fromId === this.userId) return;
+      this.cb.onVoiceSignal?.(payload as VoiceSignalPayload);
+    });
+    ch.on('broadcast', { event: 'voice_state' }, ({ payload }) => {
+      if (!payload || !payload.id || payload.id === this.userId) return;
+      this.cb.onVoiceState?.(payload as VoiceStatePayload);
     });
     this.globalChatChannel = ch;
     await ch.subscribe();
@@ -400,6 +440,15 @@ export class NetManager {
       if (!payload || payload.fromId === this.userId) return;
       if (!this.teamId || payload.teamId !== this.teamId) return;
       this.cb.onTeamSupportReceived(payload as TeamSupportPayload);
+    });
+
+    ch.on('broadcast', { event: 'voice_signal' }, ({ payload }) => {
+      if (!payload || payload.toId !== this.userId || payload.fromId === this.userId) return;
+      this.cb.onVoiceSignal?.(payload as VoiceSignalPayload);
+    });
+    ch.on('broadcast', { event: 'voice_state' }, ({ payload }) => {
+      if (!payload || !payload.id || payload.id === this.userId) return;
+      this.cb.onVoiceState?.(payload as VoiceStatePayload);
     });
 
     ch.on('broadcast', { event: 'team_vitals' }, ({ payload }) => {
@@ -757,6 +806,15 @@ export class NetManager {
       if (!payload || payload.fromId === this.userId) return;
       if (!this.teamId || payload.teamId !== this.teamId) return;
       this.cb.onTeamSupportReceived(payload as TeamSupportPayload);
+    });
+
+    ch.on('broadcast', { event: 'voice_signal' }, ({ payload }) => {
+      if (!payload || payload.toId !== this.userId || payload.fromId === this.userId) return;
+      this.cb.onVoiceSignal?.(payload as VoiceSignalPayload);
+    });
+    ch.on('broadcast', { event: 'voice_state' }, ({ payload }) => {
+      if (!payload || !payload.id || payload.id === this.userId) return;
+      this.cb.onVoiceState?.(payload as VoiceStatePayload);
     });
 
     ch.on('broadcast', { event: 'world_delta' }, ({ payload }) => {

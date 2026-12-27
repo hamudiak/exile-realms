@@ -47,7 +47,9 @@ import {
   SkillId,
   SocialRequest,
   StatusIconInfo,
-  TradeSession
+  TradeSession,
+  VoiceHudSnapshot,
+  VoiceMode
 } from './types';
 import { drawJumpscareVisage } from './worldThreats';
 
@@ -99,6 +101,9 @@ export class GameUI {
   private tabListOpen = false;
   private lastHudSnap: HudSnapshot | null = null;
   private closeQuickWheelFn: (() => void) | null = null;
+  private voicePanelOpen: 'none' | 'spk' | 'mic' = 'none';
+  private lastVoiceSnap: VoiceHudSnapshot | null = null;
+  private draggingVoicePeerId: string | null = null;
 
   private tooltip = document.getElementById('item-tooltip')!;
   private uiTooltip = document.getElementById('ui-tooltip')!;
@@ -118,6 +123,7 @@ export class GameUI {
     this.bindUniversalTooltips();
     this.bindChat();
     this.bindQuickChatWheel();
+    this.bindVoiceChat();
 
     engine.onHudUpdate = (snap) => this.updateHud(snap);
     engine.onTerritoryEnter = (name, sub) => this.showTerritoryBanner(name, sub);
@@ -143,6 +149,7 @@ export class GameUI {
     };
     engine.onTeamDismissed = () => this.showTeamDismissedBanner();
     engine.onChatMessage = (msg) => this.pushChatFeedMessage(msg);
+    engine.onVoiceChange = (snap) => this.renderVoiceState(snap);
     engine.onServerPortalTransition = (phase, title, sub) => this.updateServerPortalOverlay(phase, title, sub);
     engine.onUltraBossAlert = (bossName, bossTitle, mapName) => {
       const b = document.getElementById('ultra-boss-banner')!;
@@ -1146,7 +1153,10 @@ export class GameUI {
           card.classList.toggle('dead', !m.alive || m.hp <= 0);
           const nm = card.querySelector('.pm-name');
           const lv = card.querySelector('.pm-lv');
-          if (nm) nm.textContent = `${m.isLeader ? '👑 ' : ''}${m.username}`;
+          const speaking = m.isSelf
+            ? !!this.engine.voice?.isPeerSpeaking('__local__')
+            : !!this.engine.voice?.isPeerSpeaking(m.id);
+          if (nm) nm.textContent = `${speaking ? '🔊 ' : ''}${m.isLeader ? '👑 ' : ''}${m.username}`;
           if (lv) lv.textContent = `Lv.${m.level}`;
           const hpPct = Math.max(0, Math.min(100, (m.hp / Math.max(1, m.maxHp)) * 100));
           const shPct = m.shield > 0 ? Math.max(0, Math.min(100, (m.shield / Math.max(1, m.maxHp)) * 100)) : 0;
@@ -3605,5 +3615,259 @@ export class GameUI {
     };
     canvas.addEventListener('touchend', endTouch);
     canvas.addEventListener('touchcancel', endTouch);
+  }
+
+  private bindVoiceChat() {
+    const spkBtn = document.getElementById('btn-voice-spk');
+    const micBtn = document.getElementById('btn-voice-mic');
+    const spkPanel = document.getElementById('voice-panel');
+    const micPanel = document.getElementById('voice-mic-panel');
+    const openMicBtn = document.getElementById('vp-open-mic');
+    if (!spkBtn || !micBtn || !spkPanel || !micPanel) return;
+
+    const syncPanels = () => {
+      spkPanel.classList.toggle('hidden', this.voicePanelOpen !== 'spk');
+      micPanel.classList.toggle('hidden', this.voicePanelOpen !== 'mic');
+      spkBtn.classList.toggle('panel-open', this.voicePanelOpen === 'spk');
+      micBtn.classList.toggle('panel-open', this.voicePanelOpen === 'mic');
+      if (this.voicePanelOpen !== 'none' && this.engine.voice) {
+        this.renderVoiceState(this.engine.voice.getSnapshot());
+      }
+    };
+
+    spkBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.engine.voice?.unlockAudio();
+      this.voicePanelOpen = this.voicePanelOpen === 'spk' ? 'none' : 'spk';
+      syncPanels();
+    });
+    micBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.engine.voice?.unlockAudio();
+      this.voicePanelOpen = this.voicePanelOpen === 'mic' ? 'none' : 'mic';
+      syncPanels();
+    });
+    openMicBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.voicePanelOpen = 'mic';
+      syncPanels();
+    });
+
+    spkPanel.querySelectorAll<HTMLButtonElement>('[data-hear]').forEach((b) => {
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const mode = (b.dataset.hear as VoiceMode) || 'all';
+        this.engine.voice?.setHearMode(mode);
+      });
+    });
+
+    micPanel.querySelectorAll<HTMLButtonElement>('[data-speak]').forEach((b) => {
+      b.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const mode = (b.dataset.speak as VoiceMode) || 'off';
+        void this.engine.voice?.setSpeakMode(mode);
+      });
+    });
+
+    document.addEventListener('click', (e) => {
+      if (this.voicePanelOpen === 'none') return;
+      const t = e.target as HTMLElement | null;
+      if (!t) return;
+      if (t.closest('#voice-panel') || t.closest('#voice-mic-panel') || t.closest('#voice-dock')) return;
+      this.voicePanelOpen = 'none';
+      syncPanels();
+    });
+
+    if (this.engine.voice) {
+      this.renderVoiceState(this.engine.voice.getSnapshot());
+    }
+  }
+
+  private renderVoiceState(snap: VoiceHudSnapshot) {
+    this.lastVoiceSnap = snap;
+    const spkBtn = document.getElementById('btn-voice-spk');
+    const micBtn = document.getElementById('btn-voice-mic');
+    const spkLbl = document.getElementById('vc-spk-lbl');
+    const micLbl = document.getElementById('vc-mic-lbl');
+    const spkBadge = document.getElementById('vc-spk-badge');
+    const micBadge = document.getElementById('vc-mic-badge');
+    const modeLabel = (m: VoiceMode) => (m === 'all' ? 'All' : m === 'team' ? 'Team' : 'Off');
+
+    if (spkBtn) {
+      spkBtn.classList.remove('mode-all', 'mode-team', 'mode-off', 'speaking-pulse');
+      spkBtn.classList.add(`mode-${snap.hearMode}`);
+      if (snap.peers.some((p) => p.speaking)) spkBtn.classList.add('speaking-pulse');
+    }
+    if (spkLbl) spkLbl.textContent = modeLabel(snap.hearMode);
+    if (spkBadge) {
+      spkBadge.className = 'vc-sub-badge';
+      if (snap.hearMode === 'team') { spkBadge.classList.add('team'); spkBadge.textContent = '👥'; }
+      else if (snap.hearMode === 'off') { spkBadge.classList.add('off'); spkBadge.textContent = '⊘'; }
+      else spkBadge.classList.add('hidden');
+    }
+
+    if (micBtn) {
+      micBtn.classList.remove('mode-all', 'mode-team', 'mode-off', 'speaking-pulse');
+      micBtn.classList.add(`mode-${snap.speakMode}`);
+      if (snap.selfSpeaking) micBtn.classList.add('speaking-pulse');
+    }
+    if (micLbl) micLbl.textContent = modeLabel(snap.speakMode);
+    if (micBadge) {
+      micBadge.className = 'vc-sub-badge';
+      if (snap.speakMode === 'team') { micBadge.classList.add('team'); micBadge.textContent = '👥'; }
+      else if (snap.speakMode === 'off') { micBadge.classList.add('off'); micBadge.textContent = '⊘'; }
+      else micBadge.classList.add('hidden');
+    }
+
+    document.querySelectorAll<HTMLButtonElement>('#vp-hear-modes [data-hear]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.hear === snap.hearMode);
+    });
+    document.querySelectorAll<HTMLButtonElement>('#vp-speak-modes [data-speak]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.speak === snap.speakMode);
+    });
+
+    const comboEl = document.getElementById('vp-combo-status');
+    if (comboEl) {
+      comboEl.textContent = `Hear: ${modeLabel(snap.hearMode)} • Mic: ${modeLabel(snap.speakMode)}${snap.speakMode === 'team' ? ' (Private)' : ''}`;
+    }
+
+    const micNote = document.getElementById('vp-mic-note');
+    if (micNote) {
+      if (snap.micError) {
+        micNote.textContent = `⚠ ${snap.micError} — allow mic access in browser`;
+      } else if (snap.speakMode === 'all') {
+        micNote.textContent = snap.hearMode === 'team'
+          ? 'Speaking to ALL • Hearing TEAM only'
+          : 'Speaking to Team (anywhere) + Public (proximity)';
+      } else if (snap.speakMode === 'team') {
+        micNote.textContent = snap.hearMode === 'all'
+          ? 'Mixed: Hear ALL • Speak TEAM only (private!)'
+          : 'Teammates only • Public cannot hear you';
+      } else {
+        micNote.textContent = 'Microphone is muted';
+      }
+    }
+
+    if (this.voicePanelOpen === 'spk' && !this.draggingVoicePeerId) {
+      this.renderVoiceSliders(snap);
+    }
+  }
+
+  private renderVoiceSliders(snap: VoiceHudSnapshot) {
+    const host = document.getElementById('vp-sliders');
+    if (!host) return;
+    host.innerHTML = '';
+
+    if (snap.peers.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'vp-empty';
+      empty.textContent = this.engine.soloServerMode
+        ? 'Private Solo Server — switch to Public to talk with players.'
+        : 'Waiting for teammates or players in this server...';
+      host.appendChild(empty);
+      return;
+    }
+
+    snap.peers.forEach((peer) => {
+      const row = document.createElement('div');
+      row.className = `vp-row ${peer.speaking ? 'speaking' : ''} ${peer.volume === 0 ? 'muted' : ''}`;
+
+      const badge = document.createElement('div');
+      badge.className = 'vp-slot-badge';
+      badge.style.background = peer.slotColor;
+      badge.textContent = String(peer.slotNumber);
+      badge.title = `${peer.username}${peer.isTeammate ? ' (Team)' : ''}`;
+
+      const track = document.createElement('div');
+      track.className = 'vp-track';
+
+      const fill = document.createElement('div');
+      fill.className = `vp-fill ${peer.isTeammate ? 'team' : 'pub'}`;
+      fill.style.width = `${peer.volume}%`;
+
+      const center = document.createElement('div');
+      center.className = 'vp-track-label';
+      const iconHtml = peer.volume === 0
+        ? `<span class="vp-vol-ico muted">🔇</span>`
+        : `<span class="vp-vol-ico">${peer.speaking ? '🔊' : '🔉'}</span>`;
+      center.innerHTML = `${iconHtml}<span class="vp-pct">${peer.volume}%</span>`;
+
+      const thumb = document.createElement('div');
+      thumb.className = 'vp-thumb';
+      thumb.style.left = `calc(${peer.volume}% - 5px)`;
+
+      const meta = document.createElement('div');
+      meta.className = 'vp-peer-meta';
+      const distM = peer.sameMap && peer.distancePx < 90000 ? `${Math.max(1, Math.round(peer.distancePx / 32))}m` : '';
+      const tag = peer.isTeammate
+        ? (peer.sameMap ? `TEAM${distM ? ` • ${distM}` : ''}` : 'TEAM • OTHER MAP')
+        : (peer.sameMap
+          ? (peer.distancePx > 520 ? `AWAY • ${distM}` : `NEAR • ${distM}`)
+          : 'OTHER MAP');
+      const stateDot = peer.speakMode === 'off'
+        ? '<span class="vp-st muted">Mic Off</span>'
+        : peer.speakMode === 'team' && !peer.isTeammate
+          ? '<span class="vp-st locked">Team Only</span>'
+          : peer.speaking
+            ? '<span class="vp-st live">● Speaking</span>'
+            : (peer.audible ? `<span class="vp-st ok">${tag}</span>` : `<span class="vp-st muted">${tag}</span>`);
+      meta.innerHTML = `<span class="vp-pname">${peer.username}</span>${stateDot}`;
+
+      const applyFromClientX = (clientX: number) => {
+        const rect = track.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const pct = Math.max(0, Math.min(100, Math.round(((clientX - rect.left) / rect.width) * 100)));
+        fill.style.width = `${pct}%`;
+        thumb.style.left = `calc(${pct}% - 5px)`;
+        const pctEl = center.querySelector('.vp-pct');
+        if (pctEl) pctEl.textContent = `${pct}%`;
+        const icoEl = center.querySelector('.vp-vol-ico');
+        if (icoEl) {
+          icoEl.textContent = pct === 0 ? '🔇' : (peer.speaking ? '🔊' : '🔉');
+          icoEl.classList.toggle('muted', pct === 0);
+        }
+        row.classList.toggle('muted', pct === 0);
+        this.engine.voice?.setPeerVolume(peer.id, pct);
+      };
+
+      track.addEventListener('pointerdown', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.draggingVoicePeerId = peer.id;
+        track.setPointerCapture?.(ev.pointerId);
+        applyFromClientX(ev.clientX);
+      });
+      track.addEventListener('pointermove', (ev) => {
+        if (this.draggingVoicePeerId !== peer.id) return;
+        ev.preventDefault();
+        applyFromClientX(ev.clientX);
+      });
+      const finishDrag = () => {
+        if (this.draggingVoicePeerId !== peer.id) return;
+        this.draggingVoicePeerId = null;
+        if (this.lastVoiceSnap) this.renderVoiceSliders(this.lastVoiceSnap);
+      };
+      track.addEventListener('pointerup', finishDrag);
+      track.addEventListener('pointercancel', finishDrag);
+
+      track.append(fill, center, thumb);
+
+      const quickBtn = document.createElement('button');
+      quickBtn.type = 'button';
+      quickBtn.className = 'vp-quick-btn';
+      quickBtn.textContent = peer.volume === 0 ? '+' : '×';
+      quickBtn.title = peer.volume === 0 ? 'Restore volume to 100%' : 'Mute player (0%)';
+      quickBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this.engine.voice?.setPeerVolume(peer.id, peer.volume === 0 ? 100 : 0);
+      });
+
+      const barLine = document.createElement('div');
+      barLine.className = 'vp-bar-line';
+      barLine.append(badge, track, quickBtn);
+
+      row.append(meta, barLine);
+      host.appendChild(row);
+    });
   }
 }

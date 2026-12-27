@@ -1215,3 +1215,53 @@ export const QUICK_CHAT_OPTIONS: readonly { label: string; icon: string }[] = [
   { label: "Let's go!", icon: '⚔️' },
   { label: 'Thanks!', icon: '✨' }
 ];
+
+// ============ PUBG-Style WebRTC Voice Chat Types ============
+export type VoiceMode = 'all' | 'team' | 'off';
+
+export interface VoiceSignalPayload {
+  fromId: string;
+  toId: string;
+  fromName: string;
+  kind: 'offer' | 'answer' | 'ice';
+  sdp?: RTCSessionDescriptionInit;
+  candidate?: RTCIceCandidateInit;
+}
+
+export interface VoiceStatePayload {
+  id: string;
+  username: string;
+  hearMode: VoiceMode;
+  speakMode: VoiceMode;
+  teamId: string | null;
+  mapId: MapId;
+  micReady: boolean;
+  speaking: boolean;
+}
+
+export interface VoicePeerSnapshot {
+  id: string;
+  username: string;
+  slotNumber: number;
+  slotColor: string;
+  isTeammate: boolean;
+  sameMap: boolean;
+  distancePx: number;
+  hearMode: VoiceMode;
+  speakMode: VoiceMode;
+  volume: number; // 0..100
+  speaking: boolean;
+  connected: boolean;
+  audible: boolean;
+  effectiveGain: number;
+  mapId: MapId;
+}
+
+export interface VoiceHudSnapshot {
+  hearMode: VoiceMode;
+  speakMode: VoiceMode;
+  micReady: boolean;
+  micError: string | null;
+  selfSpeaking: boolean;
+  peers: VoicePeerSnapshot[];
+}

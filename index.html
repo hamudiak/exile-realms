@@ -161,12 +161,95 @@
             <button class="hud-btn mobile-only-btn mob-keep hidden" id="btn-mobile-menu" type="button" data-tip-title="More Menus" data-tip-body="Toggle Skill Tree, Gems, Summons, Quests, Atlas Map, Audio, Guide & Server buttons."><span>☰</span><span class="hb-key">Menu</span></button>
           </div>
 
-          <div class="glass-card minimap-wrap" id="minimap-wrap" data-tip-title="Territory Minimap" data-tip-body="Orange ◆ = Mini-Boss • Red = Elite Boss • Flashing Purple = Void Breach Portal (30s)! Scroll wheel zooms camera.">
-            <canvas id="minimap-canvas" width="150" height="150"></canvas>
-            <div class="mm-footer">
-              <span id="mm-map-name">VERDANT EXPANSE</span>
-              <span id="mm-zoom-label">100%</span>
+          <div class="minimap-voice-row">
+            <!-- PUBG-Style Voice Chat Quick Dock (Exile Realms Dark-Fantasy Theme) -->
+            <div id="voice-dock">
+              <button class="voice-fab mode-all" id="btn-voice-spk" type="button" title="Voice Speaker (All / Team / Off)" aria-label="Voice Speaker Mode">
+                <svg class="vc-ico" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/>
+                  <path class="vc-wave" d="M16 8.5a5 5 0 0 1 0 7M18.8 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+                <span class="vc-sub-badge hidden" id="vc-spk-badge"></span>
+                <span class="vc-lbl" id="vc-spk-lbl">All</span>
+              </button>
+              <button class="voice-fab mode-off" id="btn-voice-mic" type="button" title="Voice Microphone (All / Team / Off)" aria-label="Voice Microphone Mode">
+                <svg class="vc-ico" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/>
+                  <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+                <span class="vc-sub-badge hidden" id="vc-mic-badge"></span>
+                <span class="vc-lbl" id="vc-mic-lbl">Off</span>
+              </button>
             </div>
+
+            <div class="glass-card minimap-wrap" id="minimap-wrap" data-tip-title="Territory Minimap" data-tip-body="Orange ◆ = Mini-Boss • Red = Elite Boss • Flashing Purple = Void Breach Portal (30s)! Scroll wheel zooms camera.">
+              <canvas id="minimap-canvas" width="150" height="150"></canvas>
+              <div class="mm-footer">
+                <span id="mm-map-name">VERDANT EXPANSE</span>
+                <span id="mm-zoom-label">100%</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- PUBG-Style Voice Speaker & Volume Mixer Popup -->
+          <div id="voice-panel" class="hidden" role="dialog" aria-label="Voice Chat Mixer">
+            <div class="vp-modes" id="vp-hear-modes">
+              <button type="button" class="vp-mode-btn" data-hear="all">
+                <span class="vp-circle">
+                  <svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/><path d="M16 8.5a5 5 0 0 1 0 7M18.8 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                </span>
+                <span class="vp-mode-lbl">All</span>
+              </button>
+              <button type="button" class="vp-mode-btn" data-hear="team">
+                <span class="vp-circle">
+                  <svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/><path d="M16 8.5a5 5 0 0 1 0 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                  <span class="vp-badge team">👥</span>
+                </span>
+                <span class="vp-mode-lbl">Team</span>
+              </button>
+              <button type="button" class="vp-mode-btn" data-hear="off">
+                <span class="vp-circle">
+                  <svg viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/></svg>
+                  <span class="vp-badge off">⊘</span>
+                </span>
+                <span class="vp-mode-lbl">Off</span>
+              </button>
+            </div>
+            <div class="vp-divider"></div>
+            <div class="vp-hint">Drag to adjust the volume</div>
+            <div class="vp-sliders" id="vp-sliders"></div>
+            <div class="vp-footer">
+              <span id="vp-combo-status">Hear: All • Mic: Off</span>
+              <button type="button" class="vp-switch-mic" id="vp-open-mic">Mic ▾</button>
+            </div>
+          </div>
+
+          <!-- PUBG-Style Mic Mode Popup (Independent Speaking Privacy Control) -->
+          <div id="voice-mic-panel" class="hidden" role="dialog" aria-label="Microphone Mode">
+            <div class="vp-modes" id="vp-speak-modes">
+              <button type="button" class="vp-mode-btn" data-speak="all">
+                <span class="vp-circle">
+                  <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                </span>
+                <span class="vp-mode-lbl">All</span>
+              </button>
+              <button type="button" class="vp-mode-btn" data-speak="team">
+                <span class="vp-circle">
+                  <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                  <span class="vp-badge team">👥</span>
+                </span>
+                <span class="vp-mode-lbl">Team</span>
+              </button>
+              <button type="button" class="vp-mode-btn" data-speak="off">
+                <span class="vp-circle">
+                  <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                  <span class="vp-badge off">⊘</span>
+                </span>
+                <span class="vp-mode-lbl">Off</span>
+              </button>
+            </div>
+            <div class="vp-divider"></div>
+            <div class="vp-mic-note" id="vp-mic-note">Microphone is muted</div>
           </div>
 
           <!-- Conquer Online–Style Right-Side Team Party Bar (HP & Mana) -->

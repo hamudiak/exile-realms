@@ -43,6 +43,7 @@ import {
   renderOpThreatEntity
 } from './worldThreats';
 import { NetManager } from './net';
+import { VoiceChatManager } from './voice';
 import { PASSIVE_MAP, canAllocateNode } from './passives';
 import { QUESTS, getQuestTierInfo, getScaledQuest } from './quests';
 import { DEFAULT_EQUIPPED_SKILLS, SKILLS, SKILL_ORDER, SKILL_SLOT_KEYS, getDefaultSkillsForClass } from './skills';
@@ -108,6 +109,7 @@ import {
   QuestProgressState,
   RemotePlayer,
   RemoteSkillFxPayload,
+  VoiceHudSnapshot,
   RemoteSummonSnapshot,
   SaveData,
   ServerPlayerInfo,
@@ -478,6 +480,7 @@ export class GameEngine {
   onTradeSuccess: () => void = () => {};
   onTeamDismissed: () => void = () => {};
   onChatMessage: (msg: ChatMessagePayload) => void = () => {};
+  onVoiceChange: (snap: VoiceHudSnapshot) => void = () => {};
   onServerPortalTransition: (phase: 'start' | 'arrive' | 'end', title: string, sub: string) => void = () => {};
   onUltraBossAlert: (bossName: string, bossTitle: string, mapName: string) => void = () => {};
   onJumpscare: (kind: JumpscareKind, title: string, durationMs: number) => void = () => {};
@@ -485,6 +488,7 @@ export class GameEngine {
   jumpscaresEnabled = true;
   private wildernessScareCooldown = 48;
   private wildernessWhisperPlayed = false;
+  voice!: VoiceChatManager;
 
   chatBubbles = new Map<string, { text: string; createdAt: number; duration: number; isQuick: boolean }>();
   quickWheelOpen = false;
@@ -529,10 +533,12 @@ export class GameEngine {
         this.onToast(`You and ${peerName} are now Friends!`, 'level');
       },
       onTeamJoined: (_tid, color) => {
+        this.voice?.notifyContextChanged();
         this.onToast(`Joined team! Outline color assigned.`, 'level');
         void color;
       },
       onTeamDismissed: () => {
+        this.voice?.notifyContextChanged();
         this.onTeamDismissed();
       },
       onTeamLeaderChanged: (_leaderId, leaderName, isMe) => {
@@ -552,6 +558,12 @@ export class GameEngine {
       },
       onRemoteSkillFx: (fx) => {
         this.handleRemoteSkillFx(fx);
+      },
+      onVoiceSignal: (sig) => {
+        void this.voice?.handleSignal(sig);
+      },
+      onVoiceState: (st) => {
+        this.voice?.handleRemoteState(st);
       },
       onAllyAccepted: (_peerId, peerName) => {
         this.onToast(`${peerName} is now your ALLY for this session (cannot betray)!`, 'level');
@@ -779,7 +791,80 @@ export class GameEngine {
       },
       getLocalWorldState: () => this.getLocalWorldState(),
       isMapHost: () => this.isMapHost(),
-      onStateChange: () => this.onStateChange()
+      onStateChange: () => {
+        this.voice?.notifyContextChanged();
+        this.onStateChange();
+      }
+    });
+
+    this.voice = new VoiceChatManager({
+      getSelfId: () => this.net.userId,
+      getSelfName: () => this.net.username,
+      getSelfMapId: () => this.world?.id ?? 'verdant_expanse',
+      getSelfPos: () => ({ x: this.player.x, y: this.player.y }),
+      getTeamId: () => this.net.teamId,
+      isOnline: () => this.net.online && !this.soloServerMode && !!this.net.userId,
+      getRosterPeers: () => {
+        const myId = this.net.userId;
+        const myTeam = this.net.teamId;
+        const myMap = this.world?.id ?? 'verdant_expanse';
+        const seen = new Map<string, {
+          id: string; username: string; mapId: MapId; isTeammate: boolean;
+          x?: number; y?: number; sameMap: boolean;
+        }>();
+        // Server-wide roster (cross-map!)
+        for (const row of this.net.serverRoster.values()) {
+          if (!row.id || row.id === myId) continue;
+          const rp = this.net.remotePlayers.get(row.id);
+          const tv = this.net.teamVitals.get(row.id);
+          const isTeam = !!myTeam && (this.net.teamMembers.has(row.id) || rp?.teamId === myTeam);
+          const mapId = tv?.mapId ?? (rp ? myMap : row.mapId);
+          seen.set(row.id, {
+            id: row.id,
+            username: row.username || rp?.username || 'Exile',
+            mapId,
+            isTeammate: isTeam,
+            x: rp?.x,
+            y: rp?.y,
+            sameMap: mapId === myMap
+          });
+        }
+        // Guarantee same-map remotePlayers are included even if presence lags
+        for (const rp of this.net.remotePlayers.values()) {
+          if (!rp.id || rp.id === myId) continue;
+          const prev = seen.get(rp.id);
+          const isTeam = !!myTeam && (this.net.teamMembers.has(rp.id) || rp.teamId === myTeam);
+          seen.set(rp.id, {
+            id: rp.id,
+            username: rp.username || prev?.username || 'Exile',
+            mapId: myMap,
+            isTeammate: isTeam || !!prev?.isTeammate,
+            x: rp.x,
+            y: rp.y,
+            sameMap: true
+          });
+        }
+        // Guarantee team members on other maps are included even if presence lags
+        if (myTeam) {
+          for (const tm of this.net.teamMembers.values()) {
+            if (!tm.id || tm.id === myId || seen.has(tm.id)) continue;
+            const tv = this.net.teamVitals.get(tm.id);
+            const mapId = tv?.mapId ?? myMap;
+            seen.set(tm.id, {
+              id: tm.id,
+              username: tm.username || 'Teammate',
+              mapId,
+              isTeammate: true,
+              sameMap: mapId === myMap
+            });
+          }
+        }
+        return Array.from(seen.values());
+      },
+      sendSignal: (payload) => this.net.broadcastVoiceSignal(payload),
+      broadcastState: (payload) => this.net.broadcastVoiceState(payload),
+      onToast: (msg, cls) => this.onToast(msg, cls),
+      onSnapshot: (snap) => this.onVoiceChange(snap)
     });
 
     this.initQuests();
@@ -1445,6 +1530,7 @@ export class GameEngine {
       if (!this.net.serverRoster.has(row.id)) this.net.serverRoster.set(row.id, row);
     }
     await this.net.joinMap(mapId, res.serverId, false);
+    this.voice?.notifyContextChanged();
     this.onToast(`🌐 Public Server #${res.serverId} (${res.playerCount}/${MAX_PLAYERS_PER_SERVER} • PC ↔ Mobile Cross-Play)`, 'level');
     this.onStateChange();
   }
@@ -1487,6 +1573,7 @@ export class GameEngine {
         this.net.online = false;
         this.net.remotePlayers.clear();
         this.net.serverRoster.clear();
+        this.voice?.clearAllPeers();
         this.onToast('🔒 Switched to Private Solo Server — other players cannot join you.', 'level');
       } else {
         await this.connectToPublicServer(this.world.id);
@@ -9042,6 +9129,32 @@ export class GameEngine {
       octx.fillRect(rx - 20, ry + 8, 40, 4);
       octx.fillStyle = flaggedByMe || flaggedMe ? '#ef4444' : '#38bdf8';
       octx.fillRect(rx - 19, ry + 9, Math.max(1, (rp.hp / Math.max(1, rp.maxHp)) * 38), 2);
+      // Glowing live voice chat speaking indicator above remote player
+      if (this.voice?.isPeerSpeaking(rp.id)) {
+        const pulse = 0.72 + Math.sin(this.time * 16) * 0.28;
+        const isTeam = !!this.net.teamId && rp.teamId === this.net.teamId;
+        octx.save();
+        octx.globalAlpha = pulse;
+        octx.font = '700 12px Inter, system-ui, sans-serif';
+        octx.textAlign = 'center';
+        octx.fillStyle = isTeam ? '#4ade80' : '#facc15';
+        octx.fillText('🔊', rx, ry - 11);
+        octx.restore();
+      }
+    }
+
+    // Glowing speaking indicator above local hero when talking
+    if (this.voice?.isPeerSpeaking('__local__')) {
+      const lx = toScreenX(this.player.x);
+      const ly = toScreenY(this.player.y - (this.isMounted ? 56 : 40));
+      const pulse = 0.72 + Math.sin(this.time * 16) * 0.28;
+      octx.save();
+      octx.globalAlpha = pulse;
+      octx.font = '700 12px Inter, system-ui, sans-serif';
+      octx.textAlign = 'center';
+      octx.fillStyle = this.voice.speakMode === 'team' ? '#4ade80' : '#facc15';
+      octx.fillText(this.voice.speakMode === 'team' ? '🎤 TEAM' : '🎤', lx, ly);
+      octx.restore();
     }
 
     // HD Speech Cloud Bubbles above speaking players (Global & Quick Chat)
