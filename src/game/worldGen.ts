@@ -868,6 +868,82 @@ export function generateWorld(
   addProp({ id: propId++, type: useBrazier ? 'brazier' : 'lantern_post', x: portalX - 24, y: portalY + 8, solid: true, radius: 4, variant: 0, territory: mapDef.territories[0], glowColor: '#ffb444', glowRadius: 48 });
   addProp({ id: propId++, type: useBrazier ? 'brazier' : 'lantern_post', x: portalX + 24, y: portalY + 8, solid: true, radius: 4, variant: 0, territory: mapDef.territories[0], glowColor: '#ffb444', glowRadius: 48 });
 
+  // Phase 1 Night Lights: welcoming campfires, road torches, gothic cottages with lit windows & glowing night flora
+  const isLavaMap = mapDef.riverStyle === 'lava' || mapDef.bossMusic === 'volcanic';
+  const isFrostMap = mapDef.riverStyle === 'glacier' || mapDef.bossMusic === 'glacial';
+  const isVoidMap = mapDef.bossMusic === 'void' || mapDef.saga === 'eternal_void' || mapDef.saga === 'void';
+  const plantGlow = isLavaMap ? '#ff9d3b' : isFrostMap ? '#67e8f9' : isVoidMap ? '#e879f9' : '#5ef2b6';
+
+  // Cozy Campfire near spawn clearing + 4–6 rest campfires across the map
+  const campOffsets = [[46, 22], [-56, 36]];
+  for (const [ox, oy] of campOffsets) {
+    const cx = spawnX + ox, cy = spawnY + oy;
+    const ctx = Math.floor(cx / tileSize), cty = Math.floor(cy / tileSize);
+    if (ctx > 4 && cty > 4 && ctx < width - 4 && cty < height - 4 && tiles[idx(ctx, cty)] === 'ground' && !hasNearSolid(cx, cy, 20)) {
+      addProp({ id: propId++, type: 'campfire', x: cx, y: cy, solid: true, radius: 6, variant: 0, territory: mapDef.territories[0], glowColor: '#ff7b24', glowRadius: 74 });
+    }
+  }
+  for (let i = 0; i < 6; i++) {
+    for (let tries = 0; tries < 28; tries++) {
+      const tx = 20 + Math.floor(rng() * (width - 40));
+      const ty = 20 + Math.floor(rng() * (height - 40));
+      if (tiles[idx(tx, ty)] !== 'ground' && tiles[idx(tx, ty)] !== 'road') continue;
+      if (Math.hypot(tx - spawnTx, ty - spawnTy) < 16 || Math.hypot(tx - bossTx, ty - bossTy) < 16) continue;
+      const cx = tx * tileSize + 8, cy = ty * tileSize + 8;
+      if (hasNearSolid(cx, cy, 34)) continue;
+      addProp({ id: propId++, type: 'campfire', x: cx, y: cy, solid: true, radius: 6, variant: i % 2, territory: territories[idx(tx, ty)], glowColor: '#ff7b24', glowRadius: 74 });
+      break;
+    }
+  }
+
+  // Flickering Torch Posts flanking spawn road & citadel perimeter approaches
+  for (let i = 0; i < 14; i++) {
+    for (let tries = 0; tries < 28; tries++) {
+      const tx = 14 + Math.floor(rng() * (width - 28));
+      const ty = 14 + Math.floor(rng() * (height - 28));
+      if (tiles[idx(tx, ty)] !== 'road' && tiles[idx(tx, ty)] !== 'ground') continue;
+      const nearSpawn = Math.hypot(tx - spawnTx, ty - spawnTy);
+      const nearBoss = Math.hypot(tx - bossTx, ty - bossTy);
+      if (i < 4 && (nearSpawn < 5 || nearSpawn > 16)) continue;
+      if (i >= 4 && i < 8 && (nearBoss < 12 || nearBoss > 22)) continue;
+      const px = tx * tileSize + 8, py = ty * tileSize + 8;
+      if (hasNearSolid(px, py, 24)) continue;
+      addProp({ id: propId++, type: 'torch_post', x: px, y: py, solid: true, radius: 3.5, variant: i % 2, territory: territories[idx(tx, ty)], glowColor: '#ff9e38', glowRadius: 58 });
+      break;
+    }
+  }
+
+  // 3–4 Ruin Cottages with glowing amber windows at night (placed cleanly in clearings)
+  const cottageCount = 3 + (rng() < 0.5 ? 1 : 0);
+  for (let i = 0; i < cottageCount; i++) {
+    for (let tries = 0; tries < 40; tries++) {
+      const tx = 18 + Math.floor(rng() * (width - 36));
+      const ty = 18 + Math.floor(rng() * (height - 36));
+      if (tiles[idx(tx, ty)] !== 'ground') continue;
+      const distSp = Math.hypot(tx - spawnTx, ty - spawnTy);
+      if (i === 0 ? (distSp < 9 || distSp > 20) : distSp < 18) continue;
+      if (Math.hypot(tx - bossTx, ty - bossTy) < 16) continue;
+      const px = tx * tileSize + 8, py = ty * tileSize + 8;
+      if (hasNearSolid(px, py, 56)) continue;
+      addProp({ id: propId++, type: 'ruin_cottage', x: px, y: py, solid: true, radius: 13, variant: i % 2, territory: territories[idx(tx, ty)], glowColor: '#ffbe55', glowRadius: 68 });
+      break;
+    }
+  }
+
+  // 16 Bioluminescent Night Plants (non-solid ambient flora that softly glows after dusk!)
+  for (let i = 0; i < 16; i++) {
+    for (let tries = 0; tries < 30; tries++) {
+      const tx = 12 + Math.floor(rng() * (width - 24));
+      const ty = 12 + Math.floor(rng() * (height - 24));
+      if (tiles[idx(tx, ty)] !== 'ground') continue;
+      const px = tx * tileSize + 8 + (rng() - 0.5) * 8;
+      const py = ty * tileSize + 8 + (rng() - 0.5) * 8;
+      if (i < 3 && Math.hypot(tx - spawnTx, ty - spawnTy) > 15) continue;
+      addProp({ id: propId++, type: 'glowing_plant', x: px, y: py, solid: false, radius: 2, variant: i % 3, territory: territories[idx(tx, ty)], glowColor: plantGlow, glowRadius: 40 });
+      break;
+    }
+  }
+
   // 12 Energy Poles (Shrines) across the 10x map — synced 2-minute respawn cooldown!
   const shrineTypes: { type: PropType; glow: string }[] = [
     { type: 'shrine_regen', glow: '#54eb7e' },

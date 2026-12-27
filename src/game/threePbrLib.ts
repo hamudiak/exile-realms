@@ -108,6 +108,51 @@ export function makeGroundShadowTex(): THREE.CanvasTexture {
   return tex;
 }
 
+export function makeContactAoTex(): THREE.CanvasTexture {
+  // Tight grounded dark ambient-occlusion contact shadow directly under feet / hooves / trunks / bases
+  const S = 512;
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext('2d')!;
+  const half = S / 2;
+  const g = ctx.createRadialGradient(half, half, S * 0.01, half, half, S * 0.46);
+  g.addColorStop(0.0, 'rgba(1,2,5,0.82)');
+  g.addColorStop(0.32, 'rgba(2,3,7,0.62)');
+  g.addColorStop(0.64, 'rgba(3,5,10,0.22)');
+  g.addColorStop(1.0, 'rgba(3,5,10,0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, S, S);
+  const tex = finishTex(c, true, false);
+  tex.anisotropy = 4;
+  return tex;
+}
+
+export function makeSoftCastShadowTex(): THREE.CanvasTexture {
+  // Directional elongated soft shadow anchored near left edge (x=0.14) so rotating/scaling stretches cleanly from base!
+  const S = 512;
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const ctx = c.getContext('2d')!;
+  ctx.save();
+  ctx.translate(S * 0.54, S * 0.5);
+  ctx.scale(1.0, 0.52);
+  const g = ctx.createRadialGradient(-S * 0.14, 0, S * 0.04, 0, 0, S * 0.44);
+  g.addColorStop(0.0, 'rgba(3,5,11,0.72)');
+  g.addColorStop(0.36, 'rgba(3,5,11,0.52)');
+  g.addColorStop(0.7, 'rgba(3,5,11,0.20)');
+  g.addColorStop(1.0, 'rgba(3,5,11,0.0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(0, 0, S * 0.44, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+  const tex = finishTex(c, true, false);
+  tex.anisotropy = 4;
+  return tex;
+}
+
 // ---------- Procedural 512×512 PBR Generators ----------
 
 function makeBarkSet(
@@ -550,6 +595,8 @@ function makeScaleOrArmorSet(
 
 export interface PbrTextureLibrary {
   shadowTex: THREE.CanvasTexture;
+  contactAoTex: THREE.CanvasTexture;
+  castShadowTex: THREE.CanvasTexture;
   barkOak: PbrTexSet;
   barkConifer: PbrTexSet;
   barkCharred: PbrTexSet;
@@ -584,6 +631,8 @@ export interface PbrTextureLibrary {
 export function makePbrTextureLibrary(): PbrTextureLibrary {
   return {
     shadowTex: makeGroundShadowTex(),
+    contactAoTex: makeContactAoTex(),
+    castShadowTex: makeSoftCastShadowTex(),
     barkOak: makeBarkSet(11, ['#4f3723', '#2e1e12', '#6b4c32']),
     barkConifer: makeBarkSet(12, ['#452d1d', '#291a10', '#5c3c26']),
     barkCharred: makeBarkSet(13, ['#1e1818', '#0d0909', '#362724'], { ember: '#ff6a00' }),
@@ -618,8 +667,10 @@ export function makePbrTextureLibrary(): PbrTextureLibrary {
 
 export function disposePbrTextureLibrary(lib: PbrTextureLibrary) {
   lib.shadowTex.dispose();
+  lib.contactAoTex.dispose();
+  lib.castShadowTex.dispose();
   for (const [k, v] of Object.entries(lib)) {
-    if (k === 'shadowTex') continue;
+    if (k === 'shadowTex' || k === 'contactAoTex' || k === 'castShadowTex') continue;
     disposePbrSet(v as PbrTexSet);
   }
 }

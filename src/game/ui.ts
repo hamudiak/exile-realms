@@ -53,7 +53,7 @@ import {
 } from './types';
 import { drawJumpscareVisage } from './worldThreats';
 
-type ModalId = 'bag' | 'tree' | 'gems' | 'summons' | 'quests' | 'map' | 'shop' | null;
+type ModalId = 'bag' | 'tree' | 'gems' | 'summons' | 'quests' | 'map' | 'shop' | 'gfx' | null;
 
 export class GameUI {
   engine: GameEngine;
@@ -810,6 +810,7 @@ export class GameUI {
     document.getElementById('btn-shop')?.addEventListener('click', () => this.toggleModal('shop'));
     document.getElementById('btn-ride')?.addEventListener('click', () => this.engine.toggleMount());
     document.getElementById('btn-audio')!.addEventListener('click', () => this.showToast(this.engine.audio.toggleMute() ? 'Audio muted' : 'Audio enabled'));
+    document.getElementById('btn-gfx')?.addEventListener('click', () => this.toggleModal('gfx'));
     document.getElementById('btn-guide')!.addEventListener('click', () => this.toggleGuideOverlay());
     document.getElementById('btn-close-guide')!.addEventListener('click', () => this.toggleGuideOverlay(false));
     document.getElementById('btn-toggle-jumpscares')?.addEventListener('click', (e) => {
@@ -879,6 +880,7 @@ export class GameUI {
       else if (k === 'p') this.toggleModal('shop');
       else if (k === 'h') this.engine.toggleMount();
       else if (k === 'n') this.showToast(this.engine.audio.toggleMute() ? 'Audio muted' : 'Audio enabled');
+      else if (k === 'o') this.toggleModal('gfx');
     });
     window.addEventListener('keyup', (e) => {
       if (e.key === 'Tab' || e.code === 'Tab') this.setTabPlayerList(false);
@@ -1327,6 +1329,14 @@ export class GameUI {
     ip.classList.toggle('hidden', !snap.interactPrompt || !!this.activeModal);
     if (snap.interactPrompt) ip.textContent = snap.interactPrompt;
     document.getElementById('btn-audio')!.classList.toggle('active', snap.muted);
+    if (this.activeModal === 'gfx') {
+      const badge = document.getElementById('gfx-fps-badge');
+      if (badge) {
+        const fps = this.engine.getLiveFps();
+        badge.textContent = `${fps} FPS`;
+        badge.className = `gfx-fps-badge ${fps >= 50 ? '' : fps >= 32 ? 'warn' : 'low'}`;
+      }
+    }
   }
 
   private showTerritoryBanner(name: string, sub: string) {
@@ -1381,6 +1391,7 @@ export class GameUI {
     else if (this.activeModal === 'quests') this.renderQuestsModal();
     else if (this.activeModal === 'map') this.renderMapModal();
     else if (this.activeModal === 'shop') this.renderShopModal();
+    else if (this.activeModal === 'gfx') this.renderGfxModal();
     this.modalSubtitle.textContent = `LIVE • UNTARGETABLE • ${this.modalSubtitle.textContent}`;
   }
 
@@ -1690,6 +1701,83 @@ export class GameUI {
       });
     }
     this.modalBody.appendChild(list);
+  }
+
+  private renderGfxModal() {
+    const s = this.engine.getGraphicsSettings();
+    const fps = this.engine.getLiveFps();
+    const fpsCls = fps >= 50 ? '' : fps >= 32 ? 'warn' : 'low';
+    this.modalTitle.textContent = 'Graphics & VFX Settings';
+    this.modalSubtitle.textContent = 'Lighting, Shadows, Volumetric Fog, Bloom & Comfort Options';
+    this.modalBody.innerHTML = `
+      <div class="gfx-panel">
+        <div class="gfx-top-row">
+          <div>
+            <div style="font-weight:700;color:#fef3c7;font-size:13.5px">Target: 60 FPS Cross-Play</div>
+            <div style="font-size:11px;color:#94a3b8">Changes apply live and save automatically.</div>
+          </div>
+          <span class="gfx-fps-badge ${fpsCls}" id="gfx-fps-badge">${fps} FPS</span>
+        </div>
+        <div>
+          <div class="gfx-section-label">Visual Quality Preset</div>
+          <div class="gfx-preset-row">
+            <button type="button" class="gfx-preset-btn ${s.quality === 'low' ? 'active' : ''}" data-gfx-q="low">
+              <span class="gfx-preset-name">Low</span>
+              <span class="gfx-preset-sub">Max FPS • Basic night shroud, 2 dynamic lights, no bloom/fog</span>
+            </button>
+            <button type="button" class="gfx-preset-btn ${s.quality === 'medium' ? 'active' : ''}" data-gfx-q="medium">
+              <span class="gfx-preset-name">Medium</span>
+              <span class="gfx-preset-sub">Balanced • Bloom, fog, 3 light shafts, light cutouts &amp; 5 3D lights</span>
+            </button>
+            <button type="button" class="gfx-preset-btn ${s.quality === 'high' ? 'active' : ''}" data-gfx-q="high">
+              <span class="gfx-preset-name">High</span>
+              <span class="gfx-preset-sub">Ultra • Full bloom, 6 shafts, 8 3D lights, max shadow range</span>
+            </button>
+          </div>
+        </div>
+        <div class="gfx-slider-card">
+          <div>
+            <div class="gfx-slider-head">
+              <span>Screen Shake Intensity</span>
+              <span class="gfx-slider-val" id="gfx-shake-val">${Math.round(s.shakeIntensity * 100)}%</span>
+            </div>
+            <input class="gfx-slider" id="gfx-shake-slider" type="range" min="0" max="100" step="5" value="${Math.round(s.shakeIntensity * 100)}" />
+          </div>
+          <div>
+            <div class="gfx-slider-head">
+              <span>Flash &amp; Bloom Intensity</span>
+              <span class="gfx-slider-val" id="gfx-flash-val">${Math.round(s.flashIntensity * 100)}%</span>
+            </div>
+            <input class="gfx-slider" id="gfx-flash-slider" type="range" min="0" max="100" step="5" value="${Math.round(s.flashIntensity * 100)}" />
+          </div>
+        </div>
+        <div class="gfx-note">
+          Phase 1 Lighting active: sun &amp; moon orbit smoothly across dawn, day, dusk &amp; night, casting rotating soft shadows with solid contact AO. Enemies, hazards &amp; attack warnings always stay sharp above fog and bloom.
+        </div>
+      </div>
+    `;
+    this.modalBody.querySelectorAll<HTMLButtonElement>('[data-gfx-q]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const q = btn.dataset.gfxQ as 'low' | 'medium' | 'high';
+        this.engine.setGraphicsSettings({ quality: q });
+        this.showToast(`Graphics preset set to ${q.toUpperCase()}`);
+        this.renderGfxModal();
+      });
+    });
+    const shakeEl = document.getElementById('gfx-shake-slider') as HTMLInputElement | null;
+    const shakeVal = document.getElementById('gfx-shake-val');
+    shakeEl?.addEventListener('input', () => {
+      const pct = Number(shakeEl.value);
+      if (shakeVal) shakeVal.textContent = `${pct}%`;
+      this.engine.setGraphicsSettings({ shakeIntensity: pct / 100 });
+    });
+    const flashEl = document.getElementById('gfx-flash-slider') as HTMLInputElement | null;
+    const flashVal = document.getElementById('gfx-flash-val');
+    flashEl?.addEventListener('input', () => {
+      const pct = Number(flashEl.value);
+      if (flashVal) flashVal.textContent = `${pct}%`;
+      this.engine.setGraphicsSettings({ flashIntensity: pct / 100 });
+    });
   }
 
   private renderShopModal() {

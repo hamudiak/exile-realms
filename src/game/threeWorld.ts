@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { SolarLunarState } from './lighting';
 import { getBiomeHazardEpochPhase, isGroundLayerHazard } from './worldThreats';
 import { ThreeGltfBank, GltfInstance, GltfInstanceOpts } from './threeGltfBank';
 import { ThreeV2AssetLoader, V2RigInstance, V2SkinTier, V2UnitSpec, V2_VERTICAL_SLICE_SPECS } from './threeV2Rig';
@@ -88,23 +89,19 @@ interface PooledObj {
   mats?: THREE.MeshStandardMaterial[];
   baseOp?: number[];
   baseEm?: number[];
+  contactShadow?: THREE.Mesh;
+  castShadow?: THREE.Mesh;
+  castHeight?: number;
+  castBaseW?: number;
+  castBaseL?: number;
+  nightEmissiveMats?: { mat: THREE.MeshStandardMaterial; baseDay: number; baseNight: number; flickerSpeed: number; seed: number }[];
+  nightFlames?: THREE.Object3D[];
   inUse: boolean;
 }
 
 const TILT_X = 0.5;
 const COS_TILT = Math.cos(TILT_X);
 const UNIT_Z = new THREE.Vector3(0, 0, 1);
-
-function makeShadowDisc(tex: THREE.CanvasTexture, rx: number, ry: number): THREE.Mesh {
-  const m = new THREE.Mesh(
-    new THREE.PlaneGeometry(rx * 2, ry * 2),
-    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 0.9 })
-  );
-  m.rotation.x = -Math.PI / 2;
-  m.position.y = 0.25;
-  m.renderOrder = -8;
-  return m;
-}
 
 function makePbrMat(
   set: PbrTexSet,
@@ -379,6 +376,8 @@ export class ThreeWorldManager {
   private geoRockB: THREE.BufferGeometry;
   private geoBeamUnit: THREE.CylinderGeometry;
   private geoImpactOrb: THREE.SphereGeometry;
+  private geoContactShadowUnit: THREE.PlaneGeometry;
+  private geoCastShadowUnit: THREE.PlaneGeometry;
 
   constructor(scene: THREE.Scene, lib: PbrTextureLibrary, gltfBank: ThreeGltfBank, v2Loader?: ThreeV2AssetLoader) {
     this.scene = scene;
@@ -454,6 +453,71 @@ export class ThreeWorldManager {
     this.geoBeamUnit.rotateX(Math.PI / 2);
     this.geoBeamUnit.translate(0, 0, 0.5);
     this.geoImpactOrb = new THREE.SphereGeometry(3.4, 10, 8);
+    this.geoContactShadowUnit = new THREE.PlaneGeometry(1, 1);
+    this.geoContactShadowUnit.rotateX(-Math.PI / 2);
+    this.geoCastShadowUnit = new THREE.PlaneGeometry(1, 1);
+    this.geoCastShadowUnit.rotateX(-Math.PI / 2);
+    this.geoCastShadowUnit.translate(0.36, 0, 0);
+  }
+
+  private attachDualShadow(tilt: THREE.Group, obj: PooledObj, rx: number, ry: number, heightFactor = 1.0) {
+    const contact = new THREE.Mesh(
+      this.geoContactShadowUnit,
+      new THREE.MeshBasicMaterial({ map: this.lib.contactAoTex, transparent: true, depthWrite: false, opacity: 0.72 })
+    );
+    contact.position.y = 0.28;
+    contact.scale.set(rx * 1.9, 1, ry * 1.7);
+    contact.renderOrder = -7;
+
+    const cast = new THREE.Mesh(
+      this.geoCastShadowUnit,
+      new THREE.MeshBasicMaterial({ map: this.lib.castShadowTex, transparent: true, depthWrite: false, opacity: 0.48 })
+    );
+    cast.position.y = 0.20;
+    cast.renderOrder = -9;
+
+    tilt.add(contact, cast);
+    obj.contactShadow = contact;
+    obj.castShadow = cast;
+    obj.castHeight = heightFactor;
+    obj.castBaseW = Math.max(8, rx * 2.05);
+    obj.castBaseL = Math.max(10, rx * 2.15);
+  }
+
+  private updateDualShadow(
+    obj: PooledObj,
+    wx: number,
+    wy: number,
+    camX: number,
+    camY: number,
+    logicalW: number,
+    logicalH: number,
+    solar: SolarLunarState,
+    shadowDistLimit: number,
+    aoStrength: number
+  ) {
+    if (obj.contactShadow) {
+      const cMat = obj.contactShadow.material as THREE.MeshBasicMaterial;
+      cMat.opacity = Math.min(0.92, 0.72 * aoStrength);
+    }
+    if (obj.castShadow && obj.castBaseL && obj.castBaseW) {
+      const cx = camX + logicalW * 0.5;
+      const cy = camY + logicalH * 0.5;
+      const dist = Math.hypot(wx - cx, wy - cy);
+      if (dist > shadowDistLimit * 1.15) {
+        obj.castShadow.visible = false;
+        return;
+      }
+      const distFade = dist <= shadowDistLimit * 0.75
+        ? 1
+        : Math.max(0, 1 - (dist - shadowDistLimit * 0.75) / (shadowDistLimit * 0.4));
+      obj.castShadow.visible = distFade > 0.04;
+      const hf = obj.castHeight ?? 1.0;
+      const len = obj.castBaseL * solar.shadowLength * (0.58 + hf * 0.42);
+      obj.castShadow.rotation.y = -solar.shadowAngle;
+      obj.castShadow.scale.set(len, 1, obj.castBaseW * (0.85 + Math.min(0.45, hf * 0.14)));
+      (obj.castShadow.material as THREE.MeshBasicMaterial).opacity = solar.shadowAlpha * distFade;
+    }
   }
 
   private acquire(poolMap: Map<string, PooledObj[]>, key: string, builder: () => PooledObj): PooledObj {
@@ -562,7 +626,7 @@ export class ThreeWorldManager {
         fl.position.set(1.5, 22, 0);
         modelWrap.add(fl);
       }
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 11.5, 7.5));
+      this.attachDualShadow(tilt, obj, 11.5, 7.5, 2.05);
       obj.animA = modelWrap;
     } else if (type === 'oak') {
       fb.add(new THREE.Mesh(this.geoOakTrunk, this.matBarkOak));
@@ -576,7 +640,7 @@ export class ThreeWorldManager {
         crown.position.set(lx, ly, lz);
         fb.add(crown);
       }
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 13.5, 8.8));
+      this.attachDualShadow(tilt, obj, 13.5, 8.8, 1.95);
       obj.animA = modelWrap;
     } else if (type === 'dead_tree') {
       fb.add(new THREE.Mesh(this.geoDeadTrunk, this.matBarkDead));
@@ -588,7 +652,7 @@ export class ThreeWorldManager {
       for (const pts of branchDirs) {
         fb.add(new THREE.Mesh(makeCurvedSpike(pts, 1.3, 0.25, 6), this.matBarkDead));
       }
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 9.5, 6.0));
+      this.attachDualShadow(tilt, obj, 9.5, 6.0, 1.85);
       obj.animA = modelWrap;
     } else if (type === 'rock') {
       const geo = variant % 2 === 0 ? this.geoRockA : this.geoRockB;
@@ -596,18 +660,18 @@ export class ThreeWorldManager {
       m.position.y = 2.0;
       m.rotation.y = variant * 1.4;
       fb.add(m);
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 8.8, 5.5));
+      this.attachDualShadow(tilt, obj, 8.8, 5.5, 0.65);
     } else if (type === 'stump') {
       const st = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 4.6, 5.2, 9), this.matBarkOak);
       st.position.y = 2.6;
       fb.add(st);
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 5.6, 3.6));
+      this.attachDualShadow(tilt, obj, 5.6, 3.6, 0.45);
     } else if (type === 'fallen_log') {
       const log = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 3.0, 15.0, 9), this.matBarkOak);
       log.rotation.z = Math.PI / 2;
       log.position.y = 2.4;
       fb.add(log);
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 8.5, 3.4));
+      this.attachDualShadow(tilt, obj, 8.5, 3.4, 0.4);
     } else if (type === 'bush') {
       for (const [bx, by, bz, r] of [[0, 3.5, 0, 4.4], [-3.4, 2.6, 1.2, 3.2], [3.5, 2.5, -1.0, 3.0]]) {
         const b = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), this.matFolOak);
@@ -615,7 +679,7 @@ export class ThreeWorldManager {
         b.position.set(bx, by, bz);
         fb.add(b);
       }
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 6.2, 3.8));
+      this.attachDualShadow(tilt, obj, 6.2, 3.8, 0.55);
     } else if (type === 'flowers') {
       const col = variant % 3 === 0 ? 0xfef08a : variant % 3 === 1 ? 0xf472b6 : 0x7dd3fc;
       const fMat = new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.35, roughness: 0.5 });
@@ -644,17 +708,17 @@ export class ThreeWorldManager {
       const slab = new THREE.Mesh(new THREE.BoxGeometry(7.2, 9.5, 2.4), this.matGrave);
       slab.position.y = 4.6;
       fb.add(slab);
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 5.6, 3.2));
+      this.attachDualShadow(tilt, obj, 5.6, 3.2, 0.9);
     } else if (type === 'bone_pile') {
       const skull = new THREE.Mesh(new THREE.SphereGeometry(2.6, 10, 8), this.matBone);
       skull.position.set(0, 2.2, 0.8);
       fb.add(skull);
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 5.8, 3.6));
+      this.attachDualShadow(tilt, obj, 5.8, 3.6, 0.4);
     } else if (type === 'crystal_spire') {
       const c1 = new THREE.Mesh(new THREE.ConeGeometry(4.2, 22, 6), this.matCrystal);
       c1.position.y = 10.5;
       fb.add(c1);
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 7.2, 4.5));
+      this.attachDualShadow(tilt, obj, 7.2, 4.5, 1.55);
     } else if (type === 'void_monolith') {
       const base = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 6.4, 3.0, 6), this.matObsidian);
       base.position.y = 1.5;
@@ -662,16 +726,20 @@ export class ThreeWorldManager {
       const spire = new THREE.Mesh(new THREE.OctahedronGeometry(4.6, 0), this.matVoidRune);
       spire.scale.set(0.72, 2.2, 0.72);
       spire.position.y = 22.0;
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 7.6, 4.8), spire);
+      this.attachDualShadow(tilt, obj, 7.6, 4.8, 1.6);
+      tilt.add(spire);
       obj.animB = spire;
     } else if (type === 'lantern_post') {
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.9, 19, 6), this.matIron);
       pole.position.y = 9.5;
       fb.add(pole);
-      const bulb = new THREE.Mesh(new THREE.OctahedronGeometry(2.0, 0), new THREE.MeshBasicMaterial({ color: 0xffdc73 }));
+      const bulbMat = new THREE.MeshStandardMaterial({ color: 0xffe49c, emissive: 0xffb347, emissiveIntensity: 0.5, roughness: 0.25 });
+      const bulb = new THREE.Mesh(new THREE.OctahedronGeometry(2.0, 0), bulbMat);
       bulb.position.set(0, 22.2, 0);
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 4.5, 2.8), bulb);
+      this.attachDualShadow(tilt, obj, 4.5, 2.8, 1.35);
+      tilt.add(bulb);
       obj.animB = bulb;
+      obj.nightEmissiveMats = [{ mat: bulbMat, baseDay: 0.38, baseNight: 2.35, flickerSpeed: 9.2, seed: variant * 1.7 + 0.5 }];
     } else if (type === 'brazier') {
       const bowl = new THREE.Mesh(new THREE.CylinderGeometry(4.8, 2.6, 5.8, 8), this.matIron);
       bowl.position.y = 4.2;
@@ -681,7 +749,128 @@ export class ThreeWorldManager {
       const fl2 = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 11.5, 2, 5), this.flameShader);
       fl2.position.y = 11.8;
       fl2.rotation.y = Math.PI / 2;
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 5.8, 3.6), fl1, fl2);
+      this.attachDualShadow(tilt, obj, 5.8, 3.6, 0.9);
+      tilt.add(fl1, fl2);
+      obj.nightFlames = [fl1, fl2];
+    } else if (type === 'torch_post') {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 1.25, 18.5, 7), this.matBarkOak);
+      post.position.y = 9.25;
+      const bandA = new THREE.Mesh(new THREE.CylinderGeometry(1.18, 1.18, 1.2, 7), this.matIron);
+      bandA.position.y = 14.5;
+      const bandB = new THREE.Mesh(new THREE.CylinderGeometry(1.38, 1.38, 1.2, 7), this.matIron);
+      bandB.position.y = 6.0;
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.1, 4.2), this.matIron);
+      arm.position.set(0, 17.8, 2.0);
+      const basket = new THREE.Mesh(new THREE.CylinderGeometry(2.15, 1.2, 3.2, 7), this.matIron);
+      basket.position.set(0, 19.3, 3.4);
+      const emberMat = new THREE.MeshStandardMaterial({ color: 0xff5a00, emissive: 0xff6d00, emissiveIntensity: 0.7, roughness: 0.5 });
+      const embers = new THREE.Mesh(new THREE.SphereGeometry(1.5, 7, 6), emberMat);
+      embers.scale.set(1.1, 0.55, 1.1);
+      embers.position.set(0, 20.6, 3.4);
+      const fl1 = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 9.6, 2, 4), this.flameShader);
+      fl1.position.set(0, 24.4, 3.4);
+      const fl2 = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 9.6, 2, 4), this.flameShader);
+      fl2.position.set(0, 24.4, 3.4);
+      fl2.rotation.y = Math.PI / 2;
+      fb.add(post, bandA, bandB, arm, basket, embers);
+      this.attachDualShadow(tilt, obj, 4.6, 2.9, 1.35);
+      tilt.add(fl1, fl2);
+      obj.nightFlames = [fl1, fl2];
+      obj.nightEmissiveMats = [{ mat: emberMat, baseDay: 0.55, baseNight: 2.6, flickerSpeed: 12.5, seed: variant * 2.1 }];
+    } else if (type === 'campfire') {
+      // Ring of 8 displaced hearth stones
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        const st = new THREE.Mesh(new THREE.DodecahedronGeometry(1.85 + (i % 2) * 0.45, 0), this.matRock);
+        st.scale.set(1.15, 0.68, 1.0);
+        st.position.set(Math.cos(a) * 6.2, 0.9, Math.sin(a) * 6.2);
+        st.rotation.y = a;
+        fb.add(st);
+      }
+      // 3 crossed charred firewood logs
+      for (let i = 0; i < 3; i++) {
+        const lg = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.15, 8.8, 7), this.matBarkCharred);
+        lg.rotation.z = Math.PI * 0.42;
+        lg.rotation.y = (i / 3) * Math.PI;
+        lg.position.y = 1.6;
+        fb.add(lg);
+      }
+      const emberMat = new THREE.MeshStandardMaterial({ color: 0x6b1d0a, emissive: 0xff5100, emissiveIntensity: 0.95, roughness: 0.72 });
+      const bed = new THREE.Mesh(new THREE.CylinderGeometry(4.4, 4.8, 1.1, 10), emberMat);
+      bed.position.y = 0.65;
+      fb.add(bed);
+      const fl1 = new THREE.Mesh(new THREE.PlaneGeometry(8.8, 13.5, 2, 5), this.flameShader);
+      fl1.position.y = 7.4;
+      const fl2 = new THREE.Mesh(new THREE.PlaneGeometry(8.8, 13.5, 2, 5), this.flameShader);
+      fl2.position.y = 7.4;
+      fl2.rotation.y = Math.PI / 2;
+      this.attachDualShadow(tilt, obj, 7.6, 5.0, 0.72);
+      tilt.add(fl1, fl2);
+      obj.nightFlames = [fl1, fl2];
+      obj.nightEmissiveMats = [{ mat: emberMat, baseDay: 0.75, baseNight: 2.8, flickerSpeed: 10.4, seed: variant * 3.3 }];
+    } else if (type === 'ruin_cottage') {
+      // Gothic weathered stone cottage with gabled slate roof, timber beams, chimney & flickering lit windows!
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(24.5, 2.2, 18.5), this.matRock);
+      plinth.position.y = 1.1;
+      const walls = new THREE.Mesh(new THREE.BoxGeometry(22.4, 14.0, 16.4), this.matGrave);
+      walls.position.y = 9.0;
+      const beamMat = this.matBarkOak;
+      for (const sx of [-11.2, 11.2]) {
+        for (const sz of [-8.2, 8.2]) {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(1.7, 14.6, 1.7), beamMat);
+          post.position.set(sx, 9.2, sz);
+          fb.add(post);
+        }
+      }
+      const roofMat = new THREE.MeshStandardMaterial({ color: 0x2a2f3a, bumpMap: this.lib.stoneGrave.bumpMap, bumpScale: 0.7, roughness: 0.78, metalness: 0.12 });
+      const roofL = new THREE.Mesh(new THREE.BoxGeometry(25.6, 1.6, 11.8), roofMat);
+      roofL.position.set(0, 18.4, 4.4);
+      roofL.rotation.x = 0.56;
+      const roofR = new THREE.Mesh(new THREE.BoxGeometry(25.6, 1.6, 11.8), roofMat);
+      roofR.position.set(0, 18.4, -4.4);
+      roofR.rotation.x = -0.56;
+      const ridge = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 1.25, 25.8, 6), beamMat);
+      ridge.rotation.z = Math.PI / 2;
+      ridge.position.y = 21.8;
+      const chimney = new THREE.Mesh(new THREE.BoxGeometry(4.2, 11.0, 4.2), this.matRock);
+      chimney.position.set(7.4, 21.8, -3.2);
+      const door = new THREE.Mesh(new THREE.BoxGeometry(4.8, 8.4, 0.9), beamMat);
+      door.position.set(0, 6.2, 8.15);
+      // Warm glowing amber window panes with iron mullions (kindling smoothly at night!)
+      const winMat = new THREE.MeshStandardMaterial({ color: 0x3b2c1a, emissive: 0xffb347, emissiveIntensity: 0.08, roughness: 0.22, metalness: 0.15 });
+      const wL = new THREE.Mesh(new THREE.BoxGeometry(3.8, 3.8, 0.7), winMat);
+      wL.position.set(-6.4, 10.6, 8.2);
+      const wR = new THREE.Mesh(new THREE.BoxGeometry(3.8, 3.8, 0.7), winMat);
+      wR.position.set(6.4, 10.6, 8.2);
+      const wSide = new THREE.Mesh(new THREE.BoxGeometry(0.7, 3.6, 3.6), winMat);
+      wSide.position.set(11.2, 10.6, 0);
+      const mulL1 = new THREE.Mesh(new THREE.BoxGeometry(3.9, 0.38, 0.9), this.matIron);
+      mulL1.position.set(-6.4, 10.6, 8.22);
+      const mulL2 = new THREE.Mesh(new THREE.BoxGeometry(0.38, 3.9, 0.9), this.matIron);
+      mulL2.position.set(-6.4, 10.6, 8.22);
+      const mulR1 = new THREE.Mesh(new THREE.BoxGeometry(3.9, 0.38, 0.9), this.matIron);
+      mulR1.position.set(6.4, 10.6, 8.22);
+      const mulR2 = new THREE.Mesh(new THREE.BoxGeometry(0.38, 3.9, 0.9), this.matIron);
+      mulR2.position.set(6.4, 10.6, 8.22);
+      fb.add(plinth, walls, roofL, roofR, ridge, chimney, door, wL, wR, wSide, mulL1, mulL2, mulR1, mulR2);
+      this.attachDualShadow(tilt, obj, 16.0, 10.5, 1.85);
+      obj.nightEmissiveMats = [{ mat: winMat, baseDay: 0.06, baseNight: 2.0, flickerSpeed: 4.8, seed: variant * 2.7 + 1.1 }];
+    } else if (type === 'glowing_plant') {
+      const pCol = variant % 3 === 0 ? 0x5ef2b6 : variant % 3 === 1 ? 0x67e8f9 : 0xe879f9;
+      const capMat = new THREE.MeshStandardMaterial({ color: pCol, emissive: pCol, emissiveIntensity: 0.32, roughness: 0.3, transparent: true, opacity: 0.94 });
+      const stemMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.85 });
+      const offsets: [number, number, number][] = [
+        [0, 0, 1.0], [-3.2, 1.6, 0.72], [3.0, -1.2, 0.8], [1.4, 2.8, 0.62]
+      ];
+      for (const [ox, oz, sc] of offsets) {
+        const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.45 * sc, 0.68 * sc, 4.8 * sc, 6), stemMat);
+        stem.position.set(ox, 2.4 * sc, oz);
+        const cap = new THREE.Mesh(new THREE.SphereGeometry(2.3 * sc, 9, 6, 0, Math.PI * 2, 0, Math.PI * 0.58), capMat);
+        cap.position.set(ox, 4.6 * sc, oz);
+        fb.add(stem, cap);
+      }
+      this.attachDualShadow(tilt, obj, 5.2, 3.2, 0.42);
+      obj.nightEmissiveMats = [{ mat: capMat, baseDay: 0.22, baseNight: 1.95, flickerSpeed: 2.6, seed: variant * 1.9 }];
     } else if (type.startsWith('shrine_')) {
       const col = type === 'shrine_regen' ? 0x4ade80 : type === 'shrine_haste' ? 0x38bdf8 : type === 'shrine_invis' ? 0xc084fc : 0xfacc15;
       const base = new THREE.Mesh(new THREE.CylinderGeometry(5.5, 6.8, 4.5, 6), this.matRock);
@@ -694,7 +883,8 @@ export class ThreeWorldManager {
       const halo = new THREE.Mesh(new THREE.TorusGeometry(6.8, 0.65, 6, 18), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.72 }));
       halo.rotation.x = Math.PI / 2;
       halo.position.y = 13.8;
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 7.6, 4.8), core, halo);
+      this.attachDualShadow(tilt, obj, 7.6, 4.8, 1.3);
+      tilt.add(core, halo);
       obj.animB = core;
       obj.animC = halo;
       obj.mats = [matCore];
@@ -721,7 +911,7 @@ export class ThreeWorldManager {
       fb.add(body, trimBot, trimMid, lid);
       obj.animA = lid;
       obj.gltfAltSpec = { path: 'props/chest_open.glb', opts: { targetHeight: 13.5 } };
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 7.6, 4.8));
+      this.attachDualShadow(tilt, obj, 7.6, 4.8, 0.72);
     } else if (type === 'waypoint' || type === 'map_portal' || type === 'void_breach_portal' || type === 'void_exit_portal') {
       const isVoid = type === 'void_breach_portal';
       const isExit = type === 'void_exit_portal';
@@ -742,7 +932,8 @@ export class ThreeWorldManager {
         disc.position.y = 14.2;
         const base = new THREE.Mesh(new THREE.BoxGeometry(18, 2.6, 6), this.matRock);
         base.position.y = 1.3;
-        tilt.add(makeShadowDisc(this.lib.shadowTex, 12, 6), base, frame, disc);
+        this.attachDualShadow(tilt, obj, 12, 6, 1.65);
+        tilt.add(base, frame, disc);
         obj.animB = frame;
       }
     }
@@ -791,7 +982,8 @@ export class ThreeWorldManager {
       const beams = new THREE.Group();
       root.add(beams);
 
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 9.5, 5.8), base, obelisk, collar, eyeGroup);
+      this.attachDualShadow(tilt, obj, 9.5, 5.8, 1.45);
+      tilt.add(base, obelisk, collar, eyeGroup);
       obj.animB = eyeGroup;
       obj.beamGroup = beams;
       obj.beamEntries = [];
@@ -803,7 +995,8 @@ export class ThreeWorldManager {
       const glass = new THREE.Mesh(new THREE.CircleGeometry(10.2, 18), glassMat);
       glass.scale.set(0.72, 1.2, 1);
       glass.position.y = 16;
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 9.5, 5.2), frame, glass);
+      this.attachDualShadow(tilt, obj, 9.5, 5.2, 1.45);
+      tilt.add(frame, glass);
       obj.mats = [glassMat];
     } else if (kind === 'soul_gallows') {
       const post = new THREE.Mesh(new THREE.BoxGeometry(3.2, 34, 3.2), this.matBarkDead);
@@ -817,7 +1010,8 @@ export class ThreeWorldManager {
       const skull = new THREE.Mesh(new THREE.SphereGeometry(3.6, 10, 8), this.matBone);
       skull.position.y = -10.5;
       lantern.add(chain, skull);
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 10.5, 5.5), post, arm, lantern);
+      this.attachDualShadow(tilt, obj, 10.5, 5.5, 1.65);
+      tilt.add(post, arm, lantern);
       obj.animA = lantern;
     } else if (kind === 'sculk_shrieker') {
       const maw = new THREE.Mesh(new THREE.CylinderGeometry(9.5, 11.5, 8.5, 8), new THREE.MeshStandardMaterial({ color: 0x0c2733, emissive: 0x0891b2, emissiveIntensity: 0.55, roughness: 0.35 }));
@@ -832,7 +1026,8 @@ export class ThreeWorldManager {
       const ring = new THREE.Mesh(new THREE.RingGeometry(12, 16, 24), rMat);
       ring.rotation.x = -Math.PI / 2;
       ring.position.y = 1.5;
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 11, 6.5), maw, ring);
+      this.attachDualShadow(tilt, obj, 11, 6.5, 0.85);
+      tilt.add(maw, ring);
       obj.extraRing = ring;
       obj.extraRingMat = rMat;
     } else if (kind === 'lightning_pylon') {
@@ -849,7 +1044,8 @@ export class ThreeWorldManager {
       const orbMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
       const orb = new THREE.Mesh(new THREE.OctahedronGeometry(4.8, 1), orbMat);
       orb.position.y = 35;
-      tilt.add(makeShadowDisc(this.lib.shadowTex, 8.8, 5.2), base, rod, coilA, coilB, orb);
+      this.attachDualShadow(tilt, obj, 8.8, 5.2, 1.75);
+      tilt.add(base, rod, coilA, coilB, orb);
       obj.animB = orb;
     } else if (kind === 'void_fissure') {
       const crack = new THREE.Mesh(new THREE.OctahedronGeometry(7.2, 0), this.matVoidRune);
@@ -874,11 +1070,16 @@ export class ThreeWorldManager {
     body.rotation.order = 'YXZ';
 
     const shR = kind === 'cow' ? 11.2 : kind === 'dog' ? 7.8 : kind === 'rabbit' ? 7.6 : kind === 'cat' ? 6.8 : kind === 'rat' ? 4.4 : 4.8;
-    const shadow = makeShadowDisc(this.lib.shadowTex, shR, shR * 0.68);
-    const castSh = makeShadowDisc(this.lib.shadowTex, shR * 1.18, shR * 0.56);
-    castSh.position.set(shR * 0.28, 0.08, -shR * 0.14);
-    (castSh.material as THREE.MeshBasicMaterial).opacity = 0.42;
-    tilt.add(shadow, castSh, body);
+    const critHf = kind === 'cow' ? 0.9 : kind === 'dog' ? 0.65 : kind === 'rabbit' ? 0.55 : kind === 'cat' ? 0.5 : 0.35;
+    const shadowFields: Partial<PooledObj> = {};
+    const shadowHost = { root, tilt, key: `${kind}_${variant % 2}`, inUse: true } as PooledObj;
+    this.attachDualShadow(tilt, shadowHost, shR, shR * 0.68, critHf);
+    shadowFields.contactShadow = shadowHost.contactShadow;
+    shadowFields.castShadow = shadowHost.castShadow;
+    shadowFields.castHeight = shadowHost.castHeight;
+    shadowFields.castBaseW = shadowHost.castBaseW;
+    shadowFields.castBaseL = shadowHost.castBaseL;
+    tilt.add(body);
 
     const makeLeg = (x: number, y: number, z: number, len: number, rad: number, legMat: THREE.Material, hoofMat?: THREE.Material) => {
       const piv = new THREE.Group();
@@ -955,7 +1156,7 @@ export class ThreeWorldManager {
 
       return {
         key: `${kind}_${variant % 2}`, root, tilt, animA: body, animB: headPivot, tail: tailPivot,
-        legs: [legFL, legFR, legBL, legBR], inUse: true
+        legs: [legFL, legFR, legBL, legBR], ...shadowFields, inUse: true
       };
     }
 
@@ -999,7 +1200,7 @@ export class ThreeWorldManager {
 
       return {
         key: `${kind}_${variant % 2}`, root, tilt, animA: body, animB: headPivot, tail: tailPivot,
-        legs: [legFL, legFR, legBL, legBR], inUse: true
+        legs: [legFL, legFR, legBL, legBR], ...shadowFields, inUse: true
       };
     }
 
@@ -1053,7 +1254,7 @@ export class ThreeWorldManager {
 
       return {
         key: `${kind}_${variant % 2}`, root, tilt, animA: body, animB: headPivot, tail: tailPivot,
-        legs: [legFL, legFR, legBL, legBR], inUse: true
+        legs: [legFL, legFR, legBL, legBR], ...shadowFields, inUse: true
       };
     }
 
@@ -1101,7 +1302,7 @@ export class ThreeWorldManager {
 
       return {
         key: `${kind}_${variant % 2}`, root, tilt, animA: body, animB: headPivot, tail: tailPivot,
-        legs: [legFL, legFR, legBL, legBR], inUse: true
+        legs: [legFL, legFR, legBL, legBR], ...shadowFields, inUse: true
       };
     }
 
@@ -1145,7 +1346,7 @@ export class ThreeWorldManager {
 
       return {
         key: `${kind}_${variant % 2}`, root, tilt, animA: body, animB: headPivot, tail: tailPivot,
-        legs: [legFL, legFR, legBL, legBR], inUse: true
+        legs: [legFL, legFR, legBL, legBR], ...shadowFields, inUse: true
       };
     }
 
@@ -1155,7 +1356,7 @@ export class ThreeWorldManager {
     const spec = getCritterGltfSpec(kind, variant);
     const obj: PooledObj = {
       key: `${kind}_${variant % 2}`, root, tilt, fallbackGroup: fb,
-      gltfParent: body, gltfSpec: spec, animA: body, inUse: true
+      gltfParent: body, gltfSpec: spec, animA: body, ...shadowFields, inUse: true
     };
     const mFb = new THREE.MeshStandardMaterial({ color: kind === 'raven' ? 0x1e293b : 0xf5f1e8, roughness: 0.72 });
     const fbMesh = new THREE.Mesh(new THREE.SphereGeometry(2.6, 8, 8), mFb);
@@ -1221,8 +1422,6 @@ export class ThreeWorldManager {
     const exRing = new THREE.Mesh(new THREE.TorusGeometry(12.2, 0.85, 6, 28), exMat);
     exRing.position.y = 11.5;
 
-    tilt.add(makeShadowDisc(this.lib.shadowTex, 8.2, 5.2), ring, exRing, body);
-
     const heroGltf = isSup
       ? { path: 'heroes/royal_cleric.glb', opts: { targetHeight: 24.5, cloneMaterials: true } }
       : { path: 'heroes/knight_hero.glb', opts: { targetHeight: 24.0, cloneMaterials: true } };
@@ -1251,6 +1450,8 @@ export class ThreeWorldManager {
       baseEm: fbMats.map((m) => m.emissiveIntensity),
       inUse: true
     };
+    this.attachDualShadow(tilt, obj, 8.2, 5.2, 1.25);
+    tilt.add(ring, exRing, body);
     this.ensureGltfAttached(obj);
     return obj;
   }
@@ -1298,7 +1499,6 @@ export class ThreeWorldManager {
       wings.push(wL, wR);
     }
 
-    tilt.add(makeShadowDisc(this.lib.shadowTex, 5.8, 3.6), body);
     const spec = getSummonGltfSpec(skillId);
     const obj: PooledObj = {
       key: skillId,
@@ -1314,6 +1514,8 @@ export class ThreeWorldManager {
       baseEm: [0.32, 1.05],
       inUse: true
     };
+    this.attachDualShadow(tilt, obj, 5.8, 3.6, 0.95);
+    tilt.add(body);
     this.ensureGltfAttached(obj);
     return obj;
   }
@@ -1337,7 +1539,10 @@ export class ThreeWorldManager {
     dt: number,
     mobileMode: boolean,
     epochSec: number,
-    hiddenPropId?: number
+    hiddenPropId: number | undefined,
+    solar: SolarLunarState,
+    shadowDistLimit: number,
+    aoStrength: number
   ): number {
     this.flameShader.uniforms.uTime.value = time;
     this.portalMapShader.uniforms.uTime.value = time;
@@ -1372,6 +1577,22 @@ export class ThreeWorldManager {
       propCount++;
       count++;
       o.root.position.set(p.x - camX, -(p.y - camY), depthZ(p.y));
+      this.updateDualShadow(o, p.x, p.y, camX, camY, logicalW, logicalH, solar, shadowDistLimit, aoStrength);
+
+      if (o.nightEmissiveMats) {
+        for (const entry of o.nightEmissiveMats) {
+          const flick = Math.sin(time * entry.flickerSpeed + p.id * 1.3 + entry.seed) * 0.14
+            + Math.cos(time * entry.flickerSpeed * 1.7 + p.id) * 0.06;
+          const base = entry.baseDay + (entry.baseNight - entry.baseDay) * solar.nightGlowFactor;
+          entry.mat.emissiveIntensity = Math.max(0.02, base * (1 + flick * (0.4 + 0.6 * solar.nightGlowFactor)));
+        }
+      }
+      if (o.nightFlames) {
+        const fScale = 0.72 + solar.nightGlowFactor * 0.48 + Math.sin(time * 11 + p.id) * 0.09;
+        for (const fl of o.nightFlames) {
+          fl.scale.set(0.88 + solar.nightGlowFactor * 0.24, fScale, 1);
+        }
+      }
 
       if (o.animA && (p.type === 'conifer' || p.type === 'oak' || p.type === 'frost_pine' || p.type === 'charred_pine' || p.type === 'dead_tree' || p.type === 'cattail')) {
         // GPU vertex shader drives organic branch/leaf wind flutter; subtle root-pivot sway adds gust life!
@@ -1404,6 +1625,7 @@ export class ThreeWorldManager {
         this.activeHazards.set(h.id, o);
         count++;
         o.root.position.set(h.x - camX, -(h.y - camY), depthZ(h.y));
+        this.updateDualShadow(o, h.x, h.y, camX, camY, logicalW, logicalH, solar, shadowDistLimit, aoStrength);
 
         if (h.kind === 'blood_totem' && o.animB && o.beamGroup && o.beamEntries) {
           const EYE_Y = 27 * COS_TILT;
@@ -1510,6 +1732,7 @@ export class ThreeWorldManager {
       critCount++;
       count++;
       o.root.position.set(c.x - camX, -(c.y - camY), depthZ(c.y));
+      this.updateDualShadow(o, c.x, c.y, camX, camY, logicalW, logicalH, solar, shadowDistLimit, aoStrength);
       if (o.animA) {
         const cSpd = Math.hypot(c.vx, c.vy);
         const isMoving = cSpd > 1.2 || c.state === 'walk' || c.state === 'hop';
@@ -1582,6 +1805,7 @@ export class ThreeWorldManager {
       this.activeHeroes.set(h.id, o);
       count++;
       o.root.position.set(h.x - camX, -(h.y - camY), depthZ(h.y));
+      this.updateDualShadow(o, h.x, h.y, camX, camY, logicalW, logicalH, solar, shadowDistLimit, aoStrength);
 
       let hy = this.heroYawCache.get(h.id);
       if (!hy) {
@@ -1694,6 +1918,7 @@ export class ThreeWorldManager {
       sumCount++;
       count++;
       o.root.position.set(s.x - camX, -(s.y - camY), depthZ(s.y));
+      this.updateDualShadow(o, s.x, s.y, camX, camY, logicalW, logicalH, solar, shadowDistLimit, aoStrength);
       if (o.animA) {
         o.animA.rotation.y = s.facing < 0 ? -Math.PI / 2 : Math.PI / 2;
         o.animA.position.y = Math.sin(time * 5 + s.anim) * 1.4;
@@ -1742,5 +1967,7 @@ export class ThreeWorldManager {
     this.geoRockB.dispose();
     this.geoBeamUnit.dispose();
     this.geoImpactOrb.dispose();
+    this.geoContactShadowUnit.dispose();
+    this.geoCastShadowUnit.dispose();
   }
 }

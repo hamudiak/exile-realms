@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { DynamicLightSource, QualityBudget, SolarLunarState } from './lighting';
 import { DragonRenderEntry, DragonStrikeEntry, ThreeDragonManager } from './threeDragons';
 import { GltfInstance, GltfInstanceOpts, ThreeGltfBank } from './threeGltfBank';
 import { ThreeV2AssetLoader, V2RigInstance, V2SkinTier, V2UnitSpec, V2_VERTICAL_SLICE_SPECS } from './threeV2Rig';
@@ -87,6 +88,9 @@ interface RigJoints {
   jaw?: THREE.Group;
   weapon?: THREE.Group;
   aura?: THREE.Mesh;
+  contactShadow?: THREE.Mesh;
+  castShadow?: THREE.Mesh;
+  castScale?: number;
   materials: THREE.MeshStandardMaterial[];
   baseEmissive: number[];
   baseOpacity: number[];
@@ -292,6 +296,8 @@ export class ThreeEnemyRenderer {
   private rimLight: THREE.DirectionalLight;
   private playerTorchLight: THREE.PointLight;
   private bossAccentLight: THREE.PointLight;
+  private dynamicPointLights: THREE.PointLight[] = [];
+  private static readonly MAX_DYNAMIC_LIGHTS = 8;
   private pbrLib: PbrTextureLibrary;
   private gltfBank: ThreeGltfBank;
   private v2Loader: ThreeV2AssetLoader;
@@ -321,6 +327,7 @@ export class ThreeEnemyRenderer {
   private geoWingPanel: THREE.BufferGeometry;
   private geoBlade: THREE.ConeGeometry;
   private geoShadowPlane: THREE.PlaneGeometry;
+  private geoCastShadowUnit: THREE.PlaneGeometry;
 
   constructor(canvas: HTMLCanvasElement, mobileMode: boolean) {
     this.scene = new THREE.Scene();
@@ -335,6 +342,12 @@ export class ThreeEnemyRenderer {
     this.playerTorchLight = new THREE.PointLight(0xffc970, 0.9, 175, 1.4);
     this.bossAccentLight = new THREE.PointLight(0xff5a00, 0, 210, 1.4);
     this.scene.add(this.hemiLight, this.sunLight, this.rimLight, this.playerTorchLight, this.bossAccentLight);
+    for (let i = 0; i < ThreeEnemyRenderer.MAX_DYNAMIC_LIGHTS; i++) {
+      const pl = new THREE.PointLight(0xffffff, 0, 180, 1.45);
+      pl.position.set(0, 0, 95);
+      this.dynamicPointLights.push(pl);
+      this.scene.add(pl);
+    }
 
     this.pbrLib = makePbrTextureLibrary();
     this.gltfBank = new ThreeGltfBank();
@@ -400,6 +413,9 @@ export class ThreeEnemyRenderer {
     this.geoHalo = new THREE.TorusGeometry(9.4, 0.68, 7, 26);
     this.geoBlade = new THREE.ConeGeometry(1.25, 12.2, 4);
     this.geoShadowPlane = new THREE.PlaneGeometry(18, 12);
+    this.geoCastShadowUnit = new THREE.PlaneGeometry(1, 1);
+    this.geoCastShadowUnit.rotateX(-Math.PI / 2);
+    this.geoCastShadowUnit.translate(0.36, 0, 0);
 
     const wA = new THREE.CatmullRomCurve3([new THREE.Vector3(0, 0, 0), new THREE.Vector3(8, 5.5, -1), new THREE.Vector3(15, 2.5, -4)]);
     const wB = new THREE.CatmullRomCurve3([new THREE.Vector3(0, -2, -2), new THREE.Vector3(7, -3.5, -7), new THREE.Vector3(12, -5.5, -10)]);
@@ -429,9 +445,16 @@ export class ThreeEnemyRenderer {
     return this.enabled && this.renderer !== null;
   }
 
-  resize(cssW: number, cssH: number, mobileMode: boolean) {
+  resize(cssW: number, cssH: number, mobileMode: boolean, pixelRatioCap?: number) {
     if (!this.renderer) return;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobileMode ? 1.35 : 2.0));
+    const cap = pixelRatioCap ?? (mobileMode ? 1.35 : 2.0);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
+    this.renderer.setSize(Math.max(1, cssW), Math.max(1, cssH), false);
+  }
+
+  applyQuality(cssW: number, cssH: number, budget: QualityBudget) {
+    if (!this.renderer) return;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, budget.pixelRatioCap));
     this.renderer.setSize(Math.max(1, cssW), Math.max(1, cssH), false);
   }
 
@@ -687,30 +710,29 @@ export class ThreeEnemyRenderer {
     const head = new THREE.Group();
     tiltGroup.add(body);
 
-    // HD Dual-Layer Grounded Shadow: Crisp 512px Contact AO + Directional Cast Shadow scaled per threat/boss!
+    // HD Dual-Layer Grounded Shadow: Crisp 512px Contact AO + Sun/Moon-Tracking Directional Cast Shadow!
     const isMajor = spec.family === 'boss' || spec.family === 'ultra' || spec.scaleMult >= 1.5;
-    const shScale = Math.max(0.75, spec.scaleMult * (spec.family === 'ultra' ? 1.55 : spec.family === 'boss' ? 1.38 : 1.08));
+    const shScale = Math.max(0.72, spec.family === 'ultra' ? 1.48 : spec.family === 'boss' ? 1.32 : 1.05);
     const sh = new THREE.Mesh(
       this.geoShadowPlane,
-      new THREE.MeshBasicMaterial({ map: this.pbrLib.shadowTex, transparent: true, depthWrite: false, opacity: isMajor ? 0.96 : 0.88 })
+      new THREE.MeshBasicMaterial({ map: this.pbrLib.contactAoTex, transparent: true, depthWrite: false, opacity: isMajor ? 0.88 : 0.78 })
     );
     sh.rotation.x = -Math.PI / 2;
-    sh.position.y = 0.2;
+    sh.position.y = 0.24;
     sh.scale.set(shScale, shScale, 1);
     sh.renderOrder = -8;
     const shCast = new THREE.Mesh(
-      this.geoShadowPlane,
-      new THREE.MeshBasicMaterial({ map: this.pbrLib.shadowTex, transparent: true, depthWrite: false, opacity: isMajor ? 0.56 : 0.42 })
+      this.geoCastShadowUnit,
+      new THREE.MeshBasicMaterial({ map: this.pbrLib.castShadowTex, transparent: true, depthWrite: false, opacity: isMajor ? 0.54 : 0.42 })
     );
-    shCast.rotation.x = -Math.PI / 2;
-    shCast.position.set(shScale * 3.8, 0.14, -shScale * 2.1);
-    shCast.scale.set(shScale * 1.32, shScale * 0.72, 1);
+    shCast.position.y = 0.16;
     shCast.renderOrder = -9;
     tiltGroup.add(shCast, sh);
 
     const isBarrowSkel = /^(std|mini|boss)_skeleton$/.test(key);
     const rig: RigJoints = {
       key, spec, root, tiltGroup, body, fallbackBody, head,
+      contactShadow: sh, castShadow: shCast, castScale: shScale,
       gltfSpec: resolveEnemyGltf(key, spec),
       v2Spec: isBarrowSkel && V2_VERTICAL_SLICE_SPECS.barrow_skeleton.enabled
         ? V2_VERTICAL_SLICE_SPECS.barrow_skeleton
@@ -1011,7 +1033,11 @@ export class ThreeEnemyRenderer {
     mobileMode: boolean,
     dragons: DragonRenderEntry[] = [],
     dragonStrikes: DragonStrikeEntry[] = [],
-    worldCtx?: ThreeWorldContext
+    worldCtx?: ThreeWorldContext,
+    solar?: SolarLunarState,
+    dynamicLights?: DynamicLightSource[],
+    budget?: QualityBudget,
+    flashIntensity = 1.0
   ) {
     if (!this.renderer || !this.enabled) return;
 
@@ -1021,31 +1047,78 @@ export class ThreeEnemyRenderer {
     this.camera.bottom = -logicalH;
     this.camera.updateProjectionMatrix();
 
-    // Dynamic Biome & Day/Night Lighting!
+    // Smooth Solar/Lunar Lighting Pipeline (zero color snapping!)
     const biome = worldCtx?.biomeTheme ?? 'woodland';
     const lava = worldCtx?.riverStyle === 'lava' || biome === 'volcanic';
     const glacial = worldCtx?.riverStyle === 'glacier' || biome === 'glacial';
     const isVoid = biome === 'void' || worldCtx?.saga === 'eternal_void' || worldCtx?.saga === 'void';
-    const isClock = biome === 'clockwork';
 
-    const daySunCol = lava ? 0xffa878 : glacial ? 0xd8f3ff : isVoid ? 0xc4b5fd : isClock ? 0xffe0a3 : 0xffebc2;
-    const dayHemiSky = lava ? 0xff8a5c : glacial ? 0xc9ecff : isVoid ? 0x7c5ca8 : 0xfff6dc;
-    const dayHemiGnd = lava ? 0x4f180b : glacial ? 0x26445e : isVoid ? 0x1c0b2e : 0x262e42;
-    const dayRimCol = lava ? 0xff6d00 : glacial ? 0x67e8f9 : isVoid ? 0xe879f9 : 0x74ccff;
+    const activeSolar: SolarLunarState = solar ?? {
+      lightDirX: 0.45, lightDirY: 0.68, lightDirZ: 0.58,
+      shadowAngle: -2.4, shadowLength: 1.15, shadowAlpha: 0.46,
+      sunColorHex: 0xffebc2, hemiSkyHex: 0xfff6dc, hemiGroundHex: 0x262e42, rimColorHex: 0x74ccff,
+      sunIntensity: 1.75 - nightIntensity * 0.8, hemiIntensity: 1.15 - nightIntensity * 0.35,
+      rimIntensity: 1.0 + nightIntensity * 0.35, exposure: 1.16 - nightIntensity * 0.08,
+      nightGlowFactor: nightIntensity, shaftColor: 'rgba(255,230,170,0.06)', shaftAlpha: 0.06,
+      shaftAngle: 0.9, fogColor: 'rgba(130,155,145,0.04)', fogAlpha: 0.04,
+      gradeTint: 'rgba(255,235,190,0.03)', gradeAlpha: 0.03, isMoonPrimary: nightIntensity > 0.5, elevation: 0.65
+    };
+    const shadowDistLimit = budget?.shadowDistance ?? 380;
+    const aoStrength = budget?.aoStrength ?? 1.0;
 
-    this.sunLight.intensity = (lava ? 1.65 : isVoid ? 1.25 : 1.78) - nightIntensity * 0.85;
-    this.sunLight.color.setHex(nightIntensity > 0.55 ? 0x9bb8ff : daySunCol);
-    this.hemiLight.intensity = (isVoid ? 0.92 : 1.18) - nightIntensity * 0.42;
-    this.hemiLight.color.setHex(nightIntensity > 0.55 ? 0x5c72b5 : dayHemiSky);
-    this.hemiLight.groundColor.setHex(dayHemiGnd);
-    this.rimLight.intensity = (lava || isVoid ? 1.25 : 1.0) + nightIntensity * 0.42;
-    this.rimLight.color.setHex(nightIntensity > 0.55 ? 0xc084fc : dayRimCol);
+    this.sunLight.position.set(
+      activeSolar.lightDirX * 320,
+      activeSolar.lightDirY * 320,
+      Math.max(85, activeSolar.lightDirZ * 320)
+    );
+    this.sunLight.intensity = activeSolar.sunIntensity;
+    this.sunLight.color.setHex(activeSolar.sunColorHex);
+    this.hemiLight.intensity = activeSolar.hemiIntensity;
+    this.hemiLight.color.setHex(activeSolar.hemiSkyHex);
+    this.hemiLight.groundColor.setHex(activeSolar.hemiGroundHex);
+    this.rimLight.intensity = activeSolar.rimIntensity;
+    this.rimLight.color.setHex(activeSolar.rimColorHex);
+    this.renderer.toneMappingExposure = activeSolar.exposure;
 
     if (worldCtx) {
       const flicker = Math.sin(time * 9.5) * 0.14 + Math.cos(time * 15.2) * 0.08;
       this.playerTorchLight.position.set(worldCtx.playerX - camX, -(worldCtx.playerY - camY) + 28, 120);
       this.playerTorchLight.color.setHex(lava ? 0xff8c42 : glacial ? 0x93e5ff : isVoid ? 0xd8b4fe : 0xffd082);
-      this.playerTorchLight.intensity = (isVoid ? 1.35 : 0.75) + nightIntensity * 1.9 + flicker;
+      this.playerTorchLight.intensity = (isVoid ? 1.35 : 0.75) + activeSolar.nightGlowFactor * 2.05 + flicker;
+    }
+
+    // Assign closest/highest-priority visible dynamic world & skill lights to the pooled PointLight bank!
+    const maxPool = Math.min(ThreeEnemyRenderer.MAX_DYNAMIC_LIGHTS, budget?.max3DPointLights ?? 5);
+    const fxGain = Math.max(0.25, Math.min(1.2, flashIntensity));
+    if (dynamicLights && dynamicLights.length > 0 && maxPool > 0) {
+      const cxMid = camX + logicalW * 0.5;
+      const cyMid = camY + logicalH * 0.5;
+      const ranked = dynamicLights
+        .filter((l) => l.x >= camX - 180 && l.x <= camX + logicalW + 180 && l.y >= camY - 180 && l.y <= camY + logicalH + 180)
+        .sort((a, b) => {
+          const sa = (b.priority ?? 0) * 180 - Math.hypot(b.x - cxMid, b.y - cyMid) * 0.5;
+          const sb = (a.priority ?? 0) * 180 - Math.hypot(a.x - cxMid, a.y - cyMid) * 0.5;
+          return sa - sb;
+        });
+      for (let i = 0; i < ThreeEnemyRenderer.MAX_DYNAMIC_LIGHTS; i++) {
+        const pl = this.dynamicPointLights[i];
+        if (i < maxPool && i < ranked.length) {
+          const src = ranked[i];
+          const flick = src.flickerAmp
+            ? 1 + Math.sin(time * (src.flickerSpeed ?? 10) + (src.seed ?? i * 2.3)) * src.flickerAmp
+            : 1;
+          pl.position.set(src.x - camX, -(src.y - camY) + 18, 92);
+          pl.color.setHex(src.hex);
+          pl.distance = Math.max(70, src.radius * 2.15);
+          pl.intensity = Math.max(0, src.intensity * 1.95 * flick * fxGain);
+        } else {
+          pl.intensity = 0;
+        }
+      }
+    } else {
+      for (let i = 0; i < ThreeEnemyRenderer.MAX_DYNAMIC_LIGHTS; i++) {
+        this.dynamicPointLights[i].intensity = 0;
+      }
     }
 
     for (const r of this.activeIds.values()) this.releaseRig(r);
@@ -1076,6 +1149,21 @@ export class ThreeEnemyRenderer {
       rig.root.position.set(sx, sy, depthZ);
       rig.root.scale.setScalar(sc);
       rig.tiltGroup.rotation.set(0.5, 0, 0);
+
+      // Update dynamic sun/moon-tracking cast shadow + crisp contact AO
+      if (rig.contactShadow) {
+        (rig.contactShadow.material as THREE.MeshBasicMaterial).opacity = Math.min(0.92, (rig.spec.family === 'boss' || rig.spec.family === 'ultra' ? 0.86 : 0.74) * aoStrength);
+      }
+      if (rig.castShadow) {
+        const sd = Math.hypot(e.x - (camX + logicalW * 0.5), e.y - (camY + logicalH * 0.5));
+        const fade = sd > shadowDistLimit * 1.15 ? 0 : sd <= shadowDistLimit * 0.75 ? 1 : Math.max(0, 1 - (sd - shadowDistLimit * 0.75) / (shadowDistLimit * 0.4));
+        rig.castShadow.visible = fade > 0.04;
+        const cSc = rig.castScale ?? 1.0;
+        const hf = rig.spec.family === 'ultra' ? 1.45 : rig.spec.family === 'boss' ? 1.3 : 1.0;
+        rig.castShadow.rotation.y = -activeSolar.shadowAngle;
+        rig.castShadow.scale.set(17.5 * cSc * activeSolar.shadowLength * hf, 1, 12.2 * cSc);
+        (rig.castShadow.material as THREE.MeshBasicMaterial).opacity = activeSolar.shadowAlpha * fade;
+      }
 
       // Track closest visible Boss / Ultra Boss for dynamic accent lighting
       if (worldCtx && (e.isUltraMythical || e.rarity === 'elite_boss')) {
@@ -1241,7 +1329,8 @@ export class ThreeEnemyRenderer {
           worldCtx.props, worldCtx.critters, worldCtx.hazards,
           worldCtx.heroes, worldCtx.summons, worldCtx.remotePlayers,
           worldCtx.playerX, worldCtx.playerY, camX, camY, logicalW, logicalH,
-          time, dt, mobileMode, worldCtx.epochSec, worldCtx.hiddenPropId
+          time, dt, mobileMode, worldCtx.epochSec, worldCtx.hiddenPropId,
+          activeSolar, shadowDistLimit, aoStrength
         )
       : 0;
 
@@ -1295,6 +1384,7 @@ export class ThreeEnemyRenderer {
     this.geoWingPanel.dispose();
     this.geoBlade.dispose();
     this.geoShadowPlane.dispose();
+    this.geoCastShadowUnit.dispose();
     this.scene.environment = null;
     this.envTex?.dispose();
     this.envTex = null;

@@ -1,4 +1,15 @@
 import { SoundEngine, resolveMapAmbience } from './audio';
+import {
+  DynamicLightSource,
+  GraphicsSettings,
+  QualityBudget,
+  SolarLunarState,
+  computeSolarLunarState,
+  getQualityBudget,
+  loadGraphicsSettings,
+  saveGraphicsSettings,
+  smoothstep
+} from './lighting';
 import { DEFAULT_UNLOCKED_MAPS, MAPS, MAP_ORDER, NORMAL_MAP_MOD, TERRITORIES, rollMapModifier } from './biomes';
 import {
   DRAGONS,
@@ -498,6 +509,14 @@ export class GameEngine {
   private wildernessScareCooldown = 48;
   private wildernessWhisperPlayed = false;
   voice!: VoiceChatManager;
+  gfxSettings: GraphicsSettings;
+  private dynamicLights: DynamicLightSource[] = [];
+  private bloomCanvas: HTMLCanvasElement;
+  private bloomCtx: CanvasRenderingContext2D;
+  private nightMaskCanvas: HTMLCanvasElement;
+  private nightMaskCtx: CanvasRenderingContext2D;
+  private fpsSmoothed = 60;
+  private cachedThreeCanvas: HTMLCanvasElement | null = null;
 
   chatBubbles = new Map<string, { text: string; createdAt: number; duration: number; isQuick: boolean }>();
   quickWheelOpen = false;
@@ -513,7 +532,13 @@ export class GameEngine {
     this.minimapCanvas = minimapCanvas;
     this.mctx = minimapCanvas.getContext('2d')!;
     const threeEl = document.getElementById('three-canvas') as HTMLCanvasElement | null;
+    this.cachedThreeCanvas = threeEl;
     this.threeEnemies = new ThreeEnemyRenderer(threeEl ?? document.createElement('canvas'), this.mobileMode);
+    this.gfxSettings = loadGraphicsSettings(this.mobileMode);
+    this.bloomCanvas = document.createElement('canvas');
+    this.bloomCtx = this.bloomCanvas.getContext('2d')!;
+    this.nightMaskCanvas = document.createElement('canvas');
+    this.nightMaskCtx = this.nightMaskCanvas.getContext('2d')!;
     this.sprites = new SpriteBank();
     this.audio = new SoundEngine();
 
@@ -3446,9 +3471,29 @@ export class GameEngine {
     this.overlayCanvas.style.width = `${this.cssW}px`;
     this.overlayCanvas.style.height = `${this.cssH}px`;
     this.octx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    this.threeEnemies.resize(this.cssW, this.cssH, this.mobileMode);
+    this.threeEnemies.resize(this.cssW, this.cssH, this.mobileMode, getQualityBudget(this.gfxSettings.quality, this.mobileMode).pixelRatioCap);
     this.applyLogicalSize();
   };
+
+  getGraphicsSettings(): GraphicsSettings {
+    return { ...this.gfxSettings };
+  }
+
+  setGraphicsSettings(partial: Partial<GraphicsSettings>) {
+    this.gfxSettings = {
+      quality: partial.quality ?? this.gfxSettings.quality,
+      shakeIntensity: Math.max(0, Math.min(1, partial.shakeIntensity ?? this.gfxSettings.shakeIntensity)),
+      flashIntensity: Math.max(0, Math.min(1, partial.flashIntensity ?? this.gfxSettings.flashIntensity))
+    };
+    saveGraphicsSettings(this.gfxSettings);
+    const budget = getQualityBudget(this.gfxSettings.quality, this.mobileMode);
+    this.threeEnemies.applyQuality(this.cssW, this.cssH, budget);
+    this.onStateChange();
+  }
+
+  getLiveFps(): number {
+    return Math.round(this.fpsSmoothed);
+  }
 
   private applyLogicalSize() {
     const aspect = Math.max(1.2, Math.min(2.35, this.cssW / Math.max(1, this.cssH)));
@@ -3482,15 +3527,15 @@ export class GameEngine {
   getDayNightState(): DayNightState {
     const t = ((Date.now() / 1000) % DAY_NIGHT_CYCLE_SEC + DAY_NIGHT_CYCLE_SEC) % DAY_NIGHT_CYCLE_SEC;
     const progressPct = Math.round((t / DAY_NIGHT_CYCLE_SEC) * 100);
-    // 255s bright Day (Morning + Sunny Day) • 20s Dusk • 65s Deadly Night • 20s Dawn (night noticeably shorter than day)
+    // Smooth Hermite transitions across Dusk (255..272s) & Dawn (340..360s) with zero popping
     if (t < 120) return { phase: 'morning', isNight: false, nightIntensity: 0, label: 'Morning', luckBonusPct: 25, progressPct };
     if (t < 255) return { phase: 'day', isNight: false, nightIntensity: 0, label: 'Sunny Day', luckBonusPct: 25, progressPct };
-    if (t < 275) {
-      const p = (t - 255) / 20;
+    if (t < 272) {
+      const p = smoothstep((t - 255) / 17);
       return { phase: 'dusk', isNight: p > 0.5, nightIntensity: p, label: 'Dusk', luckBonusPct: Math.round(25 * (1 - p)), progressPct };
     }
     if (t < 340) return { phase: 'night', isNight: true, nightIntensity: 1, label: 'Deadly Night', luckBonusPct: 0, progressPct };
-    const p = (t - 340) / 20;
+    const p = smoothstep((t - 340) / 20);
     return { phase: 'dawn', isNight: p < 0.5, nightIntensity: 1 - p, label: 'Dawn', luckBonusPct: Math.round(15 * p), progressPct };
   }
 
@@ -6546,8 +6591,10 @@ export class GameEngine {
   }
 
   private addShake(dur: number, mag: number) {
+    const scale = this.gfxSettings.shakeIntensity;
+    if (scale <= 0.01) return;
     this.shakeTime = Math.max(this.shakeTime, dur);
-    this.shakeMag = Math.max(this.shakeMag, mag);
+    this.shakeMag = Math.max(this.shakeMag, mag * scale);
   }
 
   private spawnFloat(x: number, y: number, text: string, color: string, scale = 1) {
@@ -6566,8 +6613,9 @@ export class GameEngine {
   }
 
   private burstParticles(x: number, y: number, color: string, count: number) {
-    const cap = this.mobileMode ? 65 : 150;
-    const adjCount = this.mobileMode ? Math.max(1, Math.ceil(count * 0.5)) : count;
+    const budget = getQualityBudget(this.gfxSettings.quality, this.mobileMode);
+    const cap = Math.round((this.mobileMode ? 75 : 170) * budget.particleScale);
+    const adjCount = Math.max(2, Math.round(count * (this.mobileMode ? 0.58 : 1.0) * budget.particleScale));
     if (this.particles.length >= cap) {
       this.particles.splice(0, Math.min(adjCount, this.particles.length));
     }
@@ -6647,6 +6695,9 @@ export class GameEngine {
     this.lastFrameDt = dt;
     this.lastTs = ts;
     this.time += dt;
+    if (dt > 0.001) {
+      this.fpsSmoothed = this.fpsSmoothed * 0.92 + Math.min(144, 1 / dt) * 0.08;
+    }
 
     // Smooth scrollwheel zoom interpolation even when viewing world
     if (Math.abs(this.targetZoom - this.currentZoom) > 0.002) {
@@ -8657,6 +8708,297 @@ export class GameEngine {
     }
   }
 
+  private parseHexLight(col: string | undefined, fallback = 0xffb454): number {
+    if (!col) return fallback;
+    if (col[0] === '#') {
+      if (col.length === 4) {
+        const r = col[1], g = col[2], b = col[3];
+        const parsed = parseInt(`${r}${r}${g}${g}${b}${b}`, 16);
+        return Number.isFinite(parsed) ? parsed : fallback;
+      }
+      const parsed = parseInt(col.slice(1, 7), 16);
+      return Number.isFinite(parsed) ? parsed : fallback;
+    }
+    return fallback;
+  }
+
+  private collectDynamicLights(cx: number, cy: number, solar: SolarLunarState) {
+    const out = this.dynamicLights;
+    out.length = 0;
+    const pad = 110;
+    const minX = cx - pad, maxX = cx + this.logicalW + pad;
+    const minY = cy - pad, maxY = cy + this.logicalH + pad;
+    const ng = solar.nightGlowFactor;
+
+    // 1. World Night Lights & Emissive Landmarks
+    for (const p of this.world.props) {
+      if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
+      if (p.type === 'campfire') {
+        const c = p.glowColor || '#ff7b24';
+        out.push({ x: p.x, y: p.y - 4, color: c, hex: this.parseHexLight(c, 0xff7b24), radius: p.glowRadius ?? 78, intensity: 0.72 + ng * 0.95, flickerAmp: 0.16, flickerSpeed: 11.2, seed: p.id, priority: 3 });
+      } else if (p.type === 'torch_post' || p.type === 'brazier') {
+        const c = p.glowColor || '#ff9436';
+        out.push({ x: p.x, y: p.y - 10, color: c, hex: this.parseHexLight(c, 0xff9436), radius: p.glowRadius ?? 62, intensity: 0.56 + ng * 0.88, flickerAmp: 0.18, flickerSpeed: 13.0, seed: p.id, priority: 2 });
+      } else if (p.type === 'lantern_post') {
+        const c = p.glowColor || '#ffc062';
+        out.push({ x: p.x, y: p.y - 12, color: c, hex: this.parseHexLight(c, 0xffc062), radius: p.glowRadius ?? 56, intensity: 0.35 + ng * 0.92, flickerAmp: 0.11, flickerSpeed: 8.4, seed: p.id, priority: 2 });
+      } else if (p.type === 'ruin_cottage') {
+        const c = p.glowColor || '#ffbe55';
+        out.push({ x: p.x, y: p.y - 6, color: c, hex: this.parseHexLight(c, 0xffbe55), radius: p.glowRadius ?? 72, intensity: 0.14 + ng * 1.02, flickerAmp: 0.08, flickerSpeed: 5.2, seed: p.id, priority: 2 });
+      } else if (p.type === 'glowing_plant') {
+        const c = p.glowColor || '#5ef2b6';
+        out.push({ x: p.x, y: p.y - 3, color: c, hex: this.parseHexLight(c, 0x5ef2b6), radius: p.glowRadius ?? 42, intensity: 0.16 + ng * 0.78, flickerAmp: 0.1, flickerSpeed: 2.8, seed: p.id, priority: 1 });
+      } else if (p.type === 'map_portal' || p.type === 'void_breach_portal' || p.type === 'void_exit_portal' || p.type === 'waypoint') {
+        const c = p.type === 'void_breach_portal' ? '#c084fc' : p.type === 'void_exit_portal' ? '#7dd3fc' : p.glowColor || '#5fd4ff';
+        out.push({ x: p.x, y: p.y - 8, color: c, hex: this.parseHexLight(c, 0x5fd4ff), radius: p.glowRadius ?? 74, intensity: 0.72 + ng * 0.65, flickerAmp: 0.1, flickerSpeed: 4.5, seed: p.id, priority: 4 });
+      } else if (p.type === 'crystal_spire' || p.type === 'void_monolith' || (p.type.startsWith('shrine_') && !p.used)) {
+        const c = p.glowColor || (p.type === 'crystal_spire' ? '#55e8ff' : '#b86bff');
+        out.push({ x: p.x, y: p.y - 8, color: c, hex: this.parseHexLight(c, 0x55e8ff), radius: p.glowRadius ?? 48, intensity: 0.44 + ng * 0.65, flickerAmp: 0.08, flickerSpeed: 3.4, seed: p.id, priority: 2 });
+      }
+    }
+
+    // 2. Active Combat Skills, Fire, Lightning & Dragon Breaths
+    let projLights = 0;
+    for (const pr of this.projectiles) {
+      if (projLights >= 14) break;
+      if (pr.x < minX || pr.x > maxX || pr.y < minY || pr.y > maxY) continue;
+      const isLit = pr.kind === 'fireball' || pr.kind === 'fire_arrow' || pr.kind === 'frost_shard' || pr.kind === 'void_orb' || pr.kind === 'spirit_arrow' || Boolean(pr.gemStyle);
+      if (!isLit) continue;
+      projLights++;
+      const c = pr.color || '#ffb454';
+      out.push({ x: pr.x, y: pr.y, color: c, hex: this.parseHexLight(c, 0xffb454), radius: pr.kind === 'void_orb' || pr.kind === 'fireball' ? 42 : 28, intensity: 0.68 + ng * 0.42, priority: 4 });
+    }
+    for (let i = 0; i < this.lightningArcs.length && i < 6; i++) {
+      const arc = this.lightningArcs[i];
+      if (!arc.points.length) continue;
+      const mid = arc.points[Math.floor(arc.points.length * 0.5)];
+      const c = arc.color || '#7dd3fc';
+      out.push({ x: mid.x, y: mid.y, color: c, hex: this.parseHexLight(c, 0x7dd3fc), radius: 72, intensity: 1.25, priority: 6 });
+    }
+    if (this.dragonBreathState?.active) {
+      const eq = this.getEquippedMount();
+      if (eq) {
+        const bx = this.player.x + Math.cos(this.dragonBreathState.angle) * 68;
+        const by = this.player.y + Math.sin(this.dragonBreathState.angle) * 68;
+        const c = eq.dragonId === 'nemesis_dragon' ? '#38bdf8' : eq.dragonId === 'inferno_dragon' ? '#facc15' : '#ff5a1a';
+        out.push({ x: bx, y: by, color: c, hex: this.parseHexLight(c, 0xff5a1a), radius: 115, intensity: 1.45, flickerAmp: 0.18, flickerSpeed: 18, priority: 7 });
+      }
+    }
+    for (let i = 0; i < this.dragonStrikes.length && i < 6; i++) {
+      const st = this.dragonStrikes[i];
+      if (st.timer < 0) continue;
+      const c = st.dragonId === 'nemesis_dragon' ? '#38bdf8' : st.dragonId === 'inferno_dragon' ? '#f59e0b' : '#ff3d00';
+      out.push({ x: st.x, y: st.y, color: c, hex: this.parseHexLight(c, 0xff3d00), radius: 68, intensity: 1.2, priority: 5 });
+    }
+    for (let i = 0; i < this.groundZones.length && i < 8; i++) {
+      const gz = this.groundZones[i];
+      if (gz.x < minX || gz.x > maxX || gz.y < minY || gz.y > maxY) continue;
+      const c = gz.color || '#fbbf24';
+      out.push({ x: gz.x, y: gz.y, color: c, hex: this.parseHexLight(c, 0xfbbf24), radius: Math.min(115, gz.radius * 1.15), intensity: 0.58 + ng * 0.45, priority: 4 });
+    }
+  }
+
+  private renderTerrainDynamicLights(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    solar: SolarLunarState,
+    budget: QualityBudget
+  ) {
+    const fx = this.gfxSettings.flashIntensity;
+    if (fx <= 0.02 || this.dynamicLights.length === 0) return;
+    const cap = Math.min(budget.maxTerrainLights, this.dynamicLights.length);
+    const ng = solar.nightGlowFactor;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < cap; i++) {
+      const l = this.dynamicLights[i];
+      const lx = l.x - cx;
+      const ly = l.y - cy;
+      if (lx < -l.radius || lx > this.logicalW + l.radius || ly < -l.radius || ly > this.logicalH + l.radius) continue;
+      const flick = l.flickerAmp
+        ? 1 + Math.sin(this.time * (l.flickerSpeed ?? 10) + (l.seed ?? i * 2.1)) * l.flickerAmp
+        : 1;
+      const alpha = Math.min(0.46, (0.12 + ng * 0.24) * l.intensity * flick * fx);
+      if (alpha <= 0.01) continue;
+      const r = (l.hex >> 16) & 255;
+      const g = (l.hex >> 8) & 255;
+      const b = l.hex & 255;
+      const grad = ctx.createRadialGradient(lx, ly, 2, lx, ly, l.radius);
+      grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`);
+      grad.addColorStop(0.48, `rgba(${r}, ${g}, ${b}, ${(alpha * 0.42).toFixed(3)})`);
+      grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(lx, ly, l.radius, l.radius * 0.78, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private renderAtmosphericPipeline(
+    octx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    pscrX: number,
+    pscrY: number,
+    solar: SolarLunarState,
+    budget: QualityBudget
+  ) {
+    const w = this.cssW;
+    const h = this.cssH;
+    const fx = this.gfxSettings.flashIntensity;
+
+    // 1. Volumetric Drifting Ground Fog (Medium / High)
+    if (budget.volumetricFog && solar.fogAlpha > 0.01) {
+      octx.save();
+      const bands = this.mobileMode ? 2 : 3;
+      for (let i = 0; i < bands; i++) {
+        const drift = ((this.time * (14 + i * 7) + i * 290) % (w + 480)) - 240;
+        const fy = h * (0.28 + i * 0.28) + Math.sin(this.time * 0.25 + i * 2.1) * 28;
+        const rw = 260 + i * 85;
+        const rh = 110 + i * 32;
+        const fg = octx.createRadialGradient(drift, fy, 10, drift, fy, rw);
+        fg.addColorStop(0, solar.fogColor);
+        fg.addColorStop(1, 'rgba(0,0,0,0)');
+        octx.fillStyle = fg;
+        octx.beginPath();
+        octx.ellipse(drift, fy, rw, rh, 0, 0, Math.PI * 2);
+        octx.fill();
+      }
+      octx.restore();
+    }
+
+    // 2. Angled Volumetric Sun / Moon Light Shafts (Medium / High)
+    if (budget.volumetricShafts && solar.shaftAlpha > 0.008 && fx > 0.05) {
+      octx.save();
+      octx.globalCompositeOperation = 'screen';
+      const cnt = Math.min(budget.shaftCount, this.mobileMode ? 3 : 6);
+      const tilt = solar.shaftAngle * 0.28;
+      for (let i = 0; i < cnt; i++) {
+        const breathe = 0.72 + 0.28 * Math.sin(this.time * 0.48 + i * 1.9);
+        const sx = ((i + 0.5) / cnt) * w + Math.sin(this.time * 0.16 + i) * 34;
+        const bw = 68 + (i % 3) * 34;
+        octx.save();
+        octx.translate(sx, -40);
+        octx.rotate(tilt);
+        octx.globalAlpha = breathe * fx;
+        const sg = octx.createLinearGradient(0, 0, 0, h * 1.35);
+        sg.addColorStop(0, solar.shaftColor);
+        sg.addColorStop(0.58, solar.shaftColor);
+        sg.addColorStop(1, 'rgba(0,0,0,0)');
+        octx.fillStyle = sg;
+        octx.fillRect(-bw * 0.5, 0, bw, h * 1.35);
+        octx.restore();
+      }
+      octx.restore();
+    }
+
+    // 3. Night Shroud with Real Dynamic Light Cutouts (so torches, campfires, cottages & skills carve warm light!)
+    if (solar.nightGlowFactor > 0.02) {
+      const ni = solar.nightGlowFactor;
+      const toSX = (wx: number) => ((wx - cx) / this.logicalW) * w;
+      const toSY = (wy: number) => ((wy - cy) / this.logicalH) * h;
+      const scaleX = w / Math.max(1, this.logicalW);
+      if (budget.nightLightCutouts) {
+        const mw = Math.max(160, Math.floor(w * 0.5));
+        const mh = Math.max(90, Math.floor(h * 0.5));
+        if (this.nightMaskCanvas.width !== mw || this.nightMaskCanvas.height !== mh) {
+          this.nightMaskCanvas.width = mw;
+          this.nightMaskCanvas.height = mh;
+        }
+        const mctx = this.nightMaskCtx;
+        const sxR = mw / Math.max(1, w);
+        const syR = mh / Math.max(1, h);
+        mctx.globalCompositeOperation = 'source-over';
+        mctx.clearRect(0, 0, mw, mh);
+        // Balanced darkness so enemies & warnings remain readable while night feels atmospheric
+        mctx.fillStyle = `rgba(3, 6, 18, ${(0.76 * ni).toFixed(3)})`;
+        mctx.fillRect(0, 0, mw, mh);
+
+        mctx.globalCompositeOperation = 'destination-out';
+        // Player personal warm lantern halo
+        const pRad = (this.mobileMode ? 205 : 265) * sxR * (1.28 - 0.24 * ni);
+        const pGrad = mctx.createRadialGradient(pscrX * sxR, pscrY * syR, pRad * 0.14, pscrX * sxR, pscrY * syR, pRad);
+        pGrad.addColorStop(0, 'rgba(0,0,0,0.96)');
+        pGrad.addColorStop(0.55, 'rgba(0,0,0,0.62)');
+        pGrad.addColorStop(1, 'rgba(0,0,0,0)');
+        mctx.fillStyle = pGrad;
+        mctx.beginPath();
+        mctx.arc(pscrX * sxR, pscrY * syR, pRad, 0, Math.PI * 2);
+        mctx.fill();
+
+        // Carve cutouts for visible torches, campfires, cottages, glowing plants, portals & combat skills
+        const maxCut = Math.min(budget.maxTerrainLights, this.dynamicLights.length);
+        for (let i = 0; i < maxCut; i++) {
+          const l = this.dynamicLights[i];
+          const lx = toSX(l.x) * sxR;
+          const ly = toSY(l.y) * syR;
+          const lr = Math.max(22, l.radius * scaleX * 1.42 * sxR);
+          if (lx < -lr || lx > mw + lr || ly < -lr || ly > mh + lr) continue;
+          const cutA = Math.min(0.95, (0.58 + 0.34 * l.intensity) * (l.flickerAmp ? 0.94 + Math.sin(this.time * 9 + (l.seed ?? i)) * 0.06 : 1));
+          const g = mctx.createRadialGradient(lx, ly, lr * 0.1, lx, ly, lr);
+          g.addColorStop(0, `rgba(0,0,0,${cutA.toFixed(2)})`);
+          g.addColorStop(0.55, `rgba(0,0,0,${(cutA * 0.48).toFixed(2)})`);
+          g.addColorStop(1, 'rgba(0,0,0,0)');
+          mctx.fillStyle = g;
+          mctx.beginPath();
+          mctx.arc(lx, ly, lr, 0, Math.PI * 2);
+          mctx.fill();
+        }
+
+        octx.save();
+        octx.drawImage(this.nightMaskCanvas, 0, 0, w, h);
+        octx.restore();
+      } else {
+        // Low quality preset: ultra-fast single radial night shroud around player
+        const sightInner = (this.mobileMode ? 95 : 120) * (1.28 - 0.28 * ni);
+        const sightOuter = (this.mobileMode ? 245 : 310) * (1.55 - 0.55 * ni);
+        const ng = octx.createRadialGradient(pscrX, pscrY, sightInner, pscrX, pscrY, sightOuter);
+        ng.addColorStop(0, `rgba(6, 10, 26, ${(0.04 * ni).toFixed(2)})`);
+        ng.addColorStop(0.55, `rgba(4, 7, 22, ${(0.50 * ni).toFixed(2)})`);
+        ng.addColorStop(1, `rgba(2, 4, 14, ${(0.76 * ni).toFixed(2)})`);
+        octx.fillStyle = ng;
+        octx.fillRect(0, 0, w, h);
+      }
+    }
+
+    // 4. Alpha-Safe Selective HDR Bloom Pyramid (2-pass bilinear downsample from #three-canvas -> screen blend!)
+    if (budget.bloom && fx > 0.05 && this.cachedThreeCanvas && this.cachedThreeCanvas.width > 0 && this.cachedThreeCanvas.height > 0) {
+      const bw = Math.max(80, Math.floor(w * 0.22));
+      const bh = Math.max(45, Math.floor(h * 0.22));
+      if (this.bloomCanvas.width !== bw || this.bloomCanvas.height !== bh) {
+        this.bloomCanvas.width = bw;
+        this.bloomCanvas.height = bh;
+      }
+      const bctx = this.bloomCtx;
+      bctx.clearRect(0, 0, bw, bh);
+      bctx.globalCompositeOperation = 'source-over';
+      bctx.globalAlpha = 1;
+      bctx.drawImage(this.cachedThreeCanvas, 0, 0, bw, bh);
+      // Second soft self-add pass boosts glowing highlights naturally without blur-filter lag
+      bctx.globalCompositeOperation = 'lighter';
+      bctx.globalAlpha = 0.45;
+      bctx.drawImage(this.bloomCanvas, -1, 0, bw, bh);
+      bctx.drawImage(this.bloomCanvas, 1, 0, bw, bh);
+      bctx.globalAlpha = 1;
+
+      octx.save();
+      octx.globalCompositeOperation = 'screen';
+      octx.globalAlpha = Math.min(0.62, budget.bloomStrength * fx);
+      octx.drawImage(this.bloomCanvas, 0, 0, w, h);
+      octx.restore();
+    }
+
+    // 5. Subtle Cinematic Color Grade
+    if (solar.gradeAlpha > 0.005) {
+      octx.save();
+      octx.fillStyle = solar.gradeTint;
+      octx.fillRect(0, 0, w, h);
+      octx.restore();
+    }
+  }
+
   // ================= Dual-Pass Render (Pixel World + Native HD Text Overlay) =================
   private render() {
     const ctx = this.ctx;
@@ -9116,6 +9458,17 @@ export class GameEngine {
 
     const dnState = this.getDayNightState();
     this.audio.setNightIntensity(dnState.nightIntensity);
+    const mDefLit = MAPS[this.world.id] ?? MAPS.verdant_expanse;
+    const cycleSec = ((Date.now() / 1000) % DAY_NIGHT_CYCLE_SEC + DAY_NIGHT_CYCLE_SEC) % DAY_NIGHT_CYCLE_SEC;
+    const solar = computeSolarLunarState(cycleSec, DAY_NIGHT_CYCLE_SEC, {
+      lava: mDefLit.riverStyle === 'lava' || mDefLit.bossMusic === 'volcanic',
+      glacial: mDefLit.riverStyle === 'glacier' || mDefLit.bossMusic === 'glacial',
+      isVoid: mDefLit.bossMusic === 'void' || mDefLit.saga === 'eternal_void' || mDefLit.saga === 'void',
+      isClock: mDefLit.bossMusic === 'clockwork'
+    });
+    const budget = getQualityBudget(this.gfxSettings.quality, this.mobileMode);
+    this.collectDynamicLights(cx, cy, solar);
+    this.renderTerrainDynamicLights(ctx, cx, cy, solar, budget);
     const useThreeDragons = this.threeEnemies.isActive();
     if (useThreeDragons) {
       const threeDragons: DragonRenderEntry[] = [];
@@ -9285,7 +9638,11 @@ export class GameEngine {
           riverStyle: mDef.riverStyle,
           epochSec,
           hiddenPropId: this.afkEvent?.propId ?? undefined
-        }
+        },
+        solar,
+        this.dynamicLights,
+        budget,
+        this.gfxSettings.flashIntensity
       );
     }
 
@@ -9491,9 +9848,10 @@ export class GameEngine {
     const curT = TERRITORIES[getTerritoryAt(this.world, this.player.x, this.player.y)];
     if (curT.tintOverlay) { ctx.fillStyle = curT.tintOverlay; ctx.fillRect(0, 0, this.logicalW, this.logicalH); }
 
-    // 8. NATIVE HD OVERLAY PASS — Razor-sharp HD Dragons, Strikes & Inter/Cinzel typography!
+    // 8. NATIVE HD OVERLAY PASS — Apply atmosphere/bloom beneath text so nameplates & warnings stay razor-sharp!
     const hdScaleX = this.cssW / this.logicalW;
     const hdScaleY = this.cssH / this.logicalH;
+    this.renderAtmosphericPipeline(octx, cx, cy, toScreenX(this.player.x), toScreenY(this.player.y - 8), solar, budget);
 
     // 8a. Native HD Mounted Dragons (local + remote, naturally soaring above terrain, props & 3D ground enemies!)
     const hdDragons: Array<{
@@ -9990,22 +10348,6 @@ export class GameEngine {
       bg.addColorStop(0.65, 'rgba(3, 5, 10, 0.72)');
       bg.addColorStop(1, 'rgba(3, 5, 10, 0.94)');
       octx.fillStyle = bg;
-      octx.fillRect(0, 0, this.cssW, this.cssH);
-    }
-
-    // Day / Night Cycle Atmospheric Tint & Creeping Night Shades Vision Shroud
-    if (dnState.nightIntensity > 0.02) {
-      const ni = dnState.nightIntensity;
-      const sightInner = (this.mobileMode ? 90 : 115) * (1.28 - 0.28 * ni);
-      const sightOuter = (this.mobileMode ? 220 : 285) * (1.55 - 0.55 * ni);
-      const ng = octx.createRadialGradient(pscrX, pscrY, sightInner, pscrX, pscrY, sightOuter);
-      ng.addColorStop(0, `rgba(6, 10, 26, ${(0.06 * ni).toFixed(2)})`);
-      ng.addColorStop(0.55, `rgba(4, 7, 22, ${(0.62 * ni).toFixed(2)})`);
-      ng.addColorStop(1, `rgba(2, 4, 14, ${(0.92 * ni).toFixed(2)})`);
-      octx.fillStyle = ng;
-      octx.fillRect(0, 0, this.cssW, this.cssH);
-    } else if (dnState.phase === 'morning' || dnState.phase === 'day') {
-      octx.fillStyle = 'rgba(255, 224, 145, 0.045)';
       octx.fillRect(0, 0, this.cssW, this.cssH);
     }
 
