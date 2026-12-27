@@ -250,6 +250,7 @@ export class GameEngine {
   private lastMissingSyncReqAt = 0;
   private pendingResumePos: { mapId: MapId; x: number; y: number; fromVoid: boolean } | null = null;
   private lastAutoSavePosAt = 0;
+  private fireGrassBurnTimer = 0;
   private summonsSyncTimer = 0;
   private hazardSyncTimer = 0;
   private biomeSlowMult = 1;
@@ -6655,35 +6656,163 @@ export class GameEngine {
       }
     }
 
-    // Alive neutral pets (culled for 10x map performance!)
+    // Alive neutral pets (culled for 10x map performance!) — Cows & Sheep actively seek & EAT grass patches!
+    const patches = this.world.grassPatches;
     for (const c of this.world.critters) {
       if (Math.abs(c.x - this.player.x) > 420 || Math.abs(c.y - this.player.y) > 420) continue;
-      c.breathPhase += dt * (c.kind === 'cow' ? 2.2 : 4.2);
+      c.breathPhase += dt * (c.kind === 'cow' ? 2.2 : c.kind === 'cat' ? 3.8 : 3.2);
       if (c.hopZ > 0 || c.hopVz > 0) {
         c.hopVz -= 130 * dt; c.hopZ += c.hopVz * dt;
         if (c.hopZ <= 0) { c.hopZ = 0; c.hopVz = 0; }
       }
+      const isGrazer = c.kind === 'cow' || c.kind === 'rabbit'; // 'rabbit' renders our articulated Meadow Sheep!
       c.timer -= dt;
       if (c.timer <= 0) {
-        c.timer = 1.4 + Math.random() * 2.6;
+        c.timer = 1.6 + Math.random() * 2.8;
         const r = Math.random();
-        if (r < 0.35) { c.state = 'idle'; c.vx = 0; c.vy = 0; }
-        else if (r < 0.62 && (c.kind === 'cow' || c.kind === 'chicken')) {
-          c.state = c.kind === 'cow' ? 'graze' : 'peck'; c.vx = 0; c.vy = 0;
+        if (isGrazer && patches && patches.length > 0 && r < 0.72) {
+          // Seek nearest fresh edible (non-burning!) grass patch within 170px
+          let bestIdx = -1;
+          let bestD = 170;
+          for (let gi = 0; gi < patches.length; gi++) {
+            const gp = patches[gi];
+            if (gp.kind === 'fire_lava' || gp.eaten > 0.72) continue;
+            const d = Math.hypot(gp.x - c.x, gp.y - c.y);
+            if (d < bestD) { bestD = d; bestIdx = gi; }
+          }
+          if (bestIdx >= 0) {
+            const target = patches[bestIdx];
+            if (bestD <= 16) {
+              c.state = 'graze';
+              c.vx = 0; c.vy = 0;
+              c.grazePatchIdx = bestIdx;
+              c.timer = 2.6 + Math.random() * 2.0;
+            } else {
+              const spd = c.kind === 'cow' ? 11.5 : 15;
+              const ang = Math.atan2(target.y - c.y, target.x - c.x);
+              c.vx = Math.cos(ang) * spd;
+              c.vy = Math.sin(ang) * spd;
+              c.facing = c.vx < 0 ? -1 : 1;
+              c.yaw = Math.atan2(c.vx, c.vy);
+              c.grazePatchIdx = bestIdx;
+              c.state = 'walk';
+              c.timer = Math.min(5.0, bestD / spd + 0.6);
+            }
+          } else {
+            c.state = r < 0.35 ? 'idle' : 'graze';
+            c.vx = 0; c.vy = 0;
+            c.grazePatchIdx = undefined;
+          }
+        } else if (r < 0.32) {
+          c.state = 'idle'; c.vx = 0; c.vy = 0;
+        } else if (r < 0.56 && c.kind === 'chicken') {
+          c.state = 'peck'; c.vx = 0; c.vy = 0;
         } else {
           const a = Math.random() * Math.PI * 2;
-          const spd = c.kind === 'cow' ? 9 : c.kind === 'rabbit' ? 26 : 16;
+          const spd = c.kind === 'cow' ? 11 : c.kind === 'cat' ? 22 : c.kind === 'rabbit' ? 14 : 16;
           c.vx = Math.cos(a) * spd; c.vy = Math.sin(a) * spd;
           c.facing = c.vx < 0 ? -1 : 1;
-          c.state = c.kind === 'rabbit' ? 'hop' : 'walk';
-          if (c.kind === 'rabbit') c.hopVz = 38;
+          c.yaw = Math.atan2(c.vx, c.vy);
+          c.state = 'walk';
+          if (c.kind === 'cat' && Math.random() < 0.25) c.hopVz = 34;
         }
       }
       if (c.state === 'walk' || c.state === 'hop') {
         const res = this.resolveSolidMove(c.x, c.y, c.vx * dt, c.vy * dt, 4);
+        const moved = Math.hypot(res.x - c.x, res.y - c.y);
         c.x = res.x; c.y = res.y;
-        c.anim += dt * 7;
-        if (c.kind === 'rabbit' && c.hopZ === 0 && Math.random() < 0.05) c.hopVz = 32;
+        c.anim += (moved / Math.max(0.001, dt)) * dt * 0.42;
+        if (moved < 0.05 && dt > 0.005) {
+          c.state = 'idle'; c.vx = 0; c.vy = 0; c.timer = 0.6;
+        }
+        // Check if grazer reached its grass patch target
+        if (isGrazer && patches && c.grazePatchIdx !== undefined) {
+          const gp = patches[c.grazePatchIdx];
+          if (gp && Math.hypot(gp.x - c.x, gp.y - c.y) <= 16) {
+            c.state = 'graze';
+            c.vx = 0; c.vy = 0;
+            c.timer = 2.8 + Math.random() * 1.6;
+          }
+        }
+      } else if (c.state === 'graze' && isGrazer && patches) {
+        // Actually EAT & flatten the grass patch underneath the cow/sheep!
+        const gp = c.grazePatchIdx !== undefined ? patches[c.grazePatchIdx] : undefined;
+        if (gp && gp.kind !== 'fire_lava' && Math.hypot(gp.x - c.x, gp.y - c.y) <= 22) {
+          gp.eaten = Math.min(0.92, gp.eaten + dt * 0.24);
+          gp.bend = Math.max(gp.bend, 0.72);
+          if (this.particles.length < (this.mobileMode ? 75 : 150) && Math.random() < dt * 2.5) {
+            this.particles.push({
+              x: gp.x + (Math.random() - 0.5) * 6,
+              y: gp.y + (Math.random() - 0.5) * 4,
+              vx: (Math.random() - 0.5) * 14,
+              vy: -16 - Math.random() * 10,
+              life: 0.35, maxLife: 0.35,
+              color: gp.tipColor, size: 1.8
+            });
+          }
+          if (gp.eaten >= 0.9) c.timer = 0;
+        }
+      }
+    }
+
+    // Update interactive grass patches: spring back from being stepped on, regrow after grazing & check fire grass burn!
+    if (patches && patches.length > 0 && this.started) {
+      const pvx = this.player.vx;
+      const pvy = this.player.vy;
+      const pSpd = Math.hypot(pvx, pvy);
+      let standingOnFireGrass = false;
+      for (let gi = 0; gi < patches.length; gi++) {
+        const gp = patches[gi];
+        // Cheap cull: only interact & recover patches near the player
+        if (Math.abs(gp.x - this.player.x) > 400 || Math.abs(gp.y - this.player.y) > 400) continue;
+        if (gp.bend > 0) gp.bend = Math.max(0, gp.bend - dt * 0.26);
+        if (gp.eaten > 0) gp.eaten = Math.max(0, gp.eaten - dt * 0.055);
+        // Player step-on trace
+        const pd = Math.hypot(this.player.x - gp.x, this.player.y - gp.y);
+        if (pd <= gp.radius + 5 && !this.isMounted) {
+          if (pSpd > 8) {
+            gp.bend = 1;
+            const len = Math.max(1, pSpd);
+            gp.bendDirX = pvx / len;
+            gp.bendDirY = pvy / len;
+          } else {
+            gp.bend = Math.max(gp.bend, 0.55);
+          }
+          if (gp.kind === 'fire_lava') standingOnFireGrass = true;
+        }
+        // Teammates step-on trace
+        if (this.net.remotePlayers.size > 0) {
+          for (const rp of this.net.remotePlayers.values()) {
+            if (!rp.alive || rp.mountedDragonId) continue;
+            if (Math.hypot(rp.x - gp.x, rp.y - gp.y) <= gp.radius + 4) {
+              gp.bend = 1;
+            }
+          }
+        }
+        // Critter step-on trace
+        for (const c of this.world.critters) {
+          if (Math.abs(c.x - gp.x) > 20 || Math.abs(c.y - gp.y) > 20) continue;
+          if (Math.hypot(c.x - gp.x, c.y - gp.y) <= gp.radius && Math.hypot(c.vx, c.vy) > 4) {
+            gp.bend = Math.max(gp.bend, 0.85);
+            const cl = Math.max(1, Math.hypot(c.vx, c.vy));
+            gp.bendDirX = c.vx / cl;
+            gp.bendDirY = c.vy / cl;
+          }
+        }
+      }
+      // Lava map burning red grass deals real burn damage over time (can kill player if standing too long!)
+      if (standingOnFireGrass && !this.dead && !this.isGuiUntargetable && !this.isMounted && this.pvpProtectTimer <= 0) {
+        this.fireGrassBurnTimer += dt;
+        if (this.fireGrassBurnTimer >= 0.45) {
+          this.fireGrassBurnTimer = 0;
+          const mLv = MAPS[this.world.id]?.levelRange?.[0] ?? 1;
+          const burnDmg = Math.max(8, Math.round(this.player.maxHp * 0.08 + mLv * 1.4));
+          this.damagePlayer(burnDmg);
+          this.spawnFloat(this.player.x, this.player.y - 24, `🔥 BURN -${burnDmg}`, '#ff5a1a', 0.95);
+          this.burstParticles(this.player.x, this.player.y - 4, '#ff7b24', 5);
+        }
+      } else {
+        this.fireGrassBurnTimer = Math.max(0, this.fireGrassBurnTimer - dt * 0.8);
       }
     }
 
@@ -9026,6 +9155,63 @@ export class GameEngine {
       ctx.lineTo(ax + Math.cos(ang - 2.35) * 3.5, ay + Math.sin(ang - 2.35) * 3.5);
       ctx.closePath();
       ctx.fill();
+      ctx.restore();
+    }
+
+    // 1b. Interactive Disconnected Biome Grass Patches (swaying, step-on trace, grazed & burning fire grass!)
+    const gPatches = this.world.grassPatches;
+    if (gPatches && gPatches.length > 0) {
+      const windT = this.time;
+      const gCap = this.mobileMode ? 110 : 260;
+      let drawn = 0;
+      ctx.save();
+      ctx.lineCap = 'round';
+      for (let gi = 0; gi < gPatches.length && drawn < gCap; gi++) {
+        const gp = gPatches[gi];
+        if (gp.x < cx - 22 || gp.x > cx + this.logicalW + 22 || gp.y < cy - 22 || gp.y > cy + this.logicalH + 22) continue;
+        drawn++;
+        const sx = gp.x - cx;
+        const sy = gp.y - cy;
+        const liveScale = Math.max(0.24, 1 - gp.eaten * 0.72);
+        const isFire = gp.kind === 'fire_lava';
+        const wind = Math.sin(windT * (isFire ? 3.8 : 2.1) + gp.phase) * (gp.kind === 'short_dry' ? 1.1 : 2.2);
+        const bendPx = gp.bend * (gp.kind === 'short_dry' ? 3.2 : 6.2);
+        const bx = gp.bendDirX * bendPx;
+        const by = gp.bendDirY * (bendPx * 0.35);
+
+        // Subtle patch base shadow for grounded look
+        ctx.fillStyle = isFire ? 'rgba(180,32,8,0.24)' : 'rgba(6,10,8,0.22)';
+        ctx.beginPath();
+        ctx.ellipse(sx, sy + 1, 7.5, 3.2, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        const blades = gp.blades;
+        for (let b = 0; b < blades; b++) {
+          const frac = blades > 1 ? b / (blades - 1) - 0.5 : 0;
+          const ox = frac * 11;
+          const oy = Math.sin(gp.phase + b * 2.1) * 2.2;
+          const h = gp.height * liveScale * (0.76 + (b % 3) * 0.14) * (1 - gp.bend * 0.52);
+          const sway = wind + frac * 2.6 + bx;
+          ctx.lineWidth = gp.kind === 'short_dry' ? 1.1 : 1.5;
+          ctx.strokeStyle = gp.color;
+          ctx.beginPath();
+          ctx.moveTo(sx + ox, sy + oy);
+          ctx.lineTo(sx + ox + sway * 0.55, sy + oy - h * 0.58 + by * 0.5);
+          ctx.stroke();
+
+          ctx.strokeStyle = gp.tipColor;
+          ctx.beginPath();
+          ctx.moveTo(sx + ox + sway * 0.55, sy + oy - h * 0.58 + by * 0.5);
+          ctx.lineTo(sx + ox + sway, sy + oy - h + by);
+          ctx.stroke();
+
+          // Flickering burning ember tip on lava-map red fire grass!
+          if (isFire && (b + Math.floor(windT * 9 + gi)) % 3 === 0) {
+            ctx.fillStyle = Math.sin(windT * 14 + b + gp.phase) > 0 ? '#ffe066' : '#ff5a1a';
+            ctx.fillRect(sx + ox + sway - 1, sy + oy - h + by - 2, 2, 2.2);
+          }
+        }
+      }
       ctx.restore();
     }
 

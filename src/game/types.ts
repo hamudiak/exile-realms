@@ -473,6 +473,28 @@ export interface Critter {
   breathPhase: number;
   hopZ: number;
   hopVz: number;
+  yaw?: number;
+  grazeX?: number;
+  grazeY?: number;
+  grazePatchIdx?: number;
+}
+
+export type GrassKind = 'lush' | 'short_dry' | 'frost' | 'fire_lava' | 'void_wisp' | 'swamp_reed';
+
+export interface GrassPatch {
+  x: number;
+  y: number;
+  kind: GrassKind;
+  blades: number;
+  height: number;
+  color: string;
+  tipColor: string;
+  phase: number;
+  bend: number;
+  bendDirX: number;
+  bendDirY: number;
+  eaten: number;
+  radius: number;
 }
 
 export type PlayerDebuffKind =
@@ -802,6 +824,7 @@ export interface WorldMap {
   props: WorldProp[];
   enemies: Enemy[];
   critters: Critter[];
+  grassPatches?: GrassPatch[];
   dreadZones?: DreadZone[];
   worldHazards?: WorldHazard[];
   spawnX: number;

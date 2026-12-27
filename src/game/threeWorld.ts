@@ -341,6 +341,7 @@ export class ThreeWorldManager {
   private activeHeroes = new Map<string, PooledObj>();
   private activeSummons = new Map<string, PooledObj>();
   private heroYawCache = new Map<string, { x: number; y: number; yaw: number }>();
+  private critterYawCache = new Map<number, number>();
 
   // Shared materials & geometries
   private flameShader: THREE.ShaderMaterial;
@@ -862,7 +863,7 @@ export class ThreeWorldManager {
     return obj;
   }
 
-  // ---------- 3. ULTRA-HD 3D NEUTRAL CRITTERS (GLB cat, cow, sheep/rabbit, raven, chicken) ----------
+  // ---------- 3. ARTICULATED 3D NEUTRAL CRITTERS (Animated Cow, Sheep, Cat + GLB Raven/Chicken) ----------
 
   private buildCritter(kind: CritterKind, variant: number): PooledObj {
     const root = new THREE.Group();
@@ -870,30 +871,204 @@ export class ThreeWorldManager {
     tilt.rotation.x = TILT_X;
     root.add(tilt);
     const body = new THREE.Group();
+    body.rotation.order = 'YXZ';
+
+    const shR = kind === 'cow' ? 11.2 : kind === 'rabbit' ? 7.6 : kind === 'cat' ? 6.8 : 4.8;
+    const shadow = makeShadowDisc(this.lib.shadowTex, shR, shR * 0.68);
+    const castSh = makeShadowDisc(this.lib.shadowTex, shR * 1.18, shR * 0.56);
+    castSh.position.set(shR * 0.28, 0.08, -shR * 0.14);
+    (castSh.material as THREE.MeshBasicMaterial).opacity = 0.42;
+    tilt.add(shadow, castSh, body);
+
+    const makeLeg = (x: number, y: number, z: number, len: number, rad: number, legMat: THREE.Material, hoofMat?: THREE.Material) => {
+      const piv = new THREE.Group();
+      piv.position.set(x, y, z);
+      const limb = new THREE.Mesh(new THREE.CylinderGeometry(rad, rad * 0.84, len, 7), legMat);
+      limb.position.y = -len * 0.5;
+      piv.add(limb);
+      if (hoofMat) {
+        const hoof = new THREE.Mesh(new THREE.CylinderGeometry(rad * 0.88, rad * 0.96, Math.max(0.8, len * 0.24), 7), hoofMat);
+        hoof.position.y = -len + Math.max(0.4, len * 0.12);
+        piv.add(hoof);
+      }
+      body.add(piv);
+      return piv;
+    };
+
+    if (kind === 'cow') {
+      const isBrown = variant % 2 === 1;
+      const hideCol = isBrown ? 0xf3eee6 : 0xf6f3ee;
+      const spotCol = isBrown ? 0x6b3f22 : 0x1e222b;
+      const mHide = new THREE.MeshStandardMaterial({ color: hideCol, roughness: 0.78 });
+      const mSpot = new THREE.MeshStandardMaterial({ color: spotCol, roughness: 0.82 });
+      const mMuzzle = new THREE.MeshStandardMaterial({ color: 0xe6a6a0, roughness: 0.68 });
+      const mHoof = new THREE.MeshStandardMaterial({ color: 0x22201d, roughness: 0.62 });
+      const mHorn = new THREE.MeshStandardMaterial({ color: 0xe6dbc4, roughness: 0.52 });
+      const mEye = new THREE.MeshStandardMaterial({ color: 0x0b0e14, roughness: 0.22 });
+
+      // Barrel torso + spots + udder
+      const torso = new THREE.Mesh(new THREE.CapsuleGeometry(3.5, 6.2, 6, 10), mHide);
+      torso.rotation.x = Math.PI / 2;
+      torso.position.set(0, 7.6, 0);
+      torso.scale.set(0.95, 1.0, 0.98);
+      const spot1 = new THREE.Mesh(new THREE.SphereGeometry(2.5, 8, 8), mSpot);
+      spot1.position.set(2.0, 8.6, -1.2); spot1.scale.set(0.6, 0.95, 1.25);
+      const spot2 = new THREE.Mesh(new THREE.SphereGeometry(2.1, 8, 8), mSpot);
+      spot2.position.set(-2.1, 8.0, 1.8); spot2.scale.set(0.55, 0.9, 1.1);
+      const udder = new THREE.Mesh(new THREE.SphereGeometry(1.4, 7, 7), mMuzzle);
+      udder.position.set(0, 4.7, -2.5);
+      body.add(torso, spot1, spot2, udder);
+
+      // Articulated legs (diagonal trot gait!)
+      const legFL = makeLeg(-2.1, 5.8, 3.6, 5.8, 0.82, mHide, mHoof);
+      const legFR = makeLeg(2.1, 5.8, 3.6, 5.8, 0.82, mHide, mHoof);
+      const legBL = makeLeg(-2.1, 5.8, -3.6, 5.8, 0.86, mHide, mHoof);
+      const legBR = makeLeg(2.1, 5.8, -3.6, 5.8, 0.86, mHide, mHoof);
+
+      // Articulated head/neck pivot (lowers all the way to ground to eat grass!)
+      const headPivot = new THREE.Group();
+      headPivot.position.set(0, 8.8, 5.2);
+      const neck = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 2.5, 3.6, 8), mHide);
+      neck.rotation.x = Math.PI * 0.42; neck.position.set(0, 0.2, 1.2);
+      const skull = new THREE.Mesh(new THREE.BoxGeometry(3.4, 3.1, 3.8), mHide);
+      skull.position.set(0, 0.9, 3.2);
+      const snout = new THREE.Mesh(new THREE.BoxGeometry(3.0, 1.9, 1.8), mMuzzle);
+      snout.position.set(0, 0.1, 5.0);
+      const eL = new THREE.Mesh(new THREE.SphereGeometry(0.36, 6, 6), mEye); eL.position.set(-1.3, 1.5, 4.5);
+      const eR = new THREE.Mesh(new THREE.SphereGeometry(0.36, 6, 6), mEye); eR.position.set(1.3, 1.5, 4.5);
+      const earL = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.7, 0.9), mSpot); earL.position.set(-2.3, 1.6, 2.4); earL.rotation.z = 0.22;
+      const earR = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.7, 0.9), mSpot); earR.position.set(2.3, 1.6, 2.4); earR.rotation.z = -0.22;
+      const hornL = new THREE.Mesh(new THREE.ConeGeometry(0.38, 1.7, 6), mHorn); hornL.position.set(-1.35, 2.9, 2.6); hornL.rotation.z = 0.45;
+      const hornR = new THREE.Mesh(new THREE.ConeGeometry(0.38, 1.7, 6), mHorn); hornR.position.set(1.35, 2.9, 2.6); hornR.rotation.z = -0.45;
+      headPivot.add(neck, skull, snout, eL, eR, earL, earR, hornL, hornR);
+      body.add(headPivot);
+
+      // Tufted swishing tail
+      const tailPivot = new THREE.Group();
+      tailPivot.position.set(0, 8.6, -5.6);
+      const tailStem = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.2, 4.2, 6), mHide);
+      tailStem.position.set(0, -1.9, -0.4); tailStem.rotation.x = 0.2;
+      const tailTuft = new THREE.Mesh(new THREE.SphereGeometry(0.65, 6, 6), mSpot);
+      tailTuft.position.set(0, -3.9, -0.8);
+      tailPivot.add(tailStem, tailTuft);
+      body.add(tailPivot);
+
+      return {
+        key: `${kind}_${variant % 2}`, root, tilt, animA: body, animB: headPivot, tail: tailPivot,
+        legs: [legFL, legFR, legBL, legBR], inUse: true
+      };
+    }
+
+    if (kind === 'rabbit') {
+      // Fluffy articulated Meadow Sheep (replaces static 0-anim sheep_critter.glb!)
+      const mWool = new THREE.MeshStandardMaterial({ color: variant % 2 === 0 ? 0xf6f3ea : 0xe5dfd1, roughness: 0.94 });
+      const mFace = new THREE.MeshStandardMaterial({ color: 0x2f2d2b, roughness: 0.78 });
+      const mEye = new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.3 });
+
+      const puffCore = new THREE.Mesh(new THREE.SphereGeometry(3.1, 10, 9), mWool);
+      puffCore.scale.set(0.95, 0.92, 1.32); puffCore.position.set(0, 5.2, 0);
+      const puffL = new THREE.Mesh(new THREE.SphereGeometry(2.2, 8, 8), mWool); puffL.position.set(-1.5, 5.4, -0.6);
+      const puffR = new THREE.Mesh(new THREE.SphereGeometry(2.2, 8, 8), mWool); puffR.position.set(1.5, 5.4, -0.6);
+      const puffTop = new THREE.Mesh(new THREE.SphereGeometry(2.2, 8, 8), mWool); puffTop.position.set(0, 6.2, 0.8);
+      const puffBack = new THREE.Mesh(new THREE.SphereGeometry(2.1, 8, 8), mWool); puffBack.position.set(0, 5.3, -2.6);
+      body.add(puffCore, puffL, puffR, puffTop, puffBack);
+
+      const legFL = makeLeg(-1.35, 3.8, 2.2, 3.8, 0.48, mFace);
+      const legFR = makeLeg(1.35, 3.8, 2.2, 3.8, 0.48, mFace);
+      const legBL = makeLeg(-1.35, 3.8, -2.2, 3.8, 0.5, mFace);
+      const legBR = makeLeg(1.35, 3.8, -2.2, 3.8, 0.5, mFace);
+
+      const headPivot = new THREE.Group();
+      headPivot.position.set(0, 5.8, 3.4);
+      const headWool = new THREE.Mesh(new THREE.SphereGeometry(1.5, 8, 8), mWool); headWool.position.set(0, 0.9, 0.7);
+      const snout = new THREE.Mesh(new THREE.SphereGeometry(1.25, 8, 8), mFace);
+      snout.scale.set(0.9, 0.85, 1.35); snout.position.set(0, 0.1, 1.6);
+      const eL = new THREE.Mesh(new THREE.SphereGeometry(0.24, 6, 6), mEye); eL.position.set(-0.72, 0.45, 2.2);
+      const eR = new THREE.Mesh(new THREE.SphereGeometry(0.24, 6, 6), mEye); eR.position.set(0.72, 0.45, 2.2);
+      const earL = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.45, 0.6), mFace); earL.position.set(-1.3, 0.4, 0.9); earL.rotation.z = 0.45;
+      const earR = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.45, 0.6), mFace); earR.position.set(1.3, 0.4, 0.9); earR.rotation.z = -0.45;
+      headPivot.add(headWool, snout, eL, eR, earL, earR);
+      body.add(headPivot);
+
+      const tailPivot = new THREE.Group();
+      tailPivot.position.set(0, 5.2, -4.3);
+      const tPuff = new THREE.Mesh(new THREE.SphereGeometry(0.85, 7, 7), mWool);
+      tPuff.position.set(0, -0.3, -0.4);
+      tailPivot.add(tPuff);
+      body.add(tailPivot);
+
+      return {
+        key: `${kind}_${variant % 2}`, root, tilt, animA: body, animB: headPivot, tail: tailPivot,
+        legs: [legFL, legFR, legBL, legBR], inUse: true
+      };
+    }
+
+    if (kind === 'cat') {
+      // Sleek articulated 3D Feline (replaces static Cat_Blob!)
+      const coatCol = variant % 3 === 0 ? 0xd98236 : variant % 3 === 1 ? 0x3b4252 : 0xe5e7eb;
+      const stripeCol = variant % 3 === 0 ? 0x7c3e14 : variant % 3 === 1 ? 0x1e2430 : 0x6b7280;
+      const mCoat = new THREE.MeshStandardMaterial({ color: coatCol, roughness: 0.72 });
+      const mStripe = new THREE.MeshStandardMaterial({ color: stripeCol, roughness: 0.76 });
+      const mNose = new THREE.MeshStandardMaterial({ color: 0xf4a8a8, roughness: 0.55 });
+      const mEye = new THREE.MeshStandardMaterial({ color: 0x4ade80, emissive: 0x22c55e, emissiveIntensity: 0.35, roughness: 0.2 });
+
+      const torso = new THREE.Mesh(new THREE.CapsuleGeometry(1.55, 3.8, 6, 10), mCoat);
+      torso.rotation.x = Math.PI / 2; torso.position.set(0, 4.1, 0);
+      torso.scale.set(0.92, 1.0, 0.88);
+      const st1 = new THREE.Mesh(new THREE.TorusGeometry(1.38, 0.22, 6, 12), mStripe); st1.position.set(0, 4.15, -0.5);
+      const st2 = new THREE.Mesh(new THREE.TorusGeometry(1.35, 0.22, 6, 12), mStripe); st2.position.set(0, 4.15, 0.9);
+      const chest = new THREE.Mesh(new THREE.SphereGeometry(1.4, 8, 8), mCoat); chest.position.set(0, 4.1, 2.0);
+      body.add(torso, st1, st2, chest);
+
+      const legFL = makeLeg(-0.85, 3.4, 1.9, 3.4, 0.36, mCoat, mStripe);
+      const legFR = makeLeg(0.85, 3.4, 1.9, 3.4, 0.36, mCoat, mStripe);
+      const legBL = makeLeg(-0.85, 3.4, -1.8, 3.4, 0.4, mCoat, mStripe);
+      const legBR = makeLeg(0.85, 3.4, -1.8, 3.4, 0.4, mCoat, mStripe);
+
+      const headPivot = new THREE.Group();
+      headPivot.position.set(0, 4.8, 2.6);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(1.38, 10, 9), mCoat);
+      head.scale.set(1.06, 0.95, 1.02); head.position.set(0, 0.55, 0.9);
+      const muzzle = new THREE.Mesh(new THREE.SphereGeometry(0.55, 7, 7), mCoat); muzzle.position.set(0, 0.12, 2.05);
+      const nose = new THREE.Mesh(new THREE.SphereGeometry(0.18, 6, 6), mNose); nose.position.set(0, 0.22, 2.52);
+      const eL = new THREE.Mesh(new THREE.SphereGeometry(0.24, 6, 6), mEye); eL.position.set(-0.56, 0.65, 2.02);
+      const eR = new THREE.Mesh(new THREE.SphereGeometry(0.24, 6, 6), mEye); eR.position.set(0.56, 0.65, 2.02);
+      const earL = new THREE.Mesh(new THREE.ConeGeometry(0.45, 1.15, 4), mStripe); earL.position.set(-0.82, 1.85, 0.72); earL.rotation.z = 0.25;
+      const earR = new THREE.Mesh(new THREE.ConeGeometry(0.45, 1.15, 4), mStripe); earR.position.set(0.82, 1.85, 0.72); earR.rotation.z = -0.25;
+      headPivot.add(head, muzzle, nose, eL, eR, earL, earR);
+      body.add(headPivot);
+
+      // Graceful curved swishing tail!
+      const tailPivot = new THREE.Group();
+      tailPivot.position.set(0, 4.5, -2.5);
+      const tCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(0, 1.1, -1.6),
+        new THREE.Vector3(0, 2.8, -2.4),
+        new THREE.Vector3(0, 3.8, -1.8)
+      ]);
+      const tailMesh = new THREE.Mesh(new THREE.TubeGeometry(tCurve, 10, 0.26, 6, false), mStripe);
+      tailPivot.add(tailMesh);
+      body.add(tailPivot);
+
+      return {
+        key: `${kind}_${variant % 2}`, root, tilt, animA: body, animB: headPivot, tail: tailPivot,
+        legs: [legFL, legFR, legBL, legBR], inUse: true
+      };
+    }
+
+    // Raven / Chicken fallback keeps existing GLB loader
     const fb = new THREE.Group();
     body.add(fb);
     const spec = getCritterGltfSpec(kind, variant);
-
     const obj: PooledObj = {
-      key: `${kind}_${variant % 2}`,
-      root,
-      tilt,
-      fallbackGroup: fb,
-      gltfParent: body,
-      gltfSpec: spec,
-      animA: body,
-      inUse: true
+      key: `${kind}_${variant % 2}`, root, tilt, fallbackGroup: fb,
+      gltfParent: body, gltfSpec: spec, animA: body, inUse: true
     };
-
-    // Simple compact fallback while GLB loads
-    const shR = kind === 'cow' ? 9.8 : kind === 'cat' ? 6.2 : 4.5;
-    const matCol = kind === 'cat' ? 0xd4883e : kind === 'cow' ? 0xece8df : kind === 'raven' ? 0x1e293b : 0xf5f1e8;
-    const mFb = new THREE.MeshStandardMaterial({ color: matCol, roughness: 0.72 });
-    const fbMesh = new THREE.Mesh(new THREE.SphereGeometry(kind === 'cow' ? 4.8 : 2.8, 8, 8), mFb);
-    fbMesh.position.y = kind === 'cow' ? 5.2 : 3.2;
+    const mFb = new THREE.MeshStandardMaterial({ color: kind === 'raven' ? 0x1e293b : 0xf5f1e8, roughness: 0.72 });
+    const fbMesh = new THREE.Mesh(new THREE.SphereGeometry(2.6, 8, 8), mFb);
+    fbMesh.position.y = 3.0;
     fb.add(fbMesh);
-    tilt.add(makeShadowDisc(this.lib.shadowTex, shR, shR * 0.62), body);
-
     this.ensureGltfAttached(obj);
     return obj;
   }
@@ -1243,15 +1418,61 @@ export class ThreeWorldManager {
       count++;
       o.root.position.set(c.x - camX, -(c.y - camY), depthZ(c.y));
       if (o.animA) {
-        const isMoving = Math.hypot(c.vx, c.vy) > 1 || c.state === 'walk' || c.state === 'hop';
-        o.animA.position.y = c.hopZ + (isMoving ? Math.abs(Math.sin(c.anim * 3.2)) * 1.1 : 0);
-        o.animA.rotation.y = Math.hypot(c.vx, c.vy) > 1 ? Math.atan2(c.vx, c.vy) : (c.facing < 0 ? -Math.PI / 2 : Math.PI / 2);
-        const br = 1 + Math.sin(c.breathPhase) * 0.04;
-        const grazePitch = c.state === 'graze' || c.state === 'peck' ? 0.18 + Math.sin(time * 6 + c.id) * 0.08 : 0;
+        const cSpd = Math.hypot(c.vx, c.vy);
+        const isMoving = cSpd > 1.2 || c.state === 'walk' || c.state === 'hop';
+        // Smooth velocity-synced directional facing (exact match to hero/enemy coordinate convention!)
+        let curYaw = this.critterYawCache.get(c.id);
+        if (curYaw === undefined) {
+          curYaw = c.yaw !== undefined ? c.yaw : (c.facing < 0 ? -Math.PI / 2 : Math.PI / 2);
+        }
+        if (cSpd > 1.2) {
+          const wantYaw = Math.atan2(c.vx, c.vy);
+          const diff = Math.atan2(Math.sin(wantYaw - curYaw), Math.cos(wantYaw - curYaw));
+          curYaw += diff * Math.min(1, dt * 11);
+        }
+        this.critterYawCache.set(c.id, curYaw);
+        o.animA.rotation.y = curYaw;
+
+        const isGraze = c.state === 'graze' || c.state === 'peck';
+        const br = 1 + Math.sin(c.breathPhase) * 0.032;
+        const stepBounce = isMoving && o.legs ? Math.abs(Math.sin(c.anim * 1.85)) * (c.kind === 'cow' ? 0.55 : 0.7) : (isMoving && !o.legs ? Math.abs(Math.sin(c.anim * 3.2)) * 1.1 : 0);
+        o.animA.position.y = c.hopZ + stepBounce;
         o.animA.scale.set(1, br, 1);
-        o.animA.rotation.x = grazePitch;
+
+        // Articulated 4-leg diagonal trot walk cycle synced to true speed!
+        if (o.legs && o.legs.length === 4) {
+          const swingAmp = isMoving ? Math.min(0.68, 0.28 + (cSpd / 28) * 0.42) : 0;
+          const phase = c.anim * 1.85;
+          const sA = Math.sin(phase) * swingAmp;
+          const sB = -sA;
+          o.legs[0].rotation.x += (sA - o.legs[0].rotation.x) * Math.min(1, dt * 16);
+          o.legs[3].rotation.x += (sA - o.legs[3].rotation.x) * Math.min(1, dt * 16);
+          o.legs[1].rotation.x += (sB - o.legs[1].rotation.x) * Math.min(1, dt * 16);
+          o.legs[2].rotation.x += (sB - o.legs[2].rotation.x) * Math.min(1, dt * 16);
+        }
+
+        // Articulated head grazing (cows & sheep drop head down to eat grass patches and chew!)
+        if (o.animB) {
+          const targetHeadPitch = isGraze
+            ? (c.kind === 'cow' ? 0.92 : 0.85) + Math.sin(time * 9.5 + c.id) * 0.12
+            : isMoving
+              ? Math.sin(c.anim * 1.85) * 0.08
+              : Math.sin(c.breathPhase * 0.7) * 0.05;
+          o.animB.rotation.x += (targetHeadPitch - o.animB.rotation.x) * Math.min(1, dt * 9);
+          o.animB.rotation.y = isGraze ? Math.sin(time * 3.8 + c.id) * 0.18 : 0;
+        } else {
+          o.animA.rotation.x = isGraze ? 0.18 + Math.sin(time * 6 + c.id) * 0.08 : 0;
+        }
+
+        // Articulated tail swishing
+        if (o.tail) {
+          const tailSpd = c.kind === 'cat' ? (isMoving ? 6.5 : 3.2) : 2.8;
+          const tailAmp = c.kind === 'cat' ? 0.42 : 0.24;
+          o.tail.rotation.y = Math.sin(time * tailSpd + c.id * 1.7) * tailAmp;
+          o.tail.rotation.x = c.kind === 'cat' && isMoving ? 0.22 : 0;
+        }
+
         if (o.gltf?.mixer) {
-          const cSpd = Math.hypot(c.vx, c.vy);
           this.gltfBank.setAnimState(o.gltf, isMoving ? 'move' : 'idle', dt, isMoving ? Math.max(0.65, Math.min(2.2, cSpd / 28)) : 1.0);
         }
       }

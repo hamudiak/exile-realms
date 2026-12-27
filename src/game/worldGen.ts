@@ -7,6 +7,8 @@ import {
   EnemyArchetype,
   EnemyRarity,
   GhostVariant,
+  GrassKind,
+  GrassPatch,
   MapId,
   MapModifier,
   OpThreatKind,
@@ -1119,10 +1121,69 @@ export function generateWorld(
     });
   }
 
+  // Generate disconnected organic biome grass patches (color/length/type matched per map; burning fire grass on lava maps!)
+  const grassPatches: GrassPatch[] = [];
+  const themeStr = `${mapId} ${mapDef.name} ${mapDef.subtitle ?? ''} ${mapDef.saga}`.toLowerCase();
+  const grassKind: GrassKind =
+    /lava|volcan|inferno|ember|nether|brimstone|magma|forge|ash|hell|fire|scorched|cinder|pyre|furnace/.test(themeStr)
+      ? 'fire_lava'
+      : /sand|desert|dune|arid|canyon|sun|oasis|badland|mesa|dust/.test(themeStr)
+        ? 'short_dry'
+        : /frost|snow|ice|glaci|tundra|winter|frozen|arctic|blizzard|boreal/.test(themeStr)
+          ? 'frost'
+          : /void|shadow|abyss|cosmic|eclipse|rift|astral|star|nebula|umbral|dark|hollow/.test(themeStr)
+            ? 'void_wisp'
+            : /swamp|bog|marsh|plague|toxic|blight|mire|fen|venom|rot|fung/.test(themeStr)
+              ? 'swamp_reed'
+              : 'lush';
+
+  const gPalette: Record<GrassKind, { base: string[]; tip: string[]; hMin: number; hMax: number; bMin: number; bMax: number }> = {
+    lush:       { base: ['#24522a', '#2e6b34', '#396f2c'], tip: ['#66b349', '#88cf57', '#56a33e'], hMin: 8, hMax: 13, bMin: 5, bMax: 8 },
+    short_dry:  { base: ['#856834', '#9a783c', '#735b2e'], tip: ['#d1b36b', '#e2c982', '#bfa058'], hMin: 4, hMax: 6.5, bMin: 3, bMax: 5 },
+    frost:      { base: ['#476985', '#5a809c', '#3c5870'], tip: ['#c9e8ff', '#e8f6ff', '#a8d8f5'], hMin: 5.5, hMax: 8.5, bMin: 4, bMax: 6 },
+    fire_lava:  { base: ['#6e130c', '#8c1d10', '#4d0c09'], tip: ['#ff5a1a', '#ff9d26', '#ff2e12'], hMin: 7.5, hMax: 12, bMin: 5, bMax: 7 },
+    void_wisp:  { base: ['#2b1942', '#3a2259', '#1e1230'], tip: ['#a855f7', '#d8b4fe', '#7e22ce'], hMin: 8.5, hMax: 13.5, bMin: 4, bMax: 6 },
+    swamp_reed: { base: ['#283d23', '#364f2a', '#1f301d'], tip: ['#739e38', '#84cc16', '#5c7c2f'], hMin: 7.5, hMax: 11.5, bMin: 5, bMax: 7 }
+  };
+  const gpCfg = gPalette[grassKind];
+  const clusterCount = 190;
+  for (let cl = 0; cl < clusterCount; cl++) {
+    const cx = 8 + Math.floor(rng() * (width - 16));
+    const cy = 8 + Math.floor(rng() * (height - 16));
+    if (tiles[idx(cx, cy)] !== 'ground') continue;
+    const perCluster = 3 + Math.floor(rng() * 5);
+    for (let k = 0; k < perCluster; k++) {
+      const ox = Math.round((rng() - 0.5) * 9);
+      const oy = Math.round((rng() - 0.5) * 9);
+      const tx = cx + ox, ty = cy + oy;
+      if (!inBounds(tx, ty) || tiles[idx(tx, ty)] !== 'ground') continue;
+      if (Math.hypot(tx - spawnTx, ty - spawnTy) < (grassKind === 'fire_lava' ? 8 : 3)) continue;
+      const wx = tx * tileSize + 3 + rng() * 10;
+      const wy = ty * tileSize + 3 + rng() * 10;
+      if (grassPatches.some((g) => Math.hypot(g.x - wx, g.y - wy) < 13)) continue;
+      const ci = Math.floor(rng() * gpCfg.base.length);
+      grassPatches.push({
+        x: wx,
+        y: wy,
+        kind: grassKind,
+        blades: gpCfg.bMin + Math.floor(rng() * (gpCfg.bMax - gpCfg.bMin + 1)),
+        height: gpCfg.hMin + rng() * (gpCfg.hMax - gpCfg.hMin),
+        color: gpCfg.base[ci],
+        tipColor: gpCfg.tip[ci],
+        phase: rng() * Math.PI * 2,
+        bend: 0,
+        bendDirX: 1,
+        bendDirY: 0,
+        eaten: 0,
+        radius: 13
+      });
+    }
+  }
+
   const minimapCanvas = bakeMinimap(width, height, tiles, territories, mapId);
   return {
     id: mapId, seed, modifier, width, height, tileSize, tiles, territories,
-    props, enemies, critters, dreadZones, worldHazards, spawnX, spawnY, bossArenaX, bossArenaY,
+    props, enemies, critters, grassPatches, dreadZones, worldHazards, spawnX, spawnY, bossArenaX, bossArenaY,
     portalX, portalY, terrainCanvas: dummyCanvas, terrainChunks: new Map(),
     minimapCanvas, explored: new Uint8Array(width * height), bossDefeated: false
   };

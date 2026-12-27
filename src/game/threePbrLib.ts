@@ -77,18 +77,35 @@ export function createPbrEnvironment(renderer: THREE.WebGLRenderer): THREE.Textu
 }
 
 export function makeGroundShadowTex(): THREE.CanvasTexture {
-  const S = 128;
+  // HD 512x512 two-tier contact AO + soft feathered penumbra shadow (crisp on giant bosses & world threats!)
+  const S = 512;
   const c = document.createElement('canvas');
   c.width = S;
   c.height = S;
   const ctx = c.getContext('2d')!;
-  const g = ctx.createRadialGradient(S / 2, S / 2, S * 0.08, S / 2, S / 2, S * 0.49);
-  g.addColorStop(0.0, 'rgba(4,6,10,0.52)');
-  g.addColorStop(0.55, 'rgba(4,6,10,0.28)');
-  g.addColorStop(1.0, 'rgba(4,6,10,0.0)');
-  ctx.fillStyle = g;
+  const half = S / 2;
+
+  // Soft wide outer penumbra
+  const outer = ctx.createRadialGradient(half, half, S * 0.04, half, half, S * 0.49);
+  outer.addColorStop(0.0, 'rgba(3,5,10,0.68)');
+  outer.addColorStop(0.32, 'rgba(3,5,10,0.52)');
+  outer.addColorStop(0.62, 'rgba(3,5,10,0.26)');
+  outer.addColorStop(0.84, 'rgba(3,5,10,0.08)');
+  outer.addColorStop(1.0, 'rgba(3,5,10,0.0)');
+  ctx.fillStyle = outer;
   ctx.fillRect(0, 0, S, S);
-  return finishTex(c, true, false);
+
+  // Tight dark ambient-occlusion core directly beneath feet / hooves / base
+  const core = ctx.createRadialGradient(half, half, S * 0.01, half, half, S * 0.24);
+  core.addColorStop(0.0, 'rgba(2,3,6,0.44)');
+  core.addColorStop(0.55, 'rgba(2,3,6,0.20)');
+  core.addColorStop(1.0, 'rgba(2,3,6,0.0)');
+  ctx.fillStyle = core;
+  ctx.fillRect(0, 0, S, S);
+
+  const tex = finishTex(c, true, false);
+  tex.anisotropy = 4;
+  return tex;
 }
 
 // ---------- Procedural 512×512 PBR Generators ----------

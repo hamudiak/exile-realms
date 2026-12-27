@@ -687,15 +687,26 @@ export class ThreeEnemyRenderer {
     const head = new THREE.Group();
     tiltGroup.add(body);
 
-    // Soft feathered grounded contact shadow disc
+    // HD Dual-Layer Grounded Shadow: Crisp 512px Contact AO + Directional Cast Shadow scaled per threat/boss!
+    const isMajor = spec.family === 'boss' || spec.family === 'ultra' || spec.scaleMult >= 1.5;
+    const shScale = Math.max(0.75, spec.scaleMult * (spec.family === 'ultra' ? 1.55 : spec.family === 'boss' ? 1.38 : 1.08));
     const sh = new THREE.Mesh(
       this.geoShadowPlane,
-      new THREE.MeshBasicMaterial({ map: this.pbrLib.shadowTex, transparent: true, depthWrite: false, opacity: 0.9 })
+      new THREE.MeshBasicMaterial({ map: this.pbrLib.shadowTex, transparent: true, depthWrite: false, opacity: isMajor ? 0.96 : 0.88 })
     );
     sh.rotation.x = -Math.PI / 2;
     sh.position.y = 0.2;
+    sh.scale.set(shScale, shScale, 1);
     sh.renderOrder = -8;
-    tiltGroup.add(sh);
+    const shCast = new THREE.Mesh(
+      this.geoShadowPlane,
+      new THREE.MeshBasicMaterial({ map: this.pbrLib.shadowTex, transparent: true, depthWrite: false, opacity: isMajor ? 0.56 : 0.42 })
+    );
+    shCast.rotation.x = -Math.PI / 2;
+    shCast.position.set(shScale * 3.8, 0.14, -shScale * 2.1);
+    shCast.scale.set(shScale * 1.32, shScale * 0.72, 1);
+    shCast.renderOrder = -9;
+    tiltGroup.add(shCast, sh);
 
     const isBarrowSkel = /^(std|mini|boss)_skeleton$/.test(key);
     const rig: RigJoints = {
