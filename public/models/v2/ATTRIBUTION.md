@@ -14,3 +14,7 @@ All `v2` realistic assets are built locally in **Blender 5.3.1** using only open
 4. **Armor, weapons, shields, shrouds, cloaks, animations, and 3-tier skins (`common`, `rare`, `legendary`)**
    - Original grimdark designs sculpted/assembled in Blender 5.3.1 matching approved original Nano Banana concepts.
    - Zero assets copied from Path of Exile or any other commercial game.
+
+## v2 Living Botanical Trees & HD Dire Boar
+- **CC0 Poly Haven** (`https://polyhaven.com/license`, public domain, zero attribution required): bark texture scans from `island_tree_02` (oak) and `pine_sapling_medium` (conifer, frost pine, charred pine).
+- **Custom procedural Blender 5.3.1 geometry & textures**: all 12 standing tree GLBs (`v2/trees/*.glb`), alpha-cutout leaf/pine-needle/briar-spine cards, and the rigged **Dire Boar** (`v2/enemies/dire_boar_lod0.glb`) with coarse bristle-hide PBR and 6 animations.

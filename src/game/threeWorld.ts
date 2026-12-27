@@ -171,36 +171,38 @@ function makeDisplacedRockGeo(seed: number, rx: number, ry: number, rz: number):
   return g;
 }
 
+const SHARED_TREE_WIND = {
+  uWindTime: { value: 0 },
+  uCamOffset: { value: new THREE.Vector2(0, 0) }
+};
+
 function getPropGltfSpec(type: PropType, variant: number): { path: string; opts: GltfInstanceOpts; variantCount: number } | null {
+  const treeBaseOpts = { alphaTest: 0.42, windUniforms: SHARED_TREE_WIND };
   switch (type) {
     case 'conifer': {
-      const files = ['nature/pine_1.glb', 'nature/pine_2.glb', 'nature/pine_3.glb'];
+      const files = ['v2/trees/conifer_v0.glb', 'v2/trees/conifer_v1.glb', 'v2/trees/conifer_v2.glb'];
       const v = Math.abs(variant) % files.length;
-      return { path: files[v], opts: { targetHeight: 42 + v * 3, yawOffset: v * 1.1 }, variantCount: files.length };
+      return { path: files[v], opts: { ...treeBaseOpts, targetHeight: 49 + v * 3, yawOffset: v * 1.1 }, variantCount: files.length };
     }
     case 'oak': {
-      const files = ['nature/oak_1.glb', 'nature/oak_2.glb', 'nature/oak_3.glb'];
+      const files = ['v2/trees/oak_v0.glb', 'v2/trees/oak_v1.glb', 'v2/trees/oak_v2.glb'];
       const v = Math.abs(variant) % files.length;
-      return { path: files[v], opts: { targetHeight: 38 + v * 2.5, yawOffset: v * 1.6 }, variantCount: files.length };
+      return { path: files[v], opts: { ...treeBaseOpts, targetHeight: 46 + v * 2.5, yawOffset: v * 1.6 }, variantCount: files.length };
     }
     case 'frost_pine': {
-      const files = ['nature/pine_snow_1.glb', 'nature/pine_snow_2.glb'];
+      const files = ['v2/trees/frost_pine_v0.glb', 'v2/trees/frost_pine_v1.glb'];
       const v = Math.abs(variant) % files.length;
-      return { path: files[v], opts: { targetHeight: 42, yawOffset: v * 1.3 }, variantCount: files.length };
+      return { path: files[v], opts: { ...treeBaseOpts, targetHeight: 49 + v * 2, yawOffset: v * 1.3 }, variantCount: files.length };
     }
     case 'charred_pine': {
-      const files = ['nature/pine_autumn.glb', 'nature/dead_tree_1.glb'];
+      const files = ['v2/trees/charred_pine_v0.glb', 'v2/trees/charred_pine_v1.glb'];
       const v = Math.abs(variant) % files.length;
-      return {
-        path: files[v],
-        opts: { targetHeight: 39, tint: 0x2a1814, tintStrength: 0.72, emissive: 0x9a3412, emissiveIntensity: 0.25 },
-        variantCount: files.length
-      };
+      return { path: files[v], opts: { ...treeBaseOpts, targetHeight: 47 + v * 2, yawOffset: v * 1.5 }, variantCount: files.length };
     }
     case 'dead_tree': {
-      const files = ['nature/dead_tree_1.glb', 'nature/dead_willow.glb'];
+      const files = ['v2/trees/dead_tree_v0.glb', 'v2/trees/dead_tree_v1.glb'];
       const v = Math.abs(variant) % files.length;
-      return { path: files[v], opts: { targetHeight: 36, yawOffset: v * 1.9 }, variantCount: files.length };
+      return { path: files[v], opts: { ...treeBaseOpts, targetHeight: 44 + v * 2, yawOffset: v * 1.9 }, variantCount: files.length };
     }
     case 'rock': {
       const files = ['nature/rock_1.glb', 'nature/rock_2.glb', 'nature/rock_moss.glb', 'nature/rock_snow.glb'];
@@ -1074,6 +1076,8 @@ export class ThreeWorldManager {
     this.portalVoidShader.uniforms.uTime.value = time;
     this.portalExitShader.uniforms.uTime.value = time;
     this.portalWayShader.uniforms.uTime.value = time;
+    SHARED_TREE_WIND.uWindTime.value = time;
+    SHARED_TREE_WIND.uCamOffset.value.set(camX, camY);
 
     this.releaseMap(this.activeProps);
     this.releaseMap(this.activeCritters);
@@ -1102,7 +1106,8 @@ export class ThreeWorldManager {
       o.root.position.set(p.x - camX, -(p.y - camY), depthZ(p.y));
 
       if (o.animA && (p.type === 'conifer' || p.type === 'oak' || p.type === 'frost_pine' || p.type === 'charred_pine' || p.type === 'dead_tree' || p.type === 'cattail')) {
-        o.animA.rotation.z = Math.sin(time * 1.9 + p.x * 0.03 + p.y * 0.02) * 0.045;
+        // GPU vertex shader drives organic branch/leaf wind flutter; subtle root-pivot sway adds gust life!
+        o.animA.rotation.z = Math.sin(time * 1.35 + p.x * 0.025 + p.y * 0.02) * 0.022;
       } else if (p.type === 'chest') {
         if (o.gltf && o.gltfAlt) {
           o.gltf.root.visible = !p.used;

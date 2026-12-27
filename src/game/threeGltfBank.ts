@@ -24,6 +24,8 @@ export interface GltfInstanceOpts {
   opacity?: number;
   doubleSide?: boolean;
   noShadow?: boolean;
+  alphaTest?: number;
+  windUniforms?: { uWindTime: { value: number }; uCamOffset: { value: THREE.Vector2 } };
 }
 
 export interface GltfInstance {
@@ -115,7 +117,7 @@ export class ThreeGltfBank {
     idx: number,
     opts: GltfInstanceOpts
   ): THREE.Material {
-    const key = `${relPath}|${idx}|${opts.tint ?? ''}|${opts.tintStrength ?? ''}|${opts.emissive ?? ''}|${opts.emissiveIntensity ?? ''}|${opts.roughness ?? ''}|${opts.metalness ?? ''}|${opts.opacity ?? ''}|${opts.doubleSide ? 1 : 0}`;
+    const key = `${relPath}|${idx}|${opts.tint ?? ''}|${opts.tintStrength ?? ''}|${opts.emissive ?? ''}|${opts.emissiveIntensity ?? ''}|${opts.roughness ?? ''}|${opts.metalness ?? ''}|${opts.opacity ?? ''}|${opts.doubleSide ? 1 : 0}|${opts.alphaTest ?? ''}|${opts.windUniforms ? 1 : 0}`;
     const existing = this.variantMatCache.get(key);
     if (existing) return existing;
 
@@ -150,6 +152,38 @@ export class ThreeGltfBank {
     }
     if (opts.doubleSide) {
       std.side = THREE.DoubleSide;
+    }
+    const isFoliageMat = opts.alphaTest !== undefined && /leaf|needle|spine|foliage|card/i.test(std.name || '');
+    if (isFoliageMat) {
+      std.alphaTest = opts.alphaTest!;
+      std.transparent = false;
+      std.depthWrite = true;
+      std.side = THREE.DoubleSide;
+    }
+    if (opts.windUniforms) {
+      const wu = opts.windUniforms;
+      const flutterAmp = isFoliageMat ? 0.068 : 0.012;
+      const bendAmp = isFoliageMat ? 0.17 : 0.085;
+      std.customProgramCacheKey = () => `exile_wind_${isFoliageMat ? 'leaf' : 'bark'}`;
+      std.onBeforeCompile = (shader) => {
+        shader.uniforms.uWindTime = wu.uWindTime;
+        shader.uniforms.uCamOffset = wu.uCamOffset;
+        shader.vertexShader =
+          `uniform float uWindTime;\nuniform vec2 uCamOffset;\n` +
+          shader.vertexShader.replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
+            float _wh = clamp(position.y / 4.2, 0.0, 1.35);
+            vec4 _wo = modelMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+            float _wp = (_wo.x + uCamOffset.x) * 0.032 + (-_wo.y + uCamOffset.y) * 0.025;
+            float _wg = sin(uWindTime * 1.45 + _wp) + 0.42 * sin(uWindTime * 2.9 + _wp * 1.7 + position.x * 0.9);
+            float _wf = sin(uWindTime * 4.8 + position.x * 3.4 + position.z * 2.9 + _wp) * ${flutterAmp.toFixed(4)};
+            float _wk = _wh * _wh;
+            transformed.x += (_wg * ${bendAmp.toFixed(4)} + _wf) * _wk;
+            transformed.z += (_wg * ${(bendAmp * 0.55).toFixed(4)} + _wf * 0.7) * _wk;`
+          );
+      };
+      std.needsUpdate = true;
     }
   }
 
@@ -197,7 +231,9 @@ export class ThreeGltfBank {
       opts.roughness !== undefined ||
       opts.metalness !== undefined ||
       opts.opacity !== undefined ||
-      opts.doubleSide === true;
+      opts.doubleSide === true ||
+      opts.alphaTest !== undefined ||
+      opts.windUniforms !== undefined;
 
     let matCounter = 0;
     clonedScene.traverse((obj) => {

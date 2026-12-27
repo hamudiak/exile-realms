@@ -139,7 +139,20 @@ function resolveEnemyGltf(key: string, spec: EnemyVisualSpec): { path: string; o
     case 'slime_green': return { path: 'enemies/slime_green.glb', opts: { ...base, targetHeight: 12.0, tint: 0x4ade80, tintStrength: 0.2 } };
     case 'slime_ice': return { path: 'enemies/slime_spiky.glb', opts: { ...base, targetHeight: 12.5, tint: 0x38bdf8, tintStrength: 0.35 } };
     case 'slime_void': return { path: 'enemies/slime_wizard.glb', opts: { ...base, targetHeight: 13.5, tint: 0x9333ea, tintStrength: 0.35, emissive: 0x6b21a8, emissiveIntensity: 0.3 } };
-    case 'boar': return { path: 'enemies/boar_bull.glb', opts: { ...base, targetHeight: 14.5, tint: 0x6d452c, tintStrength: 0.35 } };
+    case 'boar': {
+      const isLeg = key.startsWith('boss_') || key.startsWith('mini_');
+      return {
+        path: 'v2/enemies/dire_boar_lod0.glb',
+        opts: {
+          ...base,
+          targetHeight: isLeg ? 18.5 : 16.5,
+          tint: isLeg ? 0x3b0f0a : undefined,
+          tintStrength: isLeg ? 0.32 : undefined,
+          emissive: isLeg ? 0x7c1d0f : undefined,
+          emissiveIntensity: isLeg ? 0.35 : undefined
+        }
+      };
+    }
     case 'wolf': return { path: 'enemies/wolf_animated.glb', opts: { ...base, targetHeight: 13.5 } };
     case 'wolf_frost': return { path: 'enemies/husky_frost.glb', opts: { ...base, targetHeight: 13.5, tint: 0x93c5fd, tintStrength: 0.38 } };
     case 'ash_hound': return { path: 'enemies/raptor_ash.glb', opts: { ...base, targetHeight: 14.5, tint: 0x4a251d, tintStrength: 0.45, emissive: 0xea580c, emissiveIntensity: 0.32 } };
@@ -330,8 +343,10 @@ export class ThreeEnemyRenderer {
       'heroes/royal_cleric.glb',
       'props/chest_closed.glb',
       'props/chest_open.glb',
-      'nature/pine_1.glb',
-      'nature/oak_1.glb',
+      'v2/trees/conifer_v0.glb',
+      'v2/trees/oak_v0.glb',
+      'v2/trees/dead_tree_v0.glb',
+      'v2/enemies/dire_boar_lod0.glb',
       'nature/rock_1.glb',
       'critters/cat_tabby.glb'
     ]);
