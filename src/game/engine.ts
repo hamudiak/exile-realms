@@ -248,6 +248,8 @@ export class GameEngine {
   private enemyBatchTimer = 0;
   private dynamicResyncTimer = 0;
   private lastMissingSyncReqAt = 0;
+  private pendingResumePos: { mapId: MapId; x: number; y: number; fromVoid: boolean } | null = null;
+  private lastAutoSavePosAt = 0;
   private summonsSyncTimer = 0;
   private hazardSyncTimer = 0;
   private biomeSlowMult = 1;
@@ -1899,6 +1901,10 @@ export class GameEngine {
       const sp = this.skillProgress[s];
       if (sp && (sp.level > 1 || sp.kills > 0)) skillProgress[s] = { level: sp.level, kills: sp.kills };
     }
+    const inVoidWithSnap = this.voidState.inVoidRealm && !!this.returnSnapshot;
+    const saveMapId = inVoidWithSnap ? this.returnSnapshot!.world.id : (this.world.id === 'void_sanctum' ? 'verdant_expanse' : this.world.id);
+    const saveX = inVoidWithSnap ? Math.round(this.returnSnapshot!.x) : Math.round(this.player.x);
+    const saveY = inVoidWithSnap ? Math.round(this.returnSnapshot!.y) : Math.round(this.player.y);
     return {
       characterClass: this.characterClass,
       level: this.level, xp: this.xp, unspentPassives: this.unspentPassives,
@@ -1916,7 +1922,10 @@ export class GameEngine {
       tierTerritories: Array.from(this.tierTerritories),
       discoveredTerritories: Array.from(this.discoveredTerritories),
       unlockedMaps: Array.from(this.unlockedMaps), defeatedBosses: Array.from(this.defeatedBosses),
-      currentMap: this.voidState.inVoidRealm && this.returnSnapshot ? this.returnSnapshot.world.id : this.world.id,
+      currentMap: saveMapId,
+      playerX: saveX,
+      playerY: saveY,
+      loggedOffInVoid: inVoidWithSnap,
       kills: this.kills
     };
   }
@@ -1978,7 +1987,13 @@ export class GameEngine {
     this.defeatedBosses = new Set(d.defeatedBosses || []);
     this.kills = d.kills || 0;
     this.recomputeStats();
-    return d.currentMap && MAPS[d.currentMap] && d.currentMap !== 'void_sanctum' ? d.currentMap : 'verdant_expanse';
+    const resumeMap: MapId = d.currentMap && MAPS[d.currentMap] && d.currentMap !== 'void_sanctum' ? d.currentMap : 'verdant_expanse';
+    if (typeof d.playerX === 'number' && typeof d.playerY === 'number' && Number.isFinite(d.playerX) && Number.isFinite(d.playerY)) {
+      this.pendingResumePos = { mapId: resumeMap, x: d.playerX, y: d.playerY, fromVoid: !!d.loggedOffInVoid };
+    } else {
+      this.pendingResumePos = null;
+    }
+    return resumeMap;
   }
 
   hasSave(): boolean {
@@ -2895,8 +2910,9 @@ export class GameEngine {
     this.voidState.inVoidRealm = false;
     this.voidState.voidReturnTimer = 0;
     this.world = snap.world;
-    this.player.x = snap.x;
-    this.player.y = snap.y;
+    const safePos = this.findNearestWalkablePos(this.world, snap.x, snap.y);
+    this.player.x = safePos.x;
+    this.player.y = safePos.y;
     this.pvpProtectTimer = 5.0;
     this.clearPlayerDebuffs();
     this.resetAfkState();
@@ -2969,6 +2985,21 @@ export class GameEngine {
     this.particles = [];
     this.activeBoss = null;
     this.placePlayerAtSpawn();
+    if (opts?.isRelogin && this.pendingResumePos && this.pendingResumePos.mapId === mapId) {
+      const rp = this.pendingResumePos;
+      this.pendingResumePos = null;
+      const safe = this.findNearestWalkablePos(this.world, rp.x, rp.y);
+      this.player.x = safe.x;
+      this.player.y = safe.y;
+      this.camX = this.player.x - this.logicalW / 2;
+      this.camY = this.player.y - this.logicalH / 2;
+      this.revealFog();
+      if (rp.fromVoid) {
+        this.onToast(`Returned to your Void Breach portal location on ${MAPS[mapId].name}.`, 'void');
+      } else {
+        this.onToast(`Resumed on ${MAPS[mapId].name} where you left off.`, 'level');
+      }
+    }
     this.repositionSummonsNearPlayer();
     this.player.hp = this.player.maxHp;
     this.player.mana = this.player.maxMana;
@@ -3009,6 +3040,27 @@ export class GameEngine {
 
   rollNextModifier(rarity: 'normal' | 'magic' | 'rare'): MapModifier {
     return rollMapModifier(rarity);
+  }
+
+  private findNearestWalkablePos(world: WorldMap, x: number, y: number): { x: number; y: number } {
+    const maxX = Math.max(32, world.width * 16 - 32);
+    const maxY = Math.max(32, world.height * 16 - 32);
+    const cx = Math.max(32, Math.min(maxX, x));
+    const cy = Math.max(32, Math.min(maxY, y));
+    if (isTileWalkable(world, Math.floor(cx / 16), Math.floor(cy / 16))) {
+      return { x: cx, y: cy };
+    }
+    for (let r = 1; r <= 4; r++) {
+      for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2;
+        const tx = Math.max(32, Math.min(maxX, cx + Math.cos(a) * r * 16));
+        const ty = Math.max(32, Math.min(maxY, cy + Math.sin(a) * r * 16));
+        if (isTileWalkable(world, Math.floor(tx / 16), Math.floor(ty / 16))) {
+          return { x: tx, y: ty };
+        }
+      }
+    }
+    return { x: world.spawnX, y: world.spawnY };
   }
 
   placePlayerAtSpawn() {
@@ -3197,6 +3249,10 @@ export class GameEngine {
   private bindEvents() {
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('beforeunload', () => {
+      // Save exact last coordinates (or Void entry portal spot if inside the Void Sanctum!)
+      if (this.started && this.classLocked && !this.dead) {
+        try { localStorage.setItem(SAVE_KEY, JSON.stringify(this.buildSaveObject())); } catch { /* ignore */ }
+      }
       if (this.isAuthenticated && this.inPvpCombatTimer > 0 && !this.dead && this.accessToken) {
         // Combat-log penalty: die on spot & drop 5% random inventory into persistent world_drops!
         const dropped = this.dropInventoryPercentage(0.05, 'Combat Log Penalty', true);
@@ -3215,6 +3271,11 @@ export class GameEngine {
       }
       void this.net.leaveTeam(true);
       this.net.broadcastLeave();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && this.started && this.classLocked) {
+        this.saveGame();
+      }
     });
     window.addEventListener('keydown', (e) => {
       const tag = (e.target as HTMLElement)?.tagName;
@@ -8015,6 +8076,15 @@ export class GameEngine {
     if (shouldSendBatch) {
       this.enemyBatchTimer = 0;
       if (enemyBatch.length > 0) this.net.broadcastEnemyBatch(enemyBatch);
+    }
+
+    // Periodic lightweight local position autosave (every 6s) so reloads/crashes resume exact spot
+    if (this.started && this.classLocked && !this.dead) {
+      const nowSaveMs = Date.now();
+      if (nowSaveMs - this.lastAutoSavePosAt > 6000) {
+        this.lastAutoSavePosAt = nowSaveMs;
+        try { localStorage.setItem(SAVE_KEY, JSON.stringify(this.buildSaveObject())); } catch { /* ignore */ }
+      }
     }
 
     // Periodic host re-broadcast of ALL live dynamic enemies (night threats, ghosts, OP threats, chest bosses)

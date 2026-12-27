@@ -856,6 +856,9 @@ export interface SaveData {
   unlockedMaps: MapId[];
   defeatedBosses: MapId[];
   currentMap: MapId;
+  playerX?: number;
+  playerY?: number;
+  loggedOffInVoid?: boolean;
   kills: number;
 }
 
