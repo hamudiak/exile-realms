@@ -192,7 +192,10 @@ export type SkillMechanism =
   | 'sup_crit_banner' | 'sup_speed_hymn' | 'sup_chorus_aura'
   | 'sup_absorb_shield' | 'sup_reflect_shield' | 'sup_elem_shield' | 'sup_bulwark_shield'
   | 'sup_truesight_ward' | 'sup_hazard_ward'
-  | 'sup_invis_veil' | 'sup_invis_dome' | 'sup_aegis_dome' | 'sup_team_invuln';
+  | 'sup_invis_veil' | 'sup_invis_dome' | 'sup_aegis_dome' | 'sup_team_invuln'
+  | 'forged_furnace' | 'rail_train' | 'dusk_harmonic' | 'sharp_ghost_vis'
+  | 'cursed_broadside' | 'flame_molten_cleave' | 'electrode_storm'
+  | 'cold_ice_wall' | 'blood_siphon' | 'bane_spiders';
 
 export type SkillId = string;
 
@@ -245,6 +248,9 @@ export interface GroundZone {
   grantInvis?: boolean;
   cleansePoison?: boolean;
   visualOnly?: boolean;
+  age?: number;
+  placementDur?: number;
+  burstTimer?: number;
   sourceSkillId?: SkillId;
   gemStyle?: GemProjStyle;
   gemCore?: string;
@@ -577,6 +583,9 @@ export interface Projectile {
   startX?: number;
   startY?: number;
   visualOnly?: boolean;
+  age?: number;
+  placementDur?: number;
+  burstTimer?: number;
   sourceSkillId?: SkillId;
   gemStyle?: GemProjStyle;
   gemCore?: string;
@@ -598,6 +607,9 @@ export interface Telegraph {
   angle?: number;
   affliction?: PlayerAfflictionPayload;
   visualOnly?: boolean;
+  age?: number;
+  placementDur?: number;
+  burstTimer?: number;
   sourceSkillId?: SkillId;
   gemStyle?: GemProjStyle;
   gemCore?: string;

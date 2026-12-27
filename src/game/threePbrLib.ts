@@ -907,3 +907,85 @@ export function makePortalSwirlShader(colorHex: number, accentHex: number): THRE
     side: THREE.DoubleSide
   });
 }
+
+/** Smooth 3D WebGL Gaussian ground light pool VFX (zero hard circular edges!). */
+export function makeVolumetricLightShader(colorHex: number): THREE.ShaderMaterial {
+  const c = new THREE.Color(colorHex);
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0.0 },
+      uIntensity: { value: 0.5 },
+      uColor: { value: c }
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uIntensity;
+      uniform vec3 uColor;
+      varying vec2 vUv;
+      void main() {
+        vec2 p = vUv * 2.0 - 1.0;
+        float d2 = dot(p, p);
+        float ang = atan(p.y, p.x);
+        float shimmer = 0.92 + 0.08 * sin(uTime * 3.8 + ang * 3.0 + d2 * 5.0);
+        // Smooth exponential Gaussian falloff reaching exact zero before quad edge
+        float edgeMask = smoothstep(1.0, 0.35, sqrt(d2));
+        float falloff = exp(-d2 * 5.6) * edgeMask;
+        vec3 col = mix(uColor, vec3(1.0, 0.97, 0.92), exp(-d2 * 18.0) * 0.32);
+        float alpha = clamp(falloff * uIntensity * shimmer, 0.0, 0.62);
+        gl_FragColor = vec4(col * 1.15, alpha);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+}
+
+/** Soft vertical 3D volumetric glow column / aura dome for portals, shrines, fires & lanterns. */
+export function make3DLightConeShader(colorHex: number): THREE.ShaderMaterial {
+  const c = new THREE.Color(colorHex);
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0.0 },
+      uIntensity: { value: 0.36 },
+      uColor: { value: c }
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vNormal;
+      void main() {
+        vUv = uv;
+        vNormal = normalize(normalMatrix * normal);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uIntensity;
+      uniform vec3 uColor;
+      varying vec2 vUv;
+      varying vec3 vNormal;
+      void main() {
+        float h = vUv.y;
+        float vFade = pow(max(0.0, 1.0 - h), 2.1) * smoothstep(0.0, 0.14, h);
+        float edge = pow(abs(vNormal.z), 1.45);
+        float wisp = 0.78 + 0.22 * sin(h * 12.0 - uTime * 3.2 + vUv.x * 6.2831);
+        float alpha = clamp(vFade * edge * wisp * uIntensity, 0.0, 0.52);
+        vec3 col = mix(uColor, vec3(1.0, 0.98, 0.95), vFade * 0.28);
+        gl_FragColor = vec4(col * 1.2, alpha);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.FrontSide
+  });
+}

@@ -1029,6 +1029,8 @@ interface DragonRig {
   shadowSerpentSegs?: THREE.Group[];
   headGroup: THREE.Group;
   jawGroup?: THREE.Group;
+  mawGlow?: THREE.Mesh;
+  wingAuras?: THREE.Mesh[];
   legs?: THREE.Group[];
   maneShaders?: THREE.ShaderMaterial[];
   whiskers?: { mesh: THREE.Mesh; side: number; phase: number }[];
@@ -2218,9 +2220,35 @@ function animateDragonRig(
   opacity = 1,
   hitFlash = false
 ) {
-  const hover = 18 + Math.sin(time * (moving ? 5.2 : 3.2)) * 3.8;
-  const flap = Math.sin(time * (moving ? 9.5 : 5.0));
-  const whip = tailWhip > 0 ? Math.sin(time * 38) * 0.62 : Math.sin(time * 3.1) * 0.14;
+  // Phase 4: Attach glowing breath-charge maw/throat core & wingtip elemental aura motes!
+  if (!rig.mawGlow) {
+    const mawCol = rig.dragonId === 'nemesis_dragon' ? 0x38bdf8 : rig.dragonId === 'inferno_dragon' ? 0xfef08a : 0xff6d00;
+    const mawMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(2.1, 10, 8),
+      new THREE.MeshBasicMaterial({ color: mawCol, transparent: true, opacity: 0.42, blending: THREE.AdditiveBlending, depthWrite: false })
+    );
+    mawMesh.position.copy(rig.jawOffsetLocal).multiplyScalar(0.45);
+    mawMesh.position.set(0, -0.3, 4.6);
+    rig.headGroup.add(mawMesh);
+    rig.mawGlow = mawMesh;
+  }
+  if (!rig.wingAuras && rig.leftWingInner && rig.rightWingInner) {
+    const waCol = rig.dragonId === 'nemesis_dragon' ? 0x67e8f9 : rig.dragonId === 'inferno_dragon' ? 0xfacc15 : 0xff5a1a;
+    const waGeo = new THREE.SphereGeometry(2.6, 8, 6);
+    const makeWa = () => new THREE.Mesh(
+      waGeo,
+      new THREE.MeshBasicMaterial({ color: waCol, transparent: true, opacity: 0.25, blending: THREE.AdditiveBlending, depthWrite: false })
+    );
+    const waL = makeWa(); waL.position.set(-18, 1.5, 0);
+    const waR = makeWa(); waR.position.set(18, 1.5, 0);
+    rig.leftWingInner.add(waL);
+    rig.rightWingInner.add(waR);
+    rig.wingAuras = [waL, waR];
+  }
+
+  const hover = 18 + Math.sin(time * (moving ? 5.2 : 3.2)) * 3.8 + (breathing ? 2.4 : 0);
+  const flap = Math.sin(time * (moving ? 9.5 : breathing ? 7.8 : 5.0));
+  const whip = tailWhip > 0 ? Math.sin(time * 38) * 0.72 : Math.sin(time * 3.1) * 0.14;
   const sizeScale = 1 + Math.min(9, Math.max(0, level - 1)) * 0.022;
 
   const targetYaw = Math.atan2(Math.cos(angle), Math.sin(angle));
@@ -2236,7 +2264,9 @@ function animateDragonRig(
 
   rig.bodyYaw.rotation.y = rig.yaw;
   rig.shadowYaw.rotation.y = rig.yaw;
-  rig.bodyYaw.rotation.z = Math.max(-0.28, Math.min(0.28, -yDiff * 0.32));
+  // Phase 4: Subtle casting recoil & S-wave Skill 2 torso torque!
+  rig.bodyYaw.rotation.x = breathing ? -0.10 : tailWhip > 0 ? Math.sin(time * 28) * 0.13 : 0;
+  rig.bodyYaw.rotation.z = Math.max(-0.32, Math.min(0.32, -yDiff * 0.32 + (tailWhip > 0 ? Math.cos(time * 26) * 0.11 : 0)));
   rig.shadowYaw.rotation.z = rig.bodyYaw.rotation.z * 0.55;
 
   // Animate living mane GLSL shaders
@@ -2289,10 +2319,23 @@ function animateDragonRig(
     }
   }
 
-  // Head breath roar & articulated jaw gape
-  rig.headGroup.rotation.x = breathing ? -0.14 : Math.sin(time * 2.5) * 0.05;
+  // Head breath roar, glowing throat charge core & wingtip elemental aura flare!
+  rig.headGroup.rotation.x = breathing ? -0.22 + Math.sin(time * 22) * 0.04 : Math.sin(time * 2.5) * 0.05;
   if (rig.shadowHeadGroup) rig.shadowHeadGroup.rotation.x = rig.headGroup.rotation.x;
-  if (rig.jawGroup) rig.jawGroup.rotation.x = breathing ? 0.62 : 0.18 + Math.abs(Math.sin(time * 3.2)) * 0.08;
+  if (rig.jawGroup) rig.jawGroup.rotation.x = breathing ? 0.68 : 0.18 + Math.abs(Math.sin(time * 3.2)) * 0.08;
+  if (rig.mawGlow) {
+    const gPulse = breathing ? 1.55 + Math.sin(time * 32) * 0.38 : 0.52 + Math.sin(time * 4.2) * 0.14;
+    rig.mawGlow.scale.setScalar(gPulse);
+    (rig.mawGlow.material as THREE.MeshBasicMaterial).opacity = breathing ? 0.88 : 0.28;
+  }
+  if (rig.wingAuras) {
+    const wPulse = breathing || tailWhip > 0 ? 1.35 + Math.sin(time * 18) * 0.25 : 0.72 + Math.sin(time * 4) * 0.15;
+    const wOp = breathing || tailWhip > 0 ? 0.62 : 0.2;
+    for (const wa of rig.wingAuras) {
+      wa.scale.setScalar(wPulse);
+      (wa.material as THREE.MeshBasicMaterial).opacity = wOp;
+    }
+  }
 
   // Rider cloak tint & wind wave
   rig.cloakMat.color.set(cloakColor || '#c81e3a');
@@ -2312,7 +2355,7 @@ function animateDragonRig(
   // Update the 3 completely distinct Ultra-HD Volumetric GLSL Skill 1 VFX!
   rig.vfx.root.visible = breathing;
   if (rig.vfx.breathLight) {
-    rig.vfx.breathLight.intensity = breathing ? 3.8 + Math.sin(time * 28) * 1.1 : 0;
+    rig.vfx.breathLight.intensity = breathing ? 4.8 + Math.sin(time * 28) * 1.25 : 0;
   }
   if (breathing) {
     for (const sm of rig.vfx.shaderMats) sm.uniforms.uTime.value = time;
@@ -2538,9 +2581,11 @@ export class ThreeDragonManager {
       visible++;
       const p = Math.max(0, Math.min(1, st.progress));
       sr.root.position.set(st.x - camX, -(st.y - camY), 310);
-      sr.ring.scale.setScalar(1.25 - p * 0.35);
-      sr.proj.position.y = (1 - p) * 160;
-      sr.proj.rotation.y = time * 8;
+      // Expanding high-contrast shockwave telegraph ring + surging projectile spin!
+      sr.ring.scale.setScalar(p < 0.78 ? 0.55 + p * 0.95 : 1.3 + (p - 0.78) * 2.8);
+      sr.proj.position.y = (1 - p) * 175;
+      sr.proj.scale.setScalar(0.95 + p * 0.35);
+      sr.proj.rotation.y = time * 11;
       for (const sm of sr.shaderMats) sm.uniforms.uTime.value = time;
     }
     for (const sr of this.strikePool) {

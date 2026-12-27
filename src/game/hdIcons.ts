@@ -413,6 +413,77 @@ export function buildSpookyHdSkillIcon(def: SkillDef): HTMLCanvasElement {
         ctx.beginPath(); ctx.moveTo(cx, 16); ctx.lineTo(64, 46); ctx.lineTo(cx, 80); ctx.lineTo(32, 46); ctx.closePath(); ctx.fill();
       });
       break;
+    case 'furnace':
+      drawCore(() => {
+        ctx.beginPath(); ctx.arc(cx, cy + 4, 24, 0, Math.PI * 2); ctx.fill();
+        ctx.fillRect(cx - 8, 16, 16, 18);
+      });
+      ctx.fillStyle = '#0c0d14'; ctx.shadowBlur = 0;
+      ctx.beginPath(); ctx.moveTo(cx, cy - 8); ctx.lineTo(cx + 10, cy + 12); ctx.lineTo(cx - 10, cy + 12); ctx.closePath(); ctx.fill();
+      break;
+    case 'train':
+      drawCore(() => {
+        ctx.beginPath(); ctx.roundRect(22, 26, 52, 34, 6); ctx.fill();
+        ctx.fillRect(28, 16, 12, 12);
+        ctx.beginPath(); ctx.arc(34, 68, 7, 0, Math.PI * 2); ctx.arc(62, 68, 7, 0, Math.PI * 2); ctx.fill();
+      });
+      break;
+    case 'harmonic':
+      drawCore(() => {
+        ctx.beginPath(); ctx.arc(cx, cy, 24, 0, Math.PI); ctx.fill();
+      });
+      ctx.save(); ctx.fillStyle = '#a855f7'; ctx.shadowColor = '#a855f7'; ctx.shadowBlur = 12;
+      ctx.beginPath(); ctx.arc(cx, cy, 24, Math.PI, Math.PI * 2); ctx.fill(); ctx.restore();
+      break;
+    case 'ghostvis':
+      drawCore(() => {
+        ctx.beginPath(); ctx.moveTo(18, cy + 6); ctx.lineTo(68, 28); ctx.lineTo(52, 48); ctx.lineTo(78, 56); ctx.lineTo(28, 66); ctx.closePath(); ctx.fill();
+      });
+      break;
+    case 'barrel':
+      drawCore(() => {
+        ctx.beginPath(); ctx.roundRect(28, 20, 40, 56, 12); ctx.fill();
+      });
+      ctx.strokeStyle = '#0c0d14'; ctx.lineWidth = 4; ctx.shadowBlur = 0;
+      ctx.beginPath(); ctx.moveTo(28, 36); ctx.lineTo(68, 36); ctx.moveTo(28, 60); ctx.lineTo(68, 60); ctx.stroke();
+      break;
+    case 'cleave':
+      drawCore(() => {
+        ctx.beginPath(); ctx.arc(cx - 4, cy + 6, 30, -Math.PI * 0.8, Math.PI * 0.25); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(28, 72); ctx.lineTo(72, 24); ctx.stroke();
+      });
+      break;
+    case 'cloud':
+      drawCore(() => {
+        ctx.beginPath(); ctx.arc(36, 44, 15, 0, Math.PI * 2); ctx.arc(54, 40, 18, 0, Math.PI * 2); ctx.arc(68, 46, 12, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(46, 56); ctx.lineTo(38, 74); ctx.lineTo(52, 68); ctx.lineTo(44, 82); ctx.stroke();
+      });
+      break;
+    case 'icewall':
+      drawCore(() => {
+        for (const [lx, h] of [[24, 34], [38, 52], [54, 44], [68, 30]]) {
+          ctx.beginPath(); ctx.moveTo(lx - 7, 74); ctx.lineTo(lx, 74 - h); ctx.lineTo(lx + 7, 74); ctx.closePath(); ctx.fill();
+        }
+      });
+      break;
+    case 'tendril':
+      drawCore(() => {
+        for (let i = -1; i <= 1; i++) {
+          ctx.beginPath(); ctx.moveTo(cx, 78); ctx.quadraticCurveTo(cx + i * 26, 46, cx + i * 18, 20); ctx.stroke();
+        }
+        ctx.beginPath(); ctx.arc(cx, 54, 8, 0, Math.PI * 2); ctx.fill();
+      });
+      break;
+    case 'spider':
+      drawCore(() => {
+        ctx.beginPath(); ctx.ellipse(cx, cy + 4, 14, 17, 0, 0, Math.PI * 2); ctx.fill();
+        for (const s of [-1, 1]) {
+          for (const dy of [-12, -2, 8, 18]) {
+            ctx.beginPath(); ctx.moveTo(cx + s * 10, cy + dy * 0.6); ctx.lineTo(cx + s * 28, cy + dy); ctx.stroke();
+          }
+        }
+      });
+      break;
     case 'orb':
     default:
       drawCore(() => {

@@ -59,6 +59,7 @@ import { VoiceChatManager } from './voice';
 import { PASSIVE_MAP, canAllocateNode } from './passives';
 import { QUESTS, getQuestTierInfo, getScaledQuest } from './quests';
 import { DEFAULT_EQUIPPED_SKILLS, SKILLS, SKILL_ORDER, SKILL_SLOT_KEYS, getDefaultSkillsForClass } from './skills';
+import { SkillVfxManager, THEME_PALETTES, resolveSkillTheme } from './skillVfx';
 import { SpriteBank } from './sprites';
 import { SUMMON_DECAY_SEC, SUMMON_ORDER, SUMMON_POST_CD_SEC, SUMMON_SKILLS, getSummonStats } from './summons';
 import { DragonRenderEntry, DragonStrikeEntry } from './threeDragons';
@@ -128,6 +129,7 @@ import {
   ServerPlayerInfo,
   ServerWorldState,
   SharedLootPayload,
+  SkillDef,
   SkillId,
   SkillProgress,
   SkillSlotState,
@@ -517,6 +519,10 @@ export class GameEngine {
   voice!: VoiceChatManager;
   gfxSettings: GraphicsSettings;
   private dynamicLights: DynamicLightSource[] = [];
+  private skillVfx = new SkillVfxManager();
+  private hitStopTimer = 0;
+  private castPoseTimer = 0;
+  private castPoseDur = 0.24;
   private nightMaskCanvas: HTMLCanvasElement;
   private nightMaskCtx: CanvasRenderingContext2D;
   private fpsSmoothed = 60;
@@ -4936,6 +4942,24 @@ export class GameEngine {
     const prevTeleLen = this.telegraphs.length;
     const prevZoneLen = this.groundZones.length;
 
+    // Phase 3: 3-stage Skill VFX Anticipation + Hero Cast Keyframe Pose across ALL 81 skills!
+    const vfxTheme = resolveSkillTheme(skillId, def);
+    const vfxPal = THEME_PALETTES[vfxTheme];
+    this.castPoseDur = def.category === 'aoe' || def.category === 'vaal' ? 0.30 : 0.22;
+    this.castPoseTimer = this.castPoseDur;
+    this.skillVfx.spawnCastAnticipation(this.player.x, this.player.y - 4, angle, vfxTheme, Math.min(34, (def.radius ?? 32) * 0.48));
+    if (def.category === 'aoe' || def.category === 'vaal' || def.category === 'area') {
+      const impactX = def.mechanism === 'aoe_nova' || def.mechanism === 'aoe_waves' ? this.player.x : txCur;
+      const impactY = def.mechanism === 'aoe_nova' || def.mechanism === 'aoe_waves' ? this.player.y : tyCur;
+      const impR = (def.radius ?? 68) * aoeMult;
+      const isHeavy = def.category === 'vaal' || impR >= 60;
+      this.skillVfx.spawnSkillImpact(impactX, impactY, angle, vfxTheme, impR, isHeavy);
+      if (isHeavy) {
+        this.skillVfx.spawnSecondaryBursts(impactX, impactY, vfxPal.primary, vfxPal.core, impR, def.category === 'vaal' ? 6 : 4);
+        this.hitStopTimer = Math.max(this.hitStopTimer, vfxPal.hitStopHeavy * 0.65);
+      }
+    }
+
     switch (def.mechanism) {
       case 'arrow_volley': {
         this.player.attackRecoil = 0.12;
@@ -5745,6 +5769,190 @@ export class GameEngine {
         this.burstParticles(this.player.x, this.player.y - 8, '#fde047', 30);
         this.addShake(0.3, 3.5); this.audio.playLevelUp();
         this.onToast('★ VAAL LEGION CALL!', 'unique');
+        break;
+      }
+
+      // ==================== 10 New Signature Class & Relic Skills (Phase 3) ====================
+      case 'forged_furnace': {
+        const rad = (def.radius ?? 112) * aoeMult;
+        this.skillVfx.spawnThemedSpecial('steam_vent', { x: this.player.x, y: this.player.y - 8, angle: angle + Math.PI, radius: 42, duration: 0.55, color: '#e2e8f0', accent: '#94a3b8', lightHex: 0xff8c3b });
+        this.skillVfx.spawnDebrisBurst(this.player.x + Math.cos(angle) * 42, this.player.y + Math.sin(angle) * 42, '#f97316', '#fef08a', 10, rad);
+        this.skillVfx.spawnDecal('scorch', this.player.x + Math.cos(angle) * 52, this.player.y + Math.sin(angle) * 52, rad * 0.65, '#f97316', '#fef08a', 5.0, angle);
+        for (const e of this.world.enemies) {
+          if (e.dead) continue;
+          const d = Math.hypot(e.x - this.player.x, e.y - this.player.y);
+          if (d <= rad) {
+            const ea = Math.atan2(e.y - this.player.y, e.x - this.player.x);
+            const diff = Math.abs(Math.atan2(Math.sin(ea - angle), Math.cos(ea - angle)));
+            if (diff <= 0.72) {
+              const r = this.rollPlayerDamage(dmgM);
+              this.damageEnemy(e, r.damage, r.crit, true, elemCold, lifeLeech, elemShock, elemPoison, undefined, skillId);
+            }
+          }
+        }
+        this.addShake(0.24, 3.6); this.hitStopTimer = 0.036; this.audio.playBossRoar();
+        break;
+      }
+      case 'rail_train': {
+        const range = (def.radius ?? 138) * aoeMult;
+        const endX = this.player.x + Math.cos(angle) * range;
+        const endY = this.player.y + Math.sin(angle) * range;
+        this.skillVfx.spawnDecal('rail_tracks', (this.player.x + endX) * 0.5, (this.player.y + endY) * 0.5, range * 0.52, '#64748b', '#f59e0b', 5.5, angle);
+        this.skillVfx.spawnThemedSpecial('rail_train', { x: this.player.x - Math.cos(angle) * 18, y: this.player.y - Math.sin(angle) * 18, tx: endX, ty: endY, angle, radius: 48, duration: 0.72, color: '#f59e0b', accent: '#fde68a', lightHex: 0xf59e0b });
+        this.skillVfx.spawnSecondaryBursts((this.player.x + endX) * 0.5, (this.player.y + endY) * 0.5, '#f59e0b', '#fef08a', range * 0.5, 5);
+        for (const e of this.world.enemies) {
+          if (e.dead) continue;
+          const vx = endX - this.player.x, vy = endY - this.player.y;
+          const len2 = vx * vx + vy * vy || 1;
+          const t = Math.max(0, Math.min(1, ((e.x - this.player.x) * vx + (e.y - this.player.y) * vy) / len2));
+          const px = this.player.x + vx * t, py = this.player.y + vy * t;
+          if (Math.hypot(e.x - px, e.y - py) <= 34 + e.radius) {
+            const r = this.rollPlayerDamage(dmgM);
+            this.damageEnemy(e, r.damage, r.crit, elemFire, elemCold, lifeLeech, elemShock, elemPoison, undefined, skillId);
+            e.x += Math.cos(angle) * 20; e.y += Math.sin(angle) * 20;
+          }
+        }
+        this.addShake(0.32, 4.4); this.hitStopTimer = 0.044; this.audio.playHit(true);
+        break;
+      }
+      case 'dusk_harmonic': {
+        this.addBuff('harmonic_form', 'Harmonic Form (+25% Dmg/Spd)', (def.duration ?? 5) * gemDurMult, '#facc15');
+        this.skillVfx.spawnThemedSpecial('harmonic_aura', { x: this.player.x, y: this.player.y - 4, radius: 56, duration: 1.1, color: '#facc15', accent: '#a855f7', lightHex: 0xe8b948 });
+        for (let i = -2; i <= 2; i++) {
+          const a = angle + i * 0.16;
+          const isLight = Math.abs(i) % 2 === 0;
+          const r = this.rollPlayerDamage(dmgM * 0.65);
+          this.projectiles.push({
+            id: this.nextEntityId++, fromPlayer: true, kind: isLight ? 'light_bolt' : 'void_orb',
+            x: this.player.x + Math.cos(a) * 10, y: this.player.y - 8 + Math.sin(a) * 10,
+            vx: Math.cos(a) * 235, vy: Math.sin(a) * 235,
+            damage: r.damage, crit: r.crit, life: 0.9, maxLife: 0.9, radius: 5,
+            color: isLight ? '#facc15' : '#a855f7', hitIds: new Set(), forkLeft: gb.extraFork, chainLeft: gb.extraChain,
+            addFire: addFire, addCold: elemCold, lifeLeech, pierce: 1
+          });
+        }
+        this.audio.playVaal();
+        break;
+      }
+      case 'sharp_ghost_vis': {
+        const dashX = this.player.x + Math.cos(angle) * 78;
+        const dashY = this.player.y + Math.sin(angle) * 78;
+        this.skillVfx.spawnThemedSpecial('ghost_dash', { x: this.player.x, y: this.player.y - 8, tx: dashX, ty: dashY - 8, radius: 36, duration: 0.45, color: '#7dd3fc', accent: '#f0f9ff', lightHex: 0x67e8f9 });
+        const mv = this.resolveSolidMove(this.player.x, this.player.y, dashX - this.player.x, dashY - this.player.y, 7);
+        this.player.x = mv.x; this.player.y = mv.y;
+        this.player.iFrames = Math.max(this.player.iFrames, 0.35);
+        for (let i = -2; i <= 2; i++) {
+          const a = angle + i * 0.14;
+          const r = this.rollPlayerDamage(dmgM * 0.6);
+          this.projectiles.push({
+            id: this.nextEntityId++, fromPlayer: true, kind: 'spirit_arrow',
+            x: this.player.x, y: this.player.y - 6, vx: Math.cos(a) * 290, vy: Math.sin(a) * 290,
+            damage: r.damage, crit: r.crit, life: 0.72, maxLife: 0.72, radius: 4,
+            color: '#7dd3fc', hitIds: new Set(), forkLeft: gb.extraFork, chainLeft: gb.extraChain,
+            addFire: addFire, addCold: elemCold, lifeLeech, pierce: 2
+          });
+        }
+        this.audio.playBow();
+        break;
+      }
+      case 'cursed_broadside': {
+        const rad = (def.radius ?? 94) * aoeMult;
+        for (let i = 0; i < 3; i++) {
+          const a = (i / 3) * Math.PI * 2 + angle;
+          const bx = txCur + Math.cos(a) * rad * 0.42;
+          const by = tyCur + Math.sin(a) * rad * 0.30;
+          this.skillVfx.spawnThemedSpecial('cannon_barrel', { x: bx, y: by, duration: 0.78, radius: 22, color: '#14b8a6', accent: '#99f6e4', lightHex: 0x2dd4bf });
+          this.telegraphs.push({
+            id: this.nextEntityId++, kind: 'meteor', x: bx, y: by, radius: rad * 0.52,
+            timer: 0, duration: 0.65 + i * 0.12, color: '#14b8a6',
+            damage: this.rollPlayerDamage(dmgM * 0.7).damage, fromPlayer: true
+          });
+        }
+        this.skillVfx.spawnSecondaryBursts(txCur, tyCur, '#14b8a6', '#99f6e4', rad, 5);
+        this.addShake(0.26, 3.4); this.audio.playBossRoar();
+        break;
+      }
+      case 'flame_molten_cleave': {
+        const rad = (def.radius ?? 88) * aoeMult;
+        this.skillVfx.spawnThemedSpecial('molten_cleave', { x: this.player.x, y: this.player.y - 4, angle, radius: rad, duration: 0.38, color: '#ff4500', accent: '#fef08a', lightHex: 0xff5a1a });
+        this.skillVfx.spawnDebrisBurst(this.player.x + Math.cos(angle) * 32, this.player.y + Math.sin(angle) * 32, '#ff4500', '#fef08a', 12, rad);
+        this.addBuff('flame_cloak', 'Flame Cloak (+20% Fire)', (def.duration ?? 4) * gemDurMult, '#ff5a1a');
+        this.groundZones.push({
+          id: this.nextEntityId++, kind: 'magma', age: 0, placementDur: 0.25,
+          x: this.player.x + Math.cos(angle) * 36, y: this.player.y + Math.sin(angle) * 36,
+          radius: rad * 0.62, life: 3.2, maxLife: 3.2, tickTimer: 0.2,
+          color: '#ff4500', accent: '#fef08a', damage: Math.max(8, Math.round(this.rollPlayerDamage(0.32).damage)), ignite: true
+        });
+        for (const e of this.world.enemies) {
+          if (!e.dead && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= rad) {
+            const r = this.rollPlayerDamage(dmgM);
+            this.damageEnemy(e, r.damage, r.crit, true, elemCold, lifeLeech, elemShock, elemPoison, undefined, skillId);
+          }
+        }
+        this.addShake(0.26, 3.8); this.hitStopTimer = 0.04; this.audio.playHit(true);
+        break;
+      }
+      case 'electrode_storm': {
+        const rad = (def.radius ?? 92) * aoeMult;
+        const dur = (def.duration ?? 5.5) * gemDurMult;
+        this.skillVfx.spawnThemedSpecial('storm_cloud', { x: txCur, y: tyCur, radius: rad, duration: dur, color: '#38bdf8', accent: '#818cf8', lightHex: 0x60a5fa });
+        this.groundZones.push({
+          id: this.nextEntityId++, kind: 'storm', age: 0, placementDur: 0.28,
+          x: txCur, y: tyCur, radius: rad, life: dur, maxLife: dur, tickTimer: 0.25,
+          color: '#38bdf8', accent: '#e0f2fe', damage: Math.max(8, Math.round(this.rollPlayerDamage(dmgM * 0.36).damage)), shock: true
+        });
+        this.audio.playArc();
+        break;
+      }
+      case 'cold_ice_wall': {
+        const rad = (def.radius ?? 86) * aoeMult;
+        this.skillVfx.spawnThemedSpecial('ice_wall', { x: txCur, y: tyCur, angle: angle + Math.PI * 0.5, radius: rad, duration: 1.6, color: '#67e8f9', accent: '#e0f2fe', lightHex: 0x38bdf8 });
+        this.skillVfx.spawnDecal('frost_crack', txCur, tyCur, rad * 0.85, '#38bdf8', '#e0f2fe', 5.0, angle);
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2;
+          const r = this.rollPlayerDamage(dmgM * 0.52);
+          this.projectiles.push({
+            id: this.nextEntityId++, fromPlayer: true, kind: 'frost_shard',
+            x: txCur, y: tyCur - 4, vx: Math.cos(a) * 195, vy: Math.sin(a) * 195,
+            damage: r.damage, crit: r.crit, life: 0.55, maxLife: 0.55, radius: 4,
+            color: '#67e8f9', hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 0, addCold: true, lifeLeech, pierce: 1
+          });
+        }
+        for (const e of this.world.enemies) {
+          if (!e.dead && Math.hypot(e.x - txCur, e.y - tyCur) <= rad) {
+            const r = this.rollPlayerDamage(dmgM * 0.65);
+            this.damageEnemy(e, r.damage, r.crit, false, true, lifeLeech, false, false, undefined, skillId);
+          }
+        }
+        this.addShake(0.18, 2.6); this.audio.playHit(true);
+        break;
+      }
+      case 'blood_siphon': {
+        const rad = (def.radius ?? 118) * aoeMult;
+        let drained = 0;
+        for (const e of this.world.enemies) {
+          if (!e.dead && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= rad) {
+            this.skillVfx.spawnThemedSpecial('blood_tendril', { x: this.player.x, y: this.player.y - 8, tx: e.x, ty: e.y - 8, duration: 0.5, color: '#e11d48', accent: '#fda4af', lightHex: 0xff2450 });
+            const r = this.rollPlayerDamage(dmgM);
+            this.damageEnemy(e, r.damage, r.crit, false, false, 0.22 + lifeLeech, false, false, undefined, skillId);
+            drained++;
+          }
+        }
+        this.skillVfx.spawnDecal('blood_pool', this.player.x, this.player.y, 34, '#7f1d1d', '#e11d48', 4.5);
+        if (drained > 0) this.addShake(0.18, 2.5);
+        this.audio.playVaal();
+        break;
+      }
+      case 'bane_spiders': {
+        const rad = (def.radius ?? 90) * aoeMult;
+        const dur = (def.duration ?? 5.0) * gemDurMult;
+        this.skillVfx.spawnThemedSpecial('spider_swarm', { x: txCur, y: tyCur, radius: rad * 0.85, duration: dur, color: '#4ade80', accent: '#14532d', lightHex: 0x22c55e });
+        this.groundZones.push({
+          id: this.nextEntityId++, kind: 'miasma', age: 0, placementDur: 0.28,
+          x: txCur, y: tyCur, radius: rad, life: dur, maxLife: dur, tickTimer: 0.25,
+          color: '#22c55e', accent: '#dcfce7', damage: Math.max(8, Math.round(this.rollPlayerDamage(dmgM * 0.34).damage)), poison: true
+        });
+        this.audio.playHit(false);
         break;
       }
     }
@@ -6904,6 +7112,14 @@ export class GameEngine {
   };
 
   private update(dt: number) {
+    if (this.castPoseTimer > 0) this.castPoseTimer = Math.max(0, this.castPoseTimer - dt);
+    this.skillVfx.update(dt);
+    // Brief micro hit-stop freeze on heavy crits/slams (keeps camera, net & audio responsive!)
+    if (this.hitStopTimer > 0) {
+      this.hitStopTimer = Math.max(0, this.hitStopTimer - dt);
+      if (this.shakeTime > 0) this.shakeTime = Math.max(0, this.shakeTime - dt);
+      return;
+    }
     // Camera smoothly centered
     const targetCamX = this.player.x - this.logicalW / 2;
     const targetCamY = this.player.y - this.logicalH / 2;
@@ -7358,8 +7574,12 @@ export class GameEngine {
       if (st.timer >= st.duration && !st.hit) {
         st.hit = true;
         const col = st.dragonId === 'nemesis_dragon' ? '#38bdf8' : st.dragonId === 'inferno_dragon' ? '#f59e0b' : '#ff3d00';
-        this.burstParticles(st.x, st.y, col, 14);
-        this.addShake(0.14, 2.2);
+        const isFrost = st.dragonId === 'nemesis_dragon';
+        this.burstParticles(st.x, st.y, col, 16);
+        this.skillVfx.spawnDecal(isFrost ? 'frost_crack' : 'scorch', st.x, st.y, 44, col, isFrost ? '#e0f2fe' : '#fef08a', 5.8);
+        this.skillVfx.spawnDebrisBurst(st.x, st.y, col, isFrost ? '#e0f2fe' : '#fef08a', 10, 56);
+        this.skillVfx.spawnSecondaryBursts(st.x, st.y, col, isFrost ? '#e0f2fe' : '#fef08a', 48, 3);
+        this.addShake(0.18, 2.8);
         this.audio.playHit(true);
         if (!st.visualOnly) {
           for (const e of this.world.enemies) {
@@ -8927,8 +9147,16 @@ export class GameEngine {
   private updateGroundZones(dt: number) {
     for (let i = this.groundZones.length - 1; i >= 0; i--) {
       const z = this.groundZones[i];
+      z.age = (z.age ?? 0) + dt;
       z.life -= dt;
       if (z.life <= 0) { this.groundZones.splice(i, 1); continue; }
+      z.burstTimer = (z.burstTimer ?? 0.6) - dt;
+      if (z.burstTimer <= 0) {
+        z.burstTimer = 0.72 + Math.random() * 0.45;
+        const a = Math.random() * Math.PI * 2;
+        const d = Math.random() * z.radius * 0.78;
+        this.burstParticles(z.x + Math.cos(a) * d, z.y + Math.sin(a) * d * 0.72, z.accent, 2);
+      }
       if (z.visualOnly) {
         z.tickTimer -= dt;
         if (z.tickTimer <= 0) {
@@ -8971,23 +9199,106 @@ export class GameEngine {
     }
   }
 
+  private renderAreaTargetingPreview(ctx: CanvasRenderingContext2D, cx: number, cy: number) {
+    if (!this.started || this.dead || this.paused || this.mobileMode || this.isMounted) return;
+    const areaMechs = new Set([
+      'area_zone', 'sup_invis_dome', 'sup_aegis_dome', 'aoe_meteor',
+      'aoe_vortex', 'rain_telegraph', 'electrode_storm', 'cursed_broadside',
+      'bane_spiders', 'cold_ice_wall'
+    ]);
+    // Prefer slot 3 (E) or slot 1 (RMB/Q) if ready & cursor-targeted
+    let pick: SkillDef | null = null;
+    for (const idx of [3, 1, 2]) {
+      const sid = this.equippedSkills[idx];
+      if (!sid) continue;
+      const st = this.skillSlots[sid];
+      const def = SKILLS[sid];
+      if (def && st && st.cooldown <= 0 && areaMechs.has(def.mechanism) && def.radius) {
+        pick = def;
+        break;
+      }
+    }
+    if (!pick || !pick.radius) return;
+    const dx = this.mouse.wx - this.player.x;
+    const dy = this.mouse.wy - (this.player.y - 6);
+    const angle = Math.atan2(dy, dx);
+    const dist = Math.min(155, Math.hypot(dx, dy));
+    if (dist < 14) return;
+    const skLv = this.getSkillLevelMultipliers(pick.id);
+    const gb = this.getGemBonuses(pick.id, this.skillSlots[pick.id]?.gems ?? []);
+    const r = pick.radius * (1 + this.stats.aoeScale / 100) * skLv.aoeMult * gb.aoeMult;
+    const px = this.player.x + Math.cos(angle) * dist - cx;
+    const py = this.player.y + Math.sin(angle) * dist - cy;
+
+    ctx.save();
+    ctx.globalAlpha = 0.24 + Math.sin(this.time * 4) * 0.05;
+    ctx.strokeStyle = pick.color;
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath(); ctx.ellipse(px, py, r, r * 0.72, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+    // Subtle inner crosshair matching exact center
+    ctx.beginPath();
+    ctx.moveTo(px - 6, py); ctx.lineTo(px + 6, py);
+    ctx.moveTo(px, py - 4); ctx.lineTo(px, py + 4);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   private renderGroundZones(ctx: CanvasRenderingContext2D, cx: number, cy: number) {
     for (const z of this.groundZones) {
       if (z.x < cx - z.radius - 20 || z.x > cx + this.logicalW + z.radius + 20) continue;
       const zx = Math.round(z.x - cx), zy = Math.round(z.y - cy);
-      const fade = Math.min(1, z.life * 0.9);
-      const pulse = 0.85 + Math.sin(this.time * 5 + z.id) * 0.15;
+      const age = z.age ?? 0.5;
+      const placeDur = z.placementDur ?? 0.26;
+      const placeP = Math.min(1, age / placeDur);
+      const fadeOut = Math.min(1, z.life / 0.65);
+      const alphaEnv = Math.min(1, placeP * 1.4) * fadeOut;
+      const pulse = 0.88 + Math.sin(this.time * 5 + z.id) * 0.12;
+      const rEdge = z.radius;
+      const ryEdge = z.radius * 0.72;
+
       ctx.save();
-      ctx.globalAlpha = 0.24 * fade * pulse;
-      ctx.fillStyle = z.color;
-      ctx.beginPath(); ctx.ellipse(zx, zy, z.radius, z.radius * 0.72, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.globalAlpha = 0.75 * fade;
+      // Stage 1: Expanding placement shockwave ring on cast
+      if (placeP < 1) {
+        const expR = rEdge * (0.25 + placeP * 0.75);
+        ctx.globalAlpha = (1 - placeP) * 0.85;
+        ctx.strokeStyle = z.accent;
+        ctx.lineWidth = 3.2 * (1 - placeP) + 1;
+        ctx.beginPath(); ctx.ellipse(zx, zy, expR, expR * 0.72, 0, 0, Math.PI * 2); ctx.stroke();
+      }
+
+      // Soft feathered interior fill (zero flat harsh disc!)
+      const ig = ctx.createRadialGradient(zx, zy, 4, zx, zy, rEdge);
+      ig.addColorStop(0, `${z.color}55`);
+      ig.addColorStop(0.62, `${z.color}28`);
+      ig.addColorStop(1, `${z.color}08`);
+      ctx.globalAlpha = alphaEnv * pulse;
+      ctx.fillStyle = ig;
+      ctx.beginPath(); ctx.ellipse(zx, zy, rEdge, ryEdge, 0, 0, Math.PI * 2); ctx.fill();
+
+      // Stage 2: Exact-radius perimeter ring (strictly matches collision hitbox!)
+      ctx.globalAlpha = 0.86 * alphaEnv;
       ctx.strokeStyle = z.accent;
-      ctx.lineWidth = z.kind === 'runic' || z.kind === 'consecrated' ? 2 : 1.4;
+      ctx.lineWidth = z.kind === 'runic' || z.kind === 'consecrated' || z.kind === 'aegis_dome' ? 2.2 : 1.7;
       ctx.setLineDash(z.kind === 'gravity' || z.kind === 'storm' ? [6, 5] : []);
-      ctx.beginPath(); ctx.ellipse(zx, zy, z.radius, z.radius * 0.72, 0, 0, Math.PI * 2); ctx.stroke();
-      if (z.kind === 'runic' || z.kind === 'consecrated') {
-        ctx.beginPath(); ctx.ellipse(zx, zy, z.radius * 0.58, z.radius * 0.42, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.ellipse(zx, zy, rEdge, ryEdge, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Stage 3: Rotating exact-edge rune/element ticks inside active loop
+      const ticks = z.kind === 'runic' || z.kind === 'consecrated' ? 8 : 6;
+      const rot = this.time * (z.kind === 'gravity' ? -1.4 : 0.7) + z.id;
+      ctx.fillStyle = z.accent;
+      ctx.globalAlpha = 0.65 * alphaEnv;
+      for (let t = 0; t < ticks; t++) {
+        const a = rot + (t / ticks) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.arc(zx + Math.cos(a) * rEdge, zy + Math.sin(a) * ryEdge, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (z.kind === 'runic' || z.kind === 'consecrated' || z.kind === 'aegis_dome') {
+        ctx.globalAlpha = 0.55 * alphaEnv;
+        ctx.beginPath(); ctx.ellipse(zx, zy, rEdge * 0.58, ryEdge * 0.58, 0, 0, Math.PI * 2); ctx.stroke();
       }
       ctx.restore();
     }
@@ -9063,12 +9374,17 @@ export class GameEngine {
     if (this.dragonBreathState?.active) {
       const eq = this.getEquippedMount();
       if (eq) {
-        const bx = this.player.x + Math.cos(this.dragonBreathState.angle) * 68;
-        const by = this.player.y + Math.sin(this.dragonBreathState.angle) * 68;
         const c = eq.dragonId === 'nemesis_dragon' ? '#38bdf8' : eq.dragonId === 'inferno_dragon' ? '#facc15' : '#ff5a1a';
-        out.push({ x: bx, y: by, color: c, hex: this.parseHexLight(c, 0xff5a1a), radius: 115, intensity: 1.45, flickerAmp: 0.18, flickerSpeed: 18, priority: 7 });
+        const hex = this.parseHexLight(c, 0xff5a1a);
+        // Moving dual dynamic lights sweeping along the dragon's breath stream!
+        for (const dist of [48, 108]) {
+          const bx = this.player.x + Math.cos(this.dragonBreathState.angle) * dist;
+          const by = this.player.y + Math.sin(this.dragonBreathState.angle) * dist;
+          out.push({ x: bx, y: by, color: c, hex, radius: dist < 70 ? 86 : 112, intensity: 1.25, flickerAmp: 0.16, flickerSpeed: 18, priority: 7 });
+        }
       }
     }
+    this.skillVfx.collectVfxLights(out, cx, cy, this.logicalW, this.logicalH);
     for (let i = 0; i < this.dragonStrikes.length && i < 6; i++) {
       const st = this.dragonStrikes[i];
       if (st.timer < 0) continue;
@@ -9104,18 +9420,21 @@ export class GameEngine {
       const flick = l.flickerAmp
         ? 1 + Math.sin(this.time * (l.flickerSpeed ?? 10) + (l.seed ?? i * 2.1)) * l.flickerAmp
         : 1;
-      const alpha = Math.min(0.46, (0.12 + ng * 0.24) * l.intensity * flick * fx);
-      if (alpha <= 0.01) continue;
+      const alpha = Math.min(0.32, (0.075 + ng * 0.21) * l.intensity * flick * fx);
+      if (alpha <= 0.008) continue;
       const r = (l.hex >> 16) & 255;
       const g = (l.hex >> 8) & 255;
       const b = l.hex & 255;
-      const grad = ctx.createRadialGradient(lx, ly, 2, lx, ly, l.radius);
-      grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`);
-      grad.addColorStop(0.48, `rgba(${r}, ${g}, ${b}, ${(alpha * 0.42).toFixed(3)})`);
-      grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+      // 5-stop smooth exponential Gaussian falloff (zero hard circular edges!)
+      const grad = ctx.createRadialGradient(lx, ly, 1, lx, ly, l.radius * 1.18);
+      grad.addColorStop(0.0, `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`);
+      grad.addColorStop(0.22, `rgba(${r}, ${g}, ${b}, ${(alpha * 0.62).toFixed(3)})`);
+      grad.addColorStop(0.45, `rgba(${r}, ${g}, ${b}, ${(alpha * 0.30).toFixed(3)})`);
+      grad.addColorStop(0.72, `rgba(${r}, ${g}, ${b}, ${(alpha * 0.09).toFixed(3)})`);
+      grad.addColorStop(1.0, `rgba(${r}, ${g}, ${b}, 0)`);
       ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.ellipse(lx, ly, l.radius, l.radius * 0.78, 0, 0, Math.PI * 2);
+      ctx.ellipse(lx, ly, l.radius * 1.18, l.radius * 0.92, 0, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
@@ -9363,8 +9682,10 @@ export class GameEngine {
       }
     }
 
-    // 3. Telegraphs & Persistent Ground Area Zones
+    // 3. Persistent Skill Decals, Exact-Radius Ground Zones, Area Preview & Telegraphs
+    this.skillVfx.renderDecals(ctx, cx, cy, this.logicalW, this.logicalH);
     this.renderGroundZones(ctx, cx, cy);
+    this.renderAreaTargetingPreview(ctx, cx, cy);
     for (const tg of this.telegraphs) {
       const tx = Math.round(tg.x - cx), ty = Math.round(tg.y - cy);
       const pct = Math.min(1, tg.timer / tg.duration);
@@ -9926,6 +10247,7 @@ export class GameEngine {
           opacity,
           hitFlash: this.player.hitFlash > 0,
           recoil: this.player.attackRecoil,
+          castPose: this.castPoseTimer > 0 ? 1 - this.castPoseTimer / Math.max(0.05, this.castPoseDur) : 0,
           scaleX,
           scaleY,
           outlineColor: this.net.teamColor || null,
@@ -10168,23 +10490,10 @@ export class GameEngine {
     }
     ctx.restore();
 
-    // 7. Fast concentric additive glows (no per-frame createRadialGradient churn!)
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    for (const p of this.world.props) {
-      if (!p.glowColor || !p.glowRadius) continue;
-      if (p.type.startsWith('shrine_') && p.used) continue;
-      if (this.mobileMode && p.type !== 'void_breach_portal' && p.type !== 'void_exit_portal' && p.type !== 'map_portal') continue;
-      if (p.x < cx - 90 || p.x > cx + this.logicalW + 90 || p.y < cy - 90 || p.y > cy + this.logicalH + 90) continue;
-      const gx = p.x - cx, gy = p.y - cy - 10;
-      const r = p.glowRadius * (p.type === 'void_breach_portal' ? 1 + Math.sin(this.time * 6 + p.id) * 0.08 : 0.9);
-      ctx.fillStyle = p.glowColor;
-      ctx.globalAlpha = 0.08;
-      ctx.beginPath(); ctx.arc(gx, gy, r * 0.85, 0, Math.PI * 2); ctx.fill();
-      ctx.globalAlpha = 0.16;
-      ctx.beginPath(); ctx.arc(gx, gy, r * 0.42, 0, Math.PI * 2); ctx.fill();
-    }
-    ctx.restore();
+    // Phase 3: Keyframed Skill VFX Bursts (steam vents, phantom train, ice walls, tendrils, spiders, debris & secondary bursts!)
+    this.skillVfx.renderBursts(ctx, cx, cy, this.logicalW, this.logicalH, this.time);
+
+    // (Legacy flat 2D circular prop glow pass replaced with real 3D WebGL volumetric light shaders in threeWorld.ts!)
 
     const curT = TERRITORIES[getTerritoryAt(this.world, this.player.x, this.player.y)];
     if (curT.tintOverlay) { ctx.fillStyle = curT.tintOverlay; ctx.fillRect(0, 0, this.logicalW, this.logicalH); }

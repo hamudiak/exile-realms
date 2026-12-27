@@ -6,10 +6,12 @@ import { ThreeV2AssetLoader, V2RigInstance, V2SkinTier, V2UnitSpec, V2_VERTICAL_
 import {
   PbrTexSet,
   PbrTextureLibrary,
+  make3DLightConeShader,
   makeCurvedSpike,
   makeLivingFlameShader,
   makeLoftedBody,
   makePortalSwirlShader,
+  makeVolumetricLightShader,
   makeWebbedWing,
   seededRand
 } from './threePbrLib';
@@ -38,6 +40,7 @@ export interface HeroRenderEntry {
   opacity?: number;
   hitFlash?: boolean;
   recoil?: number;
+  castPose?: number; // 0..1 keyframed anticipation/strike wind-up curve
   scaleX?: number;
   scaleY?: number;
   outlineColor?: string | null;
@@ -96,6 +99,12 @@ interface PooledObj {
   castBaseL?: number;
   nightEmissiveMats?: { mat: THREE.MeshStandardMaterial; baseDay: number; baseNight: number; flickerSpeed: number; seed: number }[];
   nightFlames?: THREE.Object3D[];
+  vfxLightMat?: THREE.ShaderMaterial;
+  vfxConeMat?: THREE.ShaderMaterial;
+  vfxLightBase?: number;
+  vfxLightNight?: number;
+  vfxLightMesh?: THREE.Mesh;
+  vfxConeMesh?: THREE.Mesh;
   inUse: boolean;
 }
 
@@ -378,6 +387,8 @@ export class ThreeWorldManager {
   private geoImpactOrb: THREE.SphereGeometry;
   private geoContactShadowUnit: THREE.PlaneGeometry;
   private geoCastShadowUnit: THREE.PlaneGeometry;
+  private geoLightPoolUnit: THREE.PlaneGeometry;
+  private geoLightConeUnit: THREE.CylinderGeometry;
 
   constructor(scene: THREE.Scene, lib: PbrTextureLibrary, gltfBank: ThreeGltfBank, v2Loader?: ThreeV2AssetLoader) {
     this.scene = scene;
@@ -458,6 +469,41 @@ export class ThreeWorldManager {
     this.geoCastShadowUnit = new THREE.PlaneGeometry(1, 1);
     this.geoCastShadowUnit.rotateX(-Math.PI / 2);
     this.geoCastShadowUnit.translate(0.36, 0, 0);
+    this.geoLightPoolUnit = new THREE.PlaneGeometry(1, 1);
+    this.geoLightPoolUnit.rotateX(-Math.PI / 2);
+    this.geoLightConeUnit = new THREE.CylinderGeometry(0.18, 0.92, 1, 16, 1, true);
+    this.geoLightConeUnit.translate(0, 0.5, 0);
+  }
+
+  private attach3DVolumetricLight(
+    tilt: THREE.Group,
+    obj: PooledObj,
+    colorHex: number,
+    poolRadius: number,
+    dayIntensity: number,
+    nightIntensity: number,
+    coneHeight = 24
+  ) {
+    const lMat = makeVolumetricLightShader(colorHex);
+    const pool = new THREE.Mesh(this.geoLightPoolUnit, lMat);
+    pool.position.y = 0.42;
+    pool.scale.set(poolRadius * 2.1, 1, poolRadius * 1.85);
+    pool.renderOrder = -4;
+    tilt.add(pool);
+
+    const cMat = make3DLightConeShader(colorHex);
+    const cone = new THREE.Mesh(this.geoLightConeUnit, cMat);
+    cone.position.y = 0.6;
+    cone.scale.set(poolRadius * 0.48, coneHeight, poolRadius * 0.48);
+    cone.renderOrder = 6;
+    tilt.add(cone);
+
+    obj.vfxLightMat = lMat;
+    obj.vfxConeMat = cMat;
+    obj.vfxLightBase = dayIntensity;
+    obj.vfxLightNight = nightIntensity;
+    obj.vfxLightMesh = pool;
+    obj.vfxConeMesh = cone;
   }
 
   private attachDualShadow(tilt: THREE.Group, obj: PooledObj, rx: number, ry: number, heightFactor = 1.0) {
@@ -726,6 +772,7 @@ export class ThreeWorldManager {
       c1.position.y = 10.5;
       fb.add(c1);
       this.attachDualShadow(tilt, obj, 7.2, 4.5, 1.55);
+      this.attach3DVolumetricLight(tilt, obj, 0x38bdf8, 30, 0.34, 0.72, 26);
     } else if (type === 'void_monolith') {
       const base = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 6.4, 3.0, 6), this.matObsidian);
       base.position.y = 1.5;
@@ -734,6 +781,7 @@ export class ThreeWorldManager {
       spire.scale.set(0.72, 2.2, 0.72);
       spire.position.y = 22.0;
       this.attachDualShadow(tilt, obj, 7.6, 4.8, 1.6);
+      this.attach3DVolumetricLight(tilt, obj, 0xc084fc, 34, 0.32, 0.76, 28);
       tilt.add(spire);
       obj.animB = spire;
     } else if (type === 'lantern_post') {
@@ -744,6 +792,7 @@ export class ThreeWorldManager {
       const bulb = new THREE.Mesh(new THREE.OctahedronGeometry(2.0, 0), bulbMat);
       bulb.position.set(0, 22.2, 0);
       this.attachDualShadow(tilt, obj, 4.5, 2.8, 1.35);
+      this.attach3DVolumetricLight(tilt, obj, 0xffb444, 36, 0.22, 0.78, 22);
       tilt.add(bulb);
       obj.animB = bulb;
       obj.nightEmissiveMats = [{ mat: bulbMat, baseDay: 0.38, baseNight: 2.35, flickerSpeed: 9.2, seed: variant * 1.7 + 0.5 }];
@@ -757,6 +806,7 @@ export class ThreeWorldManager {
       fl2.position.y = 11.8;
       fl2.rotation.y = Math.PI / 2;
       this.attachDualShadow(tilt, obj, 5.8, 3.6, 0.9);
+      this.attach3DVolumetricLight(tilt, obj, 0xff7b24, 42, 0.34, 0.85, 24);
       tilt.add(fl1, fl2);
       obj.nightFlames = [fl1, fl2];
     } else if (type === 'torch_post') {
@@ -781,6 +831,7 @@ export class ThreeWorldManager {
       fl2.rotation.y = Math.PI / 2;
       fb.add(post, bandA, bandB, arm, basket, embers);
       this.attachDualShadow(tilt, obj, 4.6, 2.9, 1.35);
+      this.attach3DVolumetricLight(tilt, obj, 0xff9436, 38, 0.28, 0.80, 24);
       tilt.add(fl1, fl2);
       obj.nightFlames = [fl1, fl2];
       obj.nightEmissiveMats = [{ mat: emberMat, baseDay: 0.55, baseNight: 2.6, flickerSpeed: 12.5, seed: variant * 2.1 }];
@@ -812,6 +863,7 @@ export class ThreeWorldManager {
       fl2.position.y = 7.4;
       fl2.rotation.y = Math.PI / 2;
       this.attachDualShadow(tilt, obj, 7.6, 5.0, 0.72);
+      this.attach3DVolumetricLight(tilt, obj, 0xff7b24, 52, 0.36, 0.88, 22);
       tilt.add(fl1, fl2);
       obj.nightFlames = [fl1, fl2];
       obj.nightEmissiveMats = [{ mat: emberMat, baseDay: 0.75, baseNight: 2.8, flickerSpeed: 10.4, seed: variant * 3.3 }];
@@ -861,6 +913,7 @@ export class ThreeWorldManager {
       mulR2.position.set(6.4, 10.6, 8.22);
       fb.add(plinth, walls, roofL, roofR, ridge, chimney, door, wL, wR, wSide, mulL1, mulL2, mulR1, mulR2);
       this.attachDualShadow(tilt, obj, 16.0, 10.5, 1.85);
+      this.attach3DVolumetricLight(tilt, obj, 0xffbe55, 48, 0.08, 0.72, 20);
       obj.nightEmissiveMats = [{ mat: winMat, baseDay: 0.06, baseNight: 2.0, flickerSpeed: 4.8, seed: variant * 2.7 + 1.1 }];
     } else if (type === 'glowing_plant') {
       const pCol = variant % 3 === 0 ? 0x5ef2b6 : variant % 3 === 1 ? 0x67e8f9 : 0xe879f9;
@@ -877,6 +930,7 @@ export class ThreeWorldManager {
         fb.add(stem, cap);
       }
       this.attachDualShadow(tilt, obj, 5.2, 3.2, 0.42);
+      this.attach3DVolumetricLight(tilt, obj, pCol, 28, 0.14, 0.68, 12);
       obj.nightEmissiveMats = [{ mat: capMat, baseDay: 0.22, baseNight: 1.95, flickerSpeed: 2.6, seed: variant * 1.9 }];
     } else if (type.startsWith('shrine_')) {
       const col = type === 'shrine_regen' ? 0x4ade80 : type === 'shrine_haste' ? 0x38bdf8 : type === 'shrine_invis' ? 0xc084fc : 0xfacc15;
@@ -891,6 +945,7 @@ export class ThreeWorldManager {
       halo.rotation.x = Math.PI / 2;
       halo.position.y = 13.8;
       this.attachDualShadow(tilt, obj, 7.6, 4.8, 1.3);
+      this.attach3DVolumetricLight(tilt, obj, col, 38, 0.34, 0.78, 30);
       tilt.add(core, halo);
       obj.animB = core;
       obj.animC = halo;
@@ -940,6 +995,7 @@ export class ThreeWorldManager {
         const base = new THREE.Mesh(new THREE.BoxGeometry(18, 2.6, 6), this.matRock);
         base.position.y = 1.3;
         this.attachDualShadow(tilt, obj, 12, 6, 1.65);
+        this.attach3DVolumetricLight(tilt, obj, isVoid ? 0xc084fc : isExit ? 0x38bdf8 : 0x5fd4ff, 56, 0.42, 0.85, 34);
         tilt.add(base, frame, disc);
         obj.animB = frame;
       }
@@ -1622,6 +1678,19 @@ export class ThreeWorldManager {
         o.animC.visible = !p.used;
         if (o.mats?.[0]) o.mats[0].emissiveIntensity = p.used ? 0.1 : 1.5;
       }
+      if (o.vfxLightMat && o.vfxConeMat) {
+        const disabled = p.type.startsWith('shrine_') && Boolean(p.used);
+        if (o.vfxLightMesh) o.vfxLightMesh.visible = !disabled;
+        if (o.vfxConeMesh) o.vfxConeMesh.visible = !disabled;
+        if (!disabled) {
+          const base = (o.vfxLightBase ?? 0.25) + ((o.vfxLightNight ?? 0.7) - (o.vfxLightBase ?? 0.25)) * solar.nightGlowFactor;
+          const flick = 0.9 + 0.1 * Math.sin(time * 6.5 + p.id * 1.9);
+          o.vfxLightMat.uniforms.uTime.value = time + p.id * 0.7;
+          o.vfxLightMat.uniforms.uIntensity.value = base * flick;
+          o.vfxConeMat.uniforms.uTime.value = time + p.id * 0.7;
+          o.vfxConeMat.uniforms.uIntensity.value = base * 0.56 * flick;
+        }
+      }
     }
 
     // 2. Standing 3D Hazards (FIXED Blood-Eye Totem beam!)
@@ -1831,14 +1900,17 @@ export class ThreeWorldManager {
       if (o.animA) {
         o.animA.rotation.order = 'YXZ';
         o.animA.rotation.y = hy.yaw;
-        // Real speed-scaled forward momentum lean & subtle turn banking!
-        const targetPitch = isActuallyMoving ? Math.min(0.20, spd / 720) : 0;
+        // Real speed-scaled forward momentum lean, turn banking & Phase 3 cast anticipation/punch!
+        const castP = h.castPose ?? 0;
+        const castLean = castP > 0 ? Math.sin(castP * Math.PI) * 0.26 - (castP > 0.72 ? 0.16 : 0) : 0;
+        const targetPitch = (isActuallyMoving ? Math.min(0.20, spd / 720) : 0) + castLean;
         const targetBank = isActuallyMoving ? Math.max(-0.14, Math.min(0.14, -diff * 0.28)) : 0;
-        o.animA.rotation.x += (targetPitch - o.animA.rotation.x) * Math.min(1, dt * 12);
+        o.animA.rotation.x += (targetPitch - o.animA.rotation.x) * Math.min(1, dt * 14);
         o.animA.rotation.z += (targetBank - o.animA.rotation.z) * Math.min(1, dt * 12);
         const bob = isActuallyMoving && !o.gltf?.mixer && !o.v2Rig?.mixer ? Math.abs(Math.sin(h.anim * 2.2)) * 1.6 : 0;
-        o.animA.position.y = bob;
-        o.animA.scale.set(h.scaleX ?? 1, h.scaleY ?? 1, 1);
+        o.animA.position.y = bob + (castP > 0 ? Math.sin(castP * Math.PI) * 2.2 : 0);
+        const squash = castP > 0 ? 1 + Math.sin(castP * Math.PI) * 0.08 : 1;
+        o.animA.scale.set((h.scaleX ?? 1) * squash, (h.scaleY ?? 1) * (1 - (squash - 1) * 0.5), 1);
       }
       if (o.v2Rig && this.v2Loader) {
         const nextSkin = h.skinTier ?? 'common';
@@ -1977,5 +2049,7 @@ export class ThreeWorldManager {
     this.geoImpactOrb.dispose();
     this.geoContactShadowUnit.dispose();
     this.geoCastShadowUnit.dispose();
+    this.geoLightPoolUnit.dispose();
+    this.geoLightConeUnit.dispose();
   }
 }

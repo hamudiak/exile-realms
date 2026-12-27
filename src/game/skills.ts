@@ -399,6 +399,58 @@ export const SKILLS: Record<SkillId, SkillDef> = {
     id: 'phoenix_rebirth', name: 'Phoenix Rebirth', keyLabel: 'MYTH', manaCost: 28, baseCooldown: 18.0, maxSockets: 2,
     category: 'support', mechanism: 'support_heal', color: '#fbbf24', accentColor: '#fef9c3', glyph: 'cross', element: 'holy', duration: 8, mythicShopCost: 340,
     description: 'MYTHICAL: Restores 80% HP, grants a huge Solar Ward, cleanses all afflictions & boosts movement speed!'
+  },
+
+  // ==================== 10 Signature Class & Relic Skills (Phase 3) ====================
+  forged_furnace_blast: {
+    id: 'forged_furnace_blast', name: 'Furnace Cannon', keyLabel: 'FRG', manaCost: 20, baseCooldown: 3.2, maxSockets: 4,
+    category: 'aoe', mechanism: 'forged_furnace', color: '#f97316', accentColor: '#fef08a', glyph: 'furnace', element: 'fire', dmgMult: 2.85, radius: 112,
+    description: 'FORGED: Vents pressurized steam before blasting a scorching furnace cannon cone that ignites enemies.'
+  },
+  railmaster_phantom_train: {
+    id: 'railmaster_phantom_train', name: 'Railbreaker Express', keyLabel: 'RAIL', manaCost: 24, baseCooldown: 4.5, maxSockets: 4,
+    category: 'positional', mechanism: 'rail_train', color: '#d97706', accentColor: '#fde68a', glyph: 'train', element: 'phys', dmgMult: 3.1, radius: 138,
+    description: 'RAILMASTER: Lays spectral tracks and summons an armored locomotive crashing through enemies with heavy shockwaves.'
+  },
+  dusk_harmonic_convergence: {
+    id: 'dusk_harmonic_convergence', name: 'Harmonic Convergence', keyLabel: 'DUSK', manaCost: 22, baseCooldown: 3.8, maxSockets: 4,
+    category: 'spell', mechanism: 'dusk_harmonic', color: '#facc15', accentColor: '#a855f7', glyph: 'harmonic', element: 'holy', dmgMult: 2.4, radius: 96, duration: 5,
+    description: 'DUSK MAGE: Fires golden light spears & shadow bolts that converge into a brief Harmonic Form aura.'
+  },
+  sharpshooter_ghost_vis: {
+    id: 'sharpshooter_ghost_vis', name: 'Ghost Vis Volley', keyLabel: 'SHRP', manaCost: 16, baseCooldown: 2.8, maxSockets: 4,
+    category: 'positional', mechanism: 'sharp_ghost_vis', color: '#7dd3fc', accentColor: '#f0f9ff', glyph: 'ghostvis', element: 'phys', dmgMult: 2.0, radius: 80,
+    description: 'SHARPSHOOTER: Acrobatic spectral dash firing rapid piercing arrows & summoning a brief spirit volley.'
+  },
+  cursed_cannon_barrage: {
+    id: 'cursed_cannon_barrage', name: 'Cursed Broadside', keyLabel: 'CRSD', manaCost: 24, baseCooldown: 4.2, maxSockets: 4,
+    category: 'area', mechanism: 'cursed_broadside', color: '#14b8a6', accentColor: '#99f6e4', glyph: 'barrel', element: 'chaos', dmgMult: 2.9, radius: 94,
+    description: 'CURSED CAPTAIN: Drops cursed explosive barrels bombarded by ghostly cannonballs at the target area.'
+  },
+  flaming_molten_cleave: {
+    id: 'flaming_molten_cleave', name: 'Molten Destroyer', keyLabel: 'FLM', manaCost: 20, baseCooldown: 3.0, maxSockets: 4,
+    category: 'aoe', mechanism: 'flame_molten_cleave', color: '#ff4500', accentColor: '#fef08a', glyph: 'cleave', element: 'fire', dmgMult: 2.75, radius: 88, duration: 4,
+    description: 'FLAMING DESTROYER: Heavy molten sword smash leaving burning fire trails & igniting a protective Flame Cloak.'
+  },
+  electrode_storm_cloud: {
+    id: 'electrode_storm_cloud', name: 'Electrode Tempest', keyLabel: 'ELEC', manaCost: 22, baseCooldown: 4.0, maxSockets: 4,
+    category: 'area', mechanism: 'electrode_storm', color: '#38bdf8', accentColor: '#818cf8', glyph: 'cloud', element: 'light', dmgMult: 2.3, radius: 92, duration: 5.5,
+    description: 'ELECTRODE: Summons a local thundercloud that pelts enemies inside its radius with arcing chain shocks.'
+  },
+  cold_crystal_barricade: {
+    id: 'cold_crystal_barricade', name: 'Crystal Frostwall', keyLabel: 'CLD', manaCost: 20, baseCooldown: 3.6, maxSockets: 4,
+    category: 'area', mechanism: 'cold_ice_wall', color: '#67e8f9', accentColor: '#e0f2fe', glyph: 'icewall', element: 'cold', dmgMult: 2.45, radius: 86,
+    description: 'COLD HEART: Erects a jagged crystal ice wall that chills & shatters into piercing frost shards.'
+  },
+  blood_siphon_tendrils: {
+    id: 'blood_siphon_tendrils', name: 'Crimson Siphon', keyLabel: 'BLD', manaCost: 18, baseCooldown: 3.1, maxSockets: 4,
+    category: 'spell', mechanism: 'blood_siphon', color: '#e11d48', accentColor: '#fda4af', glyph: 'tendril', element: 'chaos', dmgMult: 2.2, radius: 118,
+    description: 'BLOOD DRINKER: Lashes crimson life-siphoning tendrils to nearby foes, heavily leeching HP back to you.'
+  },
+  bane_venom_brood: {
+    id: 'bane_venom_brood', name: 'Bane Spider Cloud', keyLabel: 'BANE', manaCost: 21, baseCooldown: 3.9, maxSockets: 4,
+    category: 'area', mechanism: 'bane_spiders', color: '#4ade80', accentColor: '#dcfce7', glyph: 'spider', element: 'poison', dmgMult: 2.15, radius: 90, duration: 5.0,
+    description: 'BANE: Releases a choking toxic cloud swarming with venom spiders that poison & weaken every foe inside.'
   }
 };
 
