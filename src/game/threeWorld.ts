@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getBiomeHazardEpochPhase, isGroundLayerHazard } from './worldThreats';
 import { ThreeGltfBank, GltfInstance, GltfInstanceOpts } from './threeGltfBank';
+import { ThreeV2AssetLoader, V2RigInstance, V2SkinTier, V2UnitSpec, V2_VERTICAL_SLICE_SPECS } from './threeV2Rig';
 import {
   PbrTexSet,
   PbrTextureLibrary,
@@ -44,6 +45,7 @@ export interface HeroRenderEntry {
   hasInvuln?: boolean;
   hasWard?: boolean;
   wardColor?: number;
+  skinTier?: V2SkinTier;
 }
 
 export interface SummonRenderEntry {
@@ -66,6 +68,8 @@ interface PooledObj {
   gltfAlt?: GltfInstance | null; // e.g., open chest model
   gltfSpec?: { path: string; opts: GltfInstanceOpts };
   gltfAltSpec?: { path: string; opts: GltfInstanceOpts };
+  v2Rig?: V2RigInstance | null;
+  v2Spec?: V2UnitSpec;
   gltfParent?: THREE.Group;
   animA?: THREE.Object3D;
   animB?: THREE.Object3D;
@@ -321,6 +325,7 @@ export class ThreeWorldManager {
   private scene: THREE.Scene;
   private lib: PbrTextureLibrary;
   private gltfBank: ThreeGltfBank;
+  private v2Loader?: ThreeV2AssetLoader;
   private propPools = new Map<string, PooledObj[]>();
   private critterPools = new Map<string, PooledObj[]>();
   private hazardPools = new Map<string, PooledObj[]>();
@@ -371,10 +376,11 @@ export class ThreeWorldManager {
   private geoBeamUnit: THREE.CylinderGeometry;
   private geoImpactOrb: THREE.SphereGeometry;
 
-  constructor(scene: THREE.Scene, lib: PbrTextureLibrary, gltfBank: ThreeGltfBank) {
+  constructor(scene: THREE.Scene, lib: PbrTextureLibrary, gltfBank: ThreeGltfBank, v2Loader?: ThreeV2AssetLoader) {
     this.scene = scene;
     this.lib = lib;
     this.gltfBank = gltfBank;
+    this.v2Loader = v2Loader;
 
     this.flameShader = makeLivingFlameShader();
     this.portalMapShader = makePortalSwirlShader(0x0284c7, 0x7dd3fc);
@@ -474,6 +480,20 @@ export class ThreeWorldManager {
   }
 
   private ensureGltfAttached(o: PooledObj) {
+    if (this.v2Loader && !o.v2Rig && o.v2Spec && o.gltfParent) {
+      const v2 = this.v2Loader.tryCreateRig(o.v2Spec, 'common');
+      if (v2) {
+        o.v2Rig = v2;
+        o.gltfParent.add(v2.root);
+        if (o.fallbackGroup) o.fallbackGroup.visible = false;
+        if (o.gltf) o.gltf.root.visible = false;
+        o.mats = v2.materials;
+        o.baseOp = v2.baseOpacity;
+        o.baseEm = v2.baseEmissive;
+        return;
+      }
+    }
+    if (o.v2Rig) return;
     if (!o.gltf && o.gltfSpec && o.gltfParent) {
       const inst = this.gltfBank.tryInstantiate(o.gltfSpec.path, o.gltfSpec.opts);
       if (inst) {
@@ -945,6 +965,9 @@ export class ThreeWorldManager {
       fallbackGroup: fb,
       gltfParent: body,
       gltfSpec: heroGltf,
+      v2Spec: !isSup && V2_VERTICAL_SLICE_SPECS.player_damage_dealer.enabled
+        ? V2_VERTICAL_SLICE_SPECS.player_damage_dealer
+        : undefined,
       animA: body,
       animB: supportHalo,
       legs,
@@ -1249,11 +1272,19 @@ export class ThreeWorldManager {
 
       if (o.animA) {
         o.animA.rotation.y = hy.yaw;
-        const bob = h.moving && !o.gltf?.mixer ? Math.abs(Math.sin(h.anim * 2.2)) * 1.6 : 0;
+        const bob = h.moving && !o.gltf?.mixer && !o.v2Rig?.mixer ? Math.abs(Math.sin(h.anim * 2.2)) * 1.6 : 0;
         o.animA.position.y = bob;
         o.animA.scale.set(h.scaleX ?? 1, h.scaleY ?? 1, 1);
       }
-      if (o.gltf?.mixer) {
+      if (o.v2Rig && this.v2Loader) {
+        const nextSkin = h.skinTier ?? 'common';
+        if (o.v2Rig.activeSkin !== nextSkin && o.v2Spec) {
+          void this.v2Loader.applySkin(o.v2Rig, o.v2Spec, nextSkin);
+        }
+        this.v2Loader.setLodLevel(o.v2Rig, mobileMode && h.id !== 'local_player' ? 1 : 0);
+        const v2State = h.recoil && h.recoil > 0.05 ? 'attack_1' : h.moving ? 'run' : 'idle';
+        this.v2Loader.updateAnim(o.v2Rig, v2State, dt);
+      } else if (o.gltf?.mixer) {
         const animState = h.recoil && h.recoil > 0.05 ? 'attack' : h.moving ? 'move' : 'idle';
         this.gltfBank.setAnimState(o.gltf, animState, dt);
       }
@@ -1262,7 +1293,7 @@ export class ThreeWorldManager {
         o.animB.rotation.y = time * 2.5;
         o.animB.position.y = 20.5 + Math.sin(time * 4) * 1.3;
       }
-      if (o.legs && !o.gltf) {
+      if (o.legs && !o.gltf && !o.v2Rig) {
         const str = h.moving ? Math.sin(h.anim * 2.2) * 0.65 : 0;
         o.legs[0].rotation.x = str;
         o.legs[1].rotation.x = -str;
@@ -1349,7 +1380,8 @@ export class ThreeWorldManager {
           this.scene.remove(item.root);
           if (item.gltf) this.gltfBank.disposeInstance(item.gltf);
           if (item.gltfAlt) this.gltfBank.disposeInstance(item.gltfAlt);
-          item.mats?.forEach((m) => m.dispose());
+          if (item.v2Rig && this.v2Loader) this.v2Loader.disposeInstance(item.v2Rig);
+          if (!item.v2Rig) item.mats?.forEach((m) => m.dispose());
         }
       }
       map.clear();

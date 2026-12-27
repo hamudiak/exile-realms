@@ -8300,6 +8300,12 @@ export class GameEngine {
           scaleX,
           scaleY,
           outlineColor: this.net.teamColor || null,
+          skinTier:
+            this.equipped.armor?.rarity === 'unique'
+              ? 'legendary'
+              : this.equipped.armor?.rarity === 'rare' || this.equipped.armor?.rarity === 'magic'
+              ? 'rare'
+              : 'common',
           pvpProtected: this.pvpProtectTimer > 0 || this.isGuiUntargetable,
           hasShield: this.player.shield > 0,
           shieldColor: this.hasBuff('reflect_shield') ? 0xc084fc : this.hasBuff('bulwark_shield') ? 0xfbbf24 : 0x22d3ee,

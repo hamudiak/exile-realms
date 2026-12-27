@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { DragonRenderEntry, DragonStrikeEntry, ThreeDragonManager } from './threeDragons';
 import { GltfInstance, GltfInstanceOpts, ThreeGltfBank } from './threeGltfBank';
+import { ThreeV2AssetLoader, V2RigInstance, V2SkinTier, V2UnitSpec, V2_VERTICAL_SLICE_SPECS } from './threeV2Rig';
 import {
   PbrTexSet,
   PbrTextureLibrary,
@@ -67,6 +68,8 @@ interface RigJoints {
   fallbackBody: THREE.Group;
   gltf?: GltfInstance | null;
   gltfSpec?: { path: string; opts: GltfInstanceOpts };
+  v2Rig?: V2RigInstance | null;
+  v2Spec?: V2UnitSpec;
   disguiseGroup?: THREE.Group;
   disguiseFallback?: THREE.Group;
   disguiseGltf?: GltfInstance | null;
@@ -278,6 +281,7 @@ export class ThreeEnemyRenderer {
   private bossAccentLight: THREE.PointLight;
   private pbrLib: PbrTextureLibrary;
   private gltfBank: ThreeGltfBank;
+  private v2Loader: ThreeV2AssetLoader;
   private pools = new Map<string, RigJoints[]>();
   private dying: DyingEntry[] = [];
   private activeIds = new Map<number, RigJoints>();
@@ -331,8 +335,11 @@ export class ThreeEnemyRenderer {
       'nature/rock_1.glb',
       'critters/cat_tabby.glb'
     ]);
+    this.v2Loader = new ThreeV2AssetLoader();
+    this.v2Loader.preload(V2_VERTICAL_SLICE_SPECS.player_damage_dealer);
+    this.v2Loader.preload(V2_VERTICAL_SLICE_SPECS.barrow_skeleton);
     this.dragonManager = new ThreeDragonManager(this.scene);
-    this.worldManager = new ThreeWorldManager(this.scene, this.pbrLib, this.gltfBank);
+    this.worldManager = new ThreeWorldManager(this.scene, this.pbrLib, this.gltfBank, this.v2Loader);
 
     this.geoSlimeBody = new THREE.LatheGeometry(
       [
@@ -617,7 +624,19 @@ export class ThreeEnemyRenderer {
   }
 
   private ensureEnemyGltf(rig: RigJoints) {
-    if (!rig.gltf && rig.gltfSpec) {
+    if (!rig.v2Rig && rig.v2Spec) {
+      const v2 = this.v2Loader.tryCreateRig(rig.v2Spec, 'common');
+      if (v2) {
+        rig.v2Rig = v2;
+        rig.body.add(v2.root);
+        rig.fallbackBody.visible = false;
+        if (rig.gltf) rig.gltf.root.visible = false;
+        rig.materials = v2.materials;
+        rig.baseEmissive = v2.baseEmissive;
+        rig.baseOpacity = v2.baseOpacity;
+      }
+    }
+    if (!rig.v2Rig && !rig.gltf && rig.gltfSpec) {
       const inst = this.gltfBank.tryInstantiate(rig.gltfSpec.path, rig.gltfSpec.opts);
       if (inst) {
         rig.gltf = inst;
@@ -662,9 +681,13 @@ export class ThreeEnemyRenderer {
     sh.renderOrder = -8;
     tiltGroup.add(sh);
 
+    const isBarrowSkel = /^(std|mini|boss)_skeleton$/.test(key);
     const rig: RigJoints = {
       key, spec, root, tiltGroup, body, fallbackBody, head,
       gltfSpec: resolveEnemyGltf(key, spec),
+      v2Spec: isBarrowSkel && V2_VERTICAL_SLICE_SPECS.barrow_skeleton.enabled
+        ? V2_VERTICAL_SLICE_SPECS.barrow_skeleton
+        : undefined,
       materials: [], baseEmissive: [], baseOpacity: [], inUse: true
     };
 
@@ -1077,7 +1100,28 @@ export class ThreeEnemyRenderer {
         (rig.spec.family === 'ghost' ? Math.sin(time * 3.8 + e.id) * 2.2 : 0);
       rig.body.rotation.x = atk > 0 ? Math.sin(atk * Math.PI) * 0.24 : e.hitFlash > 0 ? -0.22 : 0;
 
-      if (rig.gltf?.mixer && !isDisguised) {
+      if (rig.v2Rig && !isDisguised) {
+        const nextSkin: V2SkinTier =
+          e.rarity === 'miniboss' || e.rarity === 'elite_boss'
+            ? 'legendary'
+            : e.rarity === 'magic' || e.rarity === 'rare'
+            ? 'rare'
+            : 'common';
+        if (rig.v2Rig.activeSkin !== nextSkin && rig.v2Spec) {
+          void this.v2Loader.applySkin(rig.v2Rig, rig.v2Spec, nextSkin);
+        }
+        const dist = worldCtx ? Math.hypot(e.x - worldCtx.playerX, e.y - worldCtx.playerY) : 0;
+        this.v2Loader.setLodLevel(rig.v2Rig, mobileMode && dist > 180 ? 1 : dist > 380 ? 2 : 0);
+        const v2State =
+          atk > 0.05 || spc > 0.05
+            ? 'attack_1'
+            : e.hitFlash > 0
+            ? 'hit'
+            : moving
+            ? (e.rarity === 'normal' ? 'walk' : 'run')
+            : 'idle';
+        this.v2Loader.updateAnim(rig.v2Rig, v2State, dt);
+      } else if (rig.gltf?.mixer && !isDisguised) {
         const st = atk > 0.05 || spc > 0.05 ? 'attack' : moving ? 'move' : 'idle';
         this.gltfBank.setAnimState(rig.gltf, st, dt);
       }
@@ -1085,7 +1129,7 @@ export class ThreeEnemyRenderer {
         this.gltfBank.setAnimState(rig.disguiseGltf, moving ? 'move' : 'idle', dt);
       }
 
-      if (!rig.gltf) {
+      if (!rig.gltf && !rig.v2Rig) {
         rig.head.rotation.y = Math.sin(time * 1.8 + e.id) * 0.18;
         if (rig.leftLeg) rig.leftLeg.rotation.x = stride * 0.65;
         if (rig.rightLeg) rig.rightLeg.rotation.x = -stride * 0.65;
@@ -1141,8 +1185,9 @@ export class ThreeEnemyRenderer {
       const p = Math.min(1, d.timer / d.duration);
       d.rig.root.position.set(d.x - camX, -(d.y - camY) - p * 4, 0);
       d.rig.root.scale.setScalar(d.scale * (1 - p * 0.25));
-      d.rig.tiltGroup.rotation.set(0.5 + p * 1.45, 0, 0);
+      d.rig.tiltGroup.rotation.set(0.5 + (d.rig.v2Rig ? p * 0.35 : p * 1.45), 0, 0);
       d.rig.body.rotation.y = d.yaw;
+      if (d.rig.v2Rig) this.v2Loader.updateAnim(d.rig.v2Rig, 'death', dt);
       for (let m = 0; m < d.rig.materials.length; m++) {
         d.rig.materials[m].transparent = true;
         d.rig.materials[m].opacity = d.rig.baseOpacity[m] * (1 - p);
@@ -1185,11 +1230,13 @@ export class ThreeEnemyRenderer {
         this.scene.remove(r.root);
         if (r.gltf) this.gltfBank.disposeInstance(r.gltf);
         if (r.disguiseGltf) this.gltfBank.disposeInstance(r.disguiseGltf);
-        for (const m of r.materials) m.dispose();
+        if (r.v2Rig) this.v2Loader.disposeInstance(r.v2Rig);
+        else for (const m of r.materials) m.dispose();
       }
     }
     this.pools.clear();
     this.gltfBank.destroy();
+    this.v2Loader.destroy();
     this.dying = [];
     this.activeIds.clear();
     this.motionCache.clear();
