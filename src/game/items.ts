@@ -6,6 +6,7 @@ import {
   EquipmentItem,
   ItemAffix,
   ItemRarity,
+  SkillId,
   StatKey,
   SupportGemDef,
   SupportGemId
@@ -55,6 +56,7 @@ export const CURRENCY_INFO: Record<
 };
 
 export const SUPPORT_GEMS: Record<SupportGemId, SupportGemDef> = {
+  // ---- Standard Support Gems (Dismantle: 5 Shards • Forge: 15 Shards) ----
   gmp: {
     id: 'gmp',
     name: 'Greater Multiple Projectiles',
@@ -62,16 +64,22 @@ export const SUPPORT_GEMS: Record<SupportGemId, SupportGemDef> = {
     color: '#4de8a4',
     description: '+2 extra projectiles fired per attack/volley.',
     manaMult: 1.2,
-    appliesTo: 'all'
+    appliesTo: 'all',
+    tier: 'support',
+    shardCost: 15,
+    dismantleValue: 5
   },
   fork: {
     id: 'fork',
     name: 'Forking Strikes',
     shortTag: 'Fork',
     color: '#5ce6d0',
-    description: 'Arrows split into 2 angled projectiles on hit.',
+    description: 'Arrows & bolts split into 2 angled projectiles on hit.',
     manaMult: 1.15,
-    appliesTo: 'all'
+    appliesTo: 'all',
+    tier: 'support',
+    shardCost: 15,
+    dismantleValue: 5
   },
   chain: {
     id: 'chain',
@@ -80,7 +88,10 @@ export const SUPPORT_GEMS: Record<SupportGemId, SupportGemDef> = {
     color: '#6ec0ff',
     description: 'Projectiles & arcs bounce +2 times to nearby foes.',
     manaMult: 1.18,
-    appliesTo: 'all'
+    appliesTo: 'all',
+    tier: 'support',
+    shardCost: 15,
+    dismantleValue: 5
   },
   added_fire: {
     id: 'added_fire',
@@ -89,7 +100,10 @@ export const SUPPORT_GEMS: Record<SupportGemId, SupportGemDef> = {
     color: '#ff8a42',
     description: '+35% Fire damage & chance to ignite enemies.',
     manaMult: 1.12,
-    appliesTo: 'all'
+    appliesTo: 'all',
+    tier: 'support',
+    shardCost: 15,
+    dismantleValue: 5
   },
   hypothermia: {
     id: 'hypothermia',
@@ -98,7 +112,10 @@ export const SUPPORT_GEMS: Record<SupportGemId, SupportGemDef> = {
     color: '#88ddff',
     description: 'Hits chill enemies (-35% speed) for 2.5s.',
     manaMult: 1.12,
-    appliesTo: 'all'
+    appliesTo: 'all',
+    tier: 'support',
+    shardCost: 15,
+    dismantleValue: 5
   },
   life_leech: {
     id: 'life_leech',
@@ -107,7 +124,10 @@ export const SUPPORT_GEMS: Record<SupportGemId, SupportGemDef> = {
     color: '#ff6470',
     description: 'Leeches 5% of damage dealt as Life.',
     manaMult: 1.1,
-    appliesTo: 'all'
+    appliesTo: 'all',
+    tier: 'support',
+    shardCost: 15,
+    dismantleValue: 5
   },
   faster_attacks: {
     id: 'faster_attacks',
@@ -116,7 +136,10 @@ export const SUPPORT_GEMS: Record<SupportGemId, SupportGemDef> = {
     color: '#f5dc6e',
     description: '-22% cooldown & faster firing speed.',
     manaMult: 1.15,
-    appliesTo: 'all'
+    appliesTo: 'all',
+    tier: 'support',
+    shardCost: 15,
+    dismantleValue: 5
   },
   conc_area: {
     id: 'conc_area',
@@ -125,11 +148,259 @@ export const SUPPORT_GEMS: Record<SupportGemId, SupportGemDef> = {
     color: '#d482ff',
     description: '+40% skill damage & larger impact burst.',
     manaMult: 1.18,
-    appliesTo: 'all'
+    appliesTo: 'all',
+    tier: 'support',
+    shardCost: 15,
+    dismantleValue: 5
+  },
+
+  // ---- Skill-Matched Mastery / Perfection Gems (Dismantle: 15 Shards • Forge: 30 Shards) ----
+  perf_volley: {
+    id: 'perf_volley',
+    name: 'Volley Perfection',
+    shortTag: 'P·Volley',
+    color: '#fde047',
+    description: '★ Perfects Bow/Projectile skills: +2 Proj, +1 Chain, +22% Pwr, -12% CD.',
+    manaMult: 1.12,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 30,
+    dismantleValue: 15,
+    perfectFor: ['split_arrow', 'rain_of_arrows', 'longshot_snipe', 'point_blank_blast', 'ricochet_barrage'],
+    matchCategories: ['core', 'positional']
+  },
+  perf_tempest: {
+    id: 'perf_tempest',
+    name: 'Tempest Conduit Perfection',
+    shortTag: 'P·Storm',
+    color: '#38bdf8',
+    description: '★ Perfects Lightning/Arc skills: +28% Pwr, +3 Chain, -18% CD & Shock.',
+    manaMult: 1.12,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 30,
+    dismantleValue: 15,
+    perfectFor: ['arc_shot', 'chain_plasma', 'lightning_tempest_ring', 'storm_totem_field'],
+    matchCategories: ['core', 'spell', 'aoe']
+  },
+  perf_sanctuary: {
+    id: 'perf_sanctuary',
+    name: 'Sanctuary Grace Perfection',
+    shortTag: 'P·Heal',
+    color: '#4ade80',
+    description: '★ Perfects Healing skills: +40% Heal Power, -22% CD, +25% AoE/Dur & cleanses Poison.',
+    manaMult: 1.08,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 30,
+    dismantleValue: 15,
+    perfectFor: ['sanctuary_heal', 'healing_wave', 'soul_mend_chain', 'bloom_of_renewal', 'consecrated_ground', 'phoenix_rebirth'],
+    matchCategories: ['support', 'area']
+  },
+  perf_radiant: {
+    id: 'perf_radiant',
+    name: 'Radiant Grace Perfection',
+    shortTag: 'P·Light',
+    color: '#fef08a',
+    description: '★ Perfects Holy/Radiant skills: +25% Pwr & Heal, +1 Proj, +20% AoE/Dur, -18% CD.',
+    manaMult: 1.08,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 30,
+    dismantleValue: 15,
+    perfectFor: ['radiant_bolt', 'aegis_dome', 'celestial_chorus', 'sanctum_rune_circle'],
+    matchCategories: ['support', 'core']
+  },
+  perf_aegis: {
+    id: 'perf_aegis',
+    name: 'Immutable Ward Perfection',
+    shortTag: 'P·Shield',
+    color: '#22d3ee',
+    description: '★ Perfects Shield/Defense skills: +35% Shield Strength, -24% CD & +25% Duration.',
+    manaMult: 1.08,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 30,
+    dismantleValue: 15,
+    perfectFor: ['kinetic_barrier', 'thorn_aegis_shield', 'elemental_ward_shield', 'sacred_bulwark_shield', 'divine_aegis', 'immortal_sanctum', 'aegis_dome'],
+    matchCategories: ['support']
+  },
+  perf_aura: {
+    id: 'perf_aura',
+    name: 'Conductor Hymn Perfection',
+    shortTag: 'P·Aura',
+    color: '#f5d0fe',
+    description: '★ Perfects Buff/Aura skills: +35% Duration & Potency, +15% Heal/Shield, -24% CD.',
+    manaMult: 1.08,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 30,
+    dismantleValue: 15,
+    perfectFor: ['banner_of_precision', 'zephyr_hymn', 'celestial_chorus', 'battle_cry_fury', 'arcane_clarity', 'time_dilation', 'vampiric_pact', 'draconic_roar'],
+    matchCategories: ['support']
+  },
+  perf_veil: {
+    id: 'perf_veil',
+    name: 'Spectral Veil Perfection',
+    shortTag: 'P·Veil',
+    color: '#cbd5e1',
+    description: '★ Perfects Mobility/Stealth/Ward skills: -26% CD, +30% Dur/AoE & +0.25s iFrames.',
+    manaMult: 1.06,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 30,
+    dismantleValue: 15,
+    perfectFor: ['phantom_veil', 'shadow_sanctuary', 'blink_step', 'whirling_dash', 'purify_cleanse', 'truesight_ward', 'sanctuary_tether'],
+    matchCategories: ['support', 'core']
+  },
+  perf_cataclysm: {
+    id: 'perf_cataclysm',
+    name: 'Cataclysm Core Perfection',
+    shortTag: 'P·AoE',
+    color: '#fb923c',
+    description: '★ Perfects AoE Burst skills: +35% Pwr, +25% AoE Radius & -15% CD.',
+    manaMult: 1.14,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 30,
+    dismantleValue: 15,
+    perfectFor: ['meteor_cataclysm', 'supernova_burst', 'seismic_rupture', 'void_singularity', 'plague_eruption', 'volcanic_cataclysm', 'crypton_nova', 'blood_maelstrom'],
+    matchCategories: ['aoe']
+  },
+  perf_assassin: {
+    id: 'perf_assassin',
+    name: 'Shadow Edge Perfection',
+    shortTag: 'P·Pos',
+    color: '#e879f9',
+    description: '★ Perfects Positional skills: +38% Pwr, +6% Leech & -18% CD.',
+    manaMult: 1.12,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 30,
+    dismantleValue: 15,
+    perfectFor: ['phantom_backstab', 'flank_crescent', 'executioners_lunge', 'orbital_glaives', 'vanguard_impale', 'abyssal_wing_slash'],
+    matchCategories: ['positional']
+  },
+  perf_pyro: {
+    id: 'perf_pyro',
+    name: 'Pyromancer Ember Perfection',
+    shortTag: 'P·Pyro',
+    color: '#ff5722',
+    description: '★ Perfects Fire skills: +36% Fire Pwr, Ignite, +18% AoE & -14% CD.',
+    manaMult: 1.12,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 30,
+    dismantleValue: 15,
+    perfectFor: ['fireball_barrage', 'magma_fissure', 'meteor_cataclysm', 'supernova_burst', 'vaal_supernova', 'volcanic_cataclysm', 'crypton_nova'],
+    matchCategories: ['spell', 'aoe']
+  },
+  perf_glacier: {
+    id: 'perf_glacier',
+    name: 'Glacier Sovereign Perfection',
+    shortTag: 'P·Frost',
+    color: '#7dd3fc',
+    description: '★ Perfects Cold skills: +34% Cold Pwr, Deep Chill, +22% AoE/Dur & -16% CD.',
+    manaMult: 1.12,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 30,
+    dismantleValue: 15,
+    perfectFor: ['glacial_nova', 'frostbolt_volley', 'blizzard_zone', 'starfall_shards', 'vaal_frost_epoch', 'abyssal_wing_slash'],
+    matchCategories: ['spell', 'aoe', 'area']
+  },
+  perf_chaos: {
+    id: 'perf_chaos',
+    name: 'Void Harbinger Perfection',
+    shortTag: 'P·Chaos',
+    color: '#c084fc',
+    description: '★ Perfects Chaos/Drain skills: +34% Pwr, +8% Leech, +20% AoE & -16% CD.',
+    manaMult: 1.12,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 30,
+    dismantleValue: 15,
+    perfectFor: ['chaos_bolt', 'soul_drain_beam', 'arcane_missiles', 'void_singularity', 'abyssal_vortex', 'blood_maelstrom', 'vaal_blood_eclipse'],
+    matchCategories: ['spell', 'aoe']
+  },
+  perf_venom: {
+    id: 'perf_venom',
+    name: 'Plague Weaver Perfection',
+    shortTag: 'P·Venom',
+    color: '#22c55e',
+    description: '★ Perfects Poison skills: +36% Pwr, +2 Proj, +25% AoE/Dur & -16% CD.',
+    manaMult: 1.12,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 30,
+    dismantleValue: 15,
+    perfectFor: ['venom_spires', 'toxic_miasma', 'thorn_bramble_patch', 'plague_eruption'],
+    matchCategories: ['spell', 'area']
+  },
+  perf_zone: {
+    id: 'perf_zone',
+    name: 'Architect Domain Perfection',
+    shortTag: 'P·Zone',
+    color: '#2dd4bf',
+    description: '★ Perfects Area Zones: +32% Duration, +26% AoE, +22% Pwr/Heal & -16% CD.',
+    manaMult: 1.1,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 30,
+    dismantleValue: 15,
+    perfectFor: ['consecrated_ground', 'blizzard_zone', 'magma_fissure', 'toxic_miasma', 'storm_totem_field', 'abyssal_vortex', 'thorn_bramble_patch', 'sanctum_rune_circle', 'bloom_of_renewal', 'aegis_dome', 'shadow_sanctuary'],
+    matchCategories: ['area']
+  },
+  perf_vaal: {
+    id: 'perf_vaal',
+    name: 'Vaal Ascendant Perfection',
+    shortTag: 'P·Vaal',
+    color: '#fb7185',
+    description: '★ Perfects Vaal Ultimates: +45% Pwr, +28% AoE/Dur, +6% Leech & -15% Soul Cost.',
+    manaMult: 1.0,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 30,
+    dismantleValue: 15,
+    perfectFor: ['vaal_tempest', 'vaal_supernova', 'vaal_frost_epoch', 'vaal_blood_eclipse', 'vaal_legion_call'],
+    matchCategories: ['vaal']
+  },
+  perf_omni: {
+    id: 'perf_omni',
+    name: 'Grandmaster Omni Perfection',
+    shortTag: 'P·Omni',
+    color: '#facc15',
+    description: '★ Universal Perfection for ANY skill: +24% Pwr, +18% Heal/Shield, -15% CD, +15% AoE/Dur & +4% Leech.',
+    manaMult: 1.08,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 45,
+    dismantleValue: 20
   }
 };
 
 export const ALL_SUPPORT_GEM_IDS: SupportGemId[] = Object.keys(SUPPORT_GEMS) as SupportGemId[];
+export const STANDARD_SUPPORT_GEM_IDS: SupportGemId[] = ALL_SUPPORT_GEM_IDS.filter((id) => SUPPORT_GEMS[id].tier !== 'mastery');
+export const MASTERY_SUPPORT_GEM_IDS: SupportGemId[] = ALL_SUPPORT_GEM_IDS.filter((id) => SUPPORT_GEMS[id].tier === 'mastery');
+
+export function gemAppliesToSkill(gem: SupportGemDef | undefined, skillId: SkillId): boolean {
+  if (!gem) return false;
+  return gem.appliesTo === 'all' || gem.appliesTo.includes(skillId);
+}
+
+export function isPerfectGemForSkill(skillId: SkillId, gemId: SupportGemId): boolean {
+  const gem = SUPPORT_GEMS[gemId];
+  if (!gem) return false;
+  return gemId === 'perf_omni' || !!gem.perfectFor?.includes(skillId);
+}
+
+export function rollDropGemId(isBossOrChest: boolean): SupportGemId {
+  const masteryChance = isBossOrChest ? 0.32 : 0.14;
+  if (Math.random() < masteryChance) {
+    return MASTERY_SUPPORT_GEM_IDS[Math.floor(Math.random() * MASTERY_SUPPORT_GEM_IDS.length)];
+  }
+  return STANDARD_SUPPORT_GEM_IDS[Math.floor(Math.random() * STANDARD_SUPPORT_GEM_IDS.length)];
+}
 
 const BASES: Record<EquipSlot, { name: string; minLv: number; stat: StatKey; base: number; scale: number; icon: string }[]> = {
   weapon: [

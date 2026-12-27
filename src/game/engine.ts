@@ -11,14 +11,16 @@ import {
   makeMountItem
 } from './dragons';
 import {
-  ALL_SUPPORT_GEM_IDS,
   CURRENCY_INFO,
   SUPPORT_GEMS,
   applyCurrencyToItem,
   createMythicShopItem,
   createStarterGear,
+  gemAppliesToSkill,
   generateItem,
+  isPerfectGemForSkill,
   rollChestBossUltraRare,
+  rollDropGemId,
   rollUltraMythicalGear
 } from './items';
 import {
@@ -304,6 +306,7 @@ export class GameEngine {
   inventory: EquipmentItem[] = [];
   currency: Record<CurrencyType, number> = { transmutation: 3, alchemy: 1, chaos: 2, void_shard: 0, crypton: 0 };
   gemStash: SupportGemId[] = ['gmp', 'added_fire', 'fork'];
+  gemShards = 0;
   equippedSkills: SkillId[] = [...DEFAULT_EQUIPPED_SKILLS];
   equipPreference: EquipPreference = 'auto';
   ownedMounts: MountItem[] = [];
@@ -1747,7 +1750,7 @@ export class GameEngine {
       characterClass: this.characterClass,
       level: this.level, xp: this.xp, unspentPassives: this.unspentPassives,
       allocatedPassives: Array.from(this.allocatedPassives), equipped: this.equipped,
-      inventory: this.inventory, currency: this.currency, gemStash: this.gemStash, skillGems, skillProgress,
+      inventory: this.inventory, currency: this.currency, gemStash: this.gemStash, gemShards: this.gemShards, skillGems, skillProgress,
       equippedSkills: [...this.equippedSkills],
       equipPreference: this.equipPreference,
       ownedMounts: this.ownedMounts.map((m) => ({ ...m })),
@@ -1791,6 +1794,7 @@ export class GameEngine {
     this.isMounted = false;
     this.dragonBreathState = null;
     this.gemStash = d.gemStash || [];
+    this.gemShards = Math.max(0, Math.floor(d.gemShards ?? 0));
     for (const s of SKILL_ORDER) {
       this.skillSlots[s] = { id: s, cooldown: 0, gems: d.skillGems?.[s] ? [...d.skillGems[s]] : [] };
       const savedP = d.skillProgress?.[s];
@@ -1860,6 +1864,7 @@ export class GameEngine {
     this.isMounted = false;
     this.dragonBreathState = null;
     this.gemStash = ['gmp', 'added_fire', 'fork'];
+    this.gemShards = 0;
     this.equippedSkills = getDefaultSkillsForClass(this.characterClass);
     this.equipPreference = this.characterClass === 'support' ? 'support' : 'auto';
     this.player.shield = 0; this.player.maxShield = 0; this.player.shieldTimer = 0;
@@ -3302,20 +3307,28 @@ export class GameEngine {
   private scoreGemForSkill(skillId: SkillId, gemId: SupportGemId): number {
     const def = SKILLS[skillId];
     const gem = SUPPORT_GEMS[gemId];
-    if (!def || !gem || !gem.appliesTo.includes(skillId)) return -1;
+    if (!def || !gem || !gemAppliesToSkill(gem, skillId)) return -1;
     const isProj = ['arrow_volley', 'pos_longshot', 'pos_pointblank', 'pos_ricochet', 'spell_fireball', 'spell_frost', 'spell_homing', 'spell_chaos', 'spell_venom', 'sup_radiant_bolt'].includes(def.mechanism);
-    const isChain = ['chain_lightning', 'spell_beam', 'pos_ricochet', 'arrow_volley', 'spell_homing'].includes(def.mechanism);
-    const isArea = def.category === 'aoe' || def.category === 'area' || def.mechanism === 'rain_telegraph' || def.mechanism === 'spell_starfall';
+    const isChain = ['chain_lightning', 'spell_beam', 'pos_ricochet', 'arrow_volley', 'spell_homing', 'sup_chain_heal'].includes(def.mechanism);
+    const isArea = def.category === 'aoe' || def.category === 'area' || def.mechanism === 'rain_telegraph' || def.mechanism === 'spell_starfall' || def.mechanism === 'sup_burst_heal';
     const isSupport = def.category === 'support' || def.mechanism.startsWith('sup_');
 
-    if (gemId === 'gmp') return isProj ? 120 : 12;
-    if (gemId === 'chain') return isChain ? 112 : isProj ? 86 : 15;
-    if (gemId === 'fork') return isProj ? 96 : 10;
-    if (gemId === 'conc_area') return isArea ? 118 : def.mechanism === 'pos_flank' || def.mechanism === 'pos_orbital' ? 92 : 38;
-    if (gemId === 'added_fire') return isSupport ? 22 : def.element === 'fire' ? 105 : 88;
-    if (gemId === 'faster_attacks') return isSupport ? 116 : 90;
-    if (gemId === 'hypothermia') return def.element === 'cold' ? 104 : isArea ? 78 : 66;
-    if (gemId === 'life_leech') return isSupport ? 48 : def.category === 'aoe' || def.mechanism === 'spell_drain' ? 84 : 62;
+    // Exact skill-matched Perfection / Mastery gems get top priority!
+    if (gem.tier === 'mastery') {
+      if (gem.perfectFor?.includes(skillId)) return 320;
+      if (gemId === 'perf_omni') return 210;
+      if (gem.matchCategories?.includes(def.category)) return 145;
+      return 78;
+    }
+
+    if (gemId === 'gmp') return isProj ? 124 : 28;
+    if (gemId === 'chain') return isChain ? 116 : isProj ? 90 : 32;
+    if (gemId === 'fork') return isProj ? 102 : 24;
+    if (gemId === 'conc_area') return isArea ? 122 : def.mechanism === 'pos_flank' || def.mechanism === 'pos_orbital' ? 98 : 54;
+    if (gemId === 'added_fire') return isSupport ? 36 : def.element === 'fire' ? 112 : 94;
+    if (gemId === 'faster_attacks') return isSupport ? 126 : 98;
+    if (gemId === 'hypothermia') return def.element === 'cold' ? 110 : isArea ? 82 : 70;
+    if (gemId === 'life_leech') return isSupport ? 58 : def.category === 'aoe' || def.mechanism === 'spell_drain' ? 92 : 68;
     return 40;
   }
 
@@ -3334,12 +3347,40 @@ export class GameEngine {
     }
 
     let linkedCount = 0;
+    let totalSockets = 0;
     const slotOrder = [0, 1, 3, 4, 2];
+    const validSkills = slotOrder
+      .map((sIdx) => this.equippedSkills[sIdx])
+      .filter((sid): sid is SkillId => !!sid && !!SKILLS[sid]);
+
+    for (const sid of validSkills) {
+      totalSockets += SKILLS[sid].maxSockets;
+      if (!this.skillSlots[sid]) this.skillSlots[sid] = { id: sid, cooldown: 0, gems: [] };
+    }
+
+    // Pass 1: Give every equipped skill its single best exact Perfection gem first
+    for (const sid of validSkills) {
+      const slot = this.skillSlots[sid];
+      if (slot.gems.length >= SKILLS[sid].maxSockets) continue;
+      let bestIdx = -1;
+      let bestScore = -1;
+      for (let i = 0; i < pool.length; i++) {
+        const g = pool[i];
+        if (!isPerfectGemForSkill(sid, g) || slot.gems.includes(g)) continue;
+        const sc = this.scoreGemForSkill(sid, g);
+        if (sc > bestScore) { bestScore = sc; bestIdx = i; }
+      }
+      if (bestIdx >= 0) {
+        const [picked] = pool.splice(bestIdx, 1);
+        slot.gems.push(picked);
+        linkedCount += 1;
+      }
+    }
+
+    // Pass 2: Round-robin fill ALL remaining sockets (up to maxSockets = 3) on every equipped skill
     for (let round = 0; round < 3; round++) {
-      for (const sIdx of slotOrder) {
-        const sid = this.equippedSkills[sIdx];
-        if (!sid || !SKILLS[sid]) continue;
-        const slot = this.skillSlots[sid] ?? (this.skillSlots[sid] = { id: sid, cooldown: 0, gems: [] });
+      for (const sid of validSkills) {
+        const slot = this.skillSlots[sid];
         if (slot.gems.length >= SKILLS[sid].maxSockets) continue;
         let bestIdx = -1;
         let bestScore = -1;
@@ -3349,19 +3390,217 @@ export class GameEngine {
           const sc = this.scoreGemForSkill(sid, g);
           if (sc > bestScore) { bestScore = sc; bestIdx = i; }
         }
-        if (bestIdx >= 0 && bestScore > 0) {
+        if (bestIdx >= 0 && bestScore >= 0) {
           const [picked] = pool.splice(bestIdx, 1);
           slot.gems.push(picked);
           linkedCount += 1;
         }
       }
     }
+
+    // Pass 3: Backfill any still-open socket with ANY remaining non-duplicate compatible gem
+    for (const sid of validSkills) {
+      const slot = this.skillSlots[sid];
+      while (slot.gems.length < SKILLS[sid].maxSockets) {
+        const idx = pool.findIndex((g) => gemAppliesToSkill(SUPPORT_GEMS[g], sid) && !slot.gems.includes(g));
+        if (idx === -1) break;
+        const [picked] = pool.splice(idx, 1);
+        slot.gems.push(picked);
+        linkedCount += 1;
+      }
+    }
+
     this.gemStash = pool;
     this.audio.playLoot('gem');
     this.saveGame();
     this.onStateChange();
-    this.onToast(`✦ Smart Auto-Link fitted ${linkedCount} optimal Support Gem${linkedCount === 1 ? '' : 's'}!`, 'level');
+    const skillCount = validSkills.length;
+    this.onToast(`✦ Smart Auto-Link filled ${linkedCount}/${totalSockets} sockets across ${skillCount} equipped skills!`, 'level');
     return linkedCount;
+  }
+
+  private getGemBonuses(skillId: SkillId, gems: SupportGemId[]) {
+    let manaMult = 1;
+    let dmgMult = 1;
+    let cdMult = 1;
+    let aoeMult = 1;
+    let durMult = 1;
+    let healMult = 1;
+    let shieldMult = 1;
+    let extraProj = 0;
+    let extraChain = 0;
+    let extraFork = 0;
+    let lifeLeech = 0;
+    let addFire = 0;
+    let addCold = false;
+    let addShock = false;
+    let addPoison = false;
+    let iFrameBonus = 0;
+    let vaalCostMult = 1;
+    let cleansePoison = false;
+
+    for (const gid of gems) {
+      const g = SUPPORT_GEMS[gid];
+      if (!g) continue;
+      manaMult *= g.manaMult;
+      const scale = g.tier === 'mastery' ? (isPerfectGemForSkill(skillId, gid) ? 1 : 0.42) : 1;
+      switch (gid) {
+        case 'gmp': extraProj += 2; break;
+        case 'fork': extraFork += 1; break;
+        case 'chain': extraChain += 2; break;
+        case 'added_fire': addFire += 1; break;
+        case 'hypothermia': addCold = true; break;
+        case 'life_leech': lifeLeech += 0.05; break;
+        case 'faster_attacks': cdMult *= 0.78; break;
+        case 'conc_area': dmgMult *= 1.4; break;
+        case 'perf_volley':
+          extraProj += scale >= 1 ? 2 : 1;
+          extraChain += scale >= 1 ? 1 : 0;
+          dmgMult *= 1 + 0.22 * scale;
+          cdMult *= 1 - 0.12 * scale;
+          break;
+        case 'perf_tempest':
+          dmgMult *= 1 + 0.28 * scale;
+          extraChain += scale >= 1 ? 3 : 1;
+          cdMult *= 1 - 0.18 * scale;
+          addShock = true;
+          break;
+        case 'perf_sanctuary':
+          healMult *= 1 + 0.40 * scale;
+          cdMult *= 1 - 0.22 * scale;
+          aoeMult *= 1 + 0.25 * scale;
+          durMult *= 1 + 0.25 * scale;
+          if (scale >= 1) cleansePoison = true;
+          break;
+        case 'perf_radiant':
+          dmgMult *= 1 + 0.25 * scale;
+          healMult *= 1 + 0.25 * scale;
+          extraProj += scale >= 1 ? 1 : 0;
+          aoeMult *= 1 + 0.20 * scale;
+          durMult *= 1 + 0.20 * scale;
+          cdMult *= 1 - 0.18 * scale;
+          break;
+        case 'perf_aegis':
+          shieldMult *= 1 + 0.35 * scale;
+          cdMult *= 1 - 0.24 * scale;
+          durMult *= 1 + 0.25 * scale;
+          break;
+        case 'perf_aura':
+          durMult *= 1 + 0.35 * scale;
+          healMult *= 1 + 0.15 * scale;
+          shieldMult *= 1 + 0.15 * scale;
+          cdMult *= 1 - 0.24 * scale;
+          break;
+        case 'perf_veil':
+          cdMult *= 1 - 0.26 * scale;
+          durMult *= 1 + 0.30 * scale;
+          aoeMult *= 1 + 0.20 * scale;
+          iFrameBonus += 0.25 * scale;
+          break;
+        case 'perf_cataclysm':
+          dmgMult *= 1 + 0.35 * scale;
+          aoeMult *= 1 + 0.25 * scale;
+          cdMult *= 1 - 0.15 * scale;
+          break;
+        case 'perf_assassin':
+          dmgMult *= 1 + 0.38 * scale;
+          lifeLeech += 0.06 * scale;
+          cdMult *= 1 - 0.18 * scale;
+          break;
+        case 'perf_pyro':
+          dmgMult *= 1 + 0.36 * scale;
+          addFire += scale >= 1 ? 1 : 0.4;
+          aoeMult *= 1 + 0.18 * scale;
+          cdMult *= 1 - 0.14 * scale;
+          break;
+        case 'perf_glacier':
+          dmgMult *= 1 + 0.34 * scale;
+          addCold = true;
+          aoeMult *= 1 + 0.22 * scale;
+          durMult *= 1 + 0.22 * scale;
+          cdMult *= 1 - 0.16 * scale;
+          break;
+        case 'perf_chaos':
+          dmgMult *= 1 + 0.34 * scale;
+          lifeLeech += 0.08 * scale;
+          aoeMult *= 1 + 0.20 * scale;
+          cdMult *= 1 - 0.16 * scale;
+          break;
+        case 'perf_venom':
+          dmgMult *= 1 + 0.36 * scale;
+          extraProj += scale >= 1 ? 2 : 1;
+          addPoison = true;
+          aoeMult *= 1 + 0.25 * scale;
+          durMult *= 1 + 0.25 * scale;
+          cdMult *= 1 - 0.16 * scale;
+          break;
+        case 'perf_zone':
+          durMult *= 1 + 0.32 * scale;
+          aoeMult *= 1 + 0.26 * scale;
+          dmgMult *= 1 + 0.22 * scale;
+          healMult *= 1 + 0.22 * scale;
+          cdMult *= 1 - 0.16 * scale;
+          break;
+        case 'perf_vaal':
+          dmgMult *= 1 + 0.45 * scale;
+          aoeMult *= 1 + 0.28 * scale;
+          durMult *= 1 + 0.28 * scale;
+          lifeLeech += 0.06 * scale;
+          vaalCostMult *= 1 - 0.15 * scale;
+          break;
+        case 'perf_omni':
+          dmgMult *= 1.24;
+          healMult *= 1.18;
+          shieldMult *= 1.18;
+          cdMult *= 0.85;
+          aoeMult *= 1.15;
+          durMult *= 1.15;
+          lifeLeech += 0.04;
+          break;
+      }
+    }
+    return {
+      manaMult, dmgMult, cdMult, aoeMult, durMult, healMult, shieldMult,
+      extraProj, extraChain, extraFork, lifeLeech,
+      addFire, addCold, addShock, addPoison, iFrameBonus, vaalCostMult, cleansePoison
+    };
+  }
+
+  dismantleGems(indices: number[]): number {
+    // Strictly dismantles UNEQUIPPED gems from this.gemStash only (never skills/linked gems)
+    const uniqueSorted = Array.from(new Set(indices))
+      .filter((i) => Number.isInteger(i) && i >= 0 && i < this.gemStash.length)
+      .sort((a, b) => b - a);
+    if (uniqueSorted.length === 0) return 0;
+
+    let gained = 0;
+    for (const idx of uniqueSorted) {
+      const [gid] = this.gemStash.splice(idx, 1);
+      gained += SUPPORT_GEMS[gid]?.dismantleValue ?? 5;
+    }
+    this.gemShards += gained;
+    this.audio.playClick();
+    this.onToast(`Dismantled ${uniqueSorted.length} unequipped gem${uniqueSorted.length === 1 ? '' : 's'} → +${gained} Gem Shards!`, 'level');
+    this.saveGame();
+    this.onStateChange();
+    return gained;
+  }
+
+  craftGemWithShards(gemId: SupportGemId): boolean {
+    const gem = SUPPORT_GEMS[gemId];
+    if (!gem) return false;
+    const cost = gem.shardCost ?? 15;
+    if (this.gemShards < cost) {
+      this.onToast(`Need ${cost} Gem Shards (have ${this.gemShards}). Dismantle unequipped gems first!`);
+      return false;
+    }
+    this.gemShards -= cost;
+    this.gemStash.push(gemId);
+    this.audio.playLoot('gem');
+    this.onToast(`✦ Forged ${gem.name} [${gem.shortTag}] for ${cost} Shards!`, 'level');
+    this.saveGame();
+    this.onStateChange();
+    return true;
   }
 
   private damageSummon(u: SummonUnit, rawDamage: number) {
@@ -3733,7 +3972,7 @@ export class GameEngine {
     const slot = this.skillSlots[skillId];
     const def = SKILLS[skillId];
     const gem = SUPPORT_GEMS[gemId];
-    if (!gem.appliesTo.includes(skillId)) { this.onToast(`${gem.name} cannot support ${def.name}`); return false; }
+    if (!gemAppliesToSkill(gem, skillId)) { this.onToast(`${gem.name} cannot support ${def.name}`); return false; }
     if (slot.gems.length >= def.maxSockets) { this.onToast(`${def.name} sockets are full`); return false; }
     if (slot.gems.includes(gemId)) { this.onToast(`${gem.shortTag} already linked`); return false; }
     const idx = this.gemStash.indexOf(gemId);
@@ -4147,12 +4386,13 @@ export class GameEngine {
 
     const gems = slot.gems;
     let manaMult = 1;
-    for (const g of gems) manaMult *= SUPPORT_GEMS[g].manaMult;
-    const manaCost = Math.round(def.manaCost * manaMult);
+    const gb = this.getGemBonuses(skillId, gems);
+    const manaCost = Math.round(def.manaCost * gb.manaMult);
 
     if (def.isVaal) {
-      if (this.vaalSouls < (def.vaalCost ?? 100)) {
-        this.onToast(`Need ${def.vaalCost ?? 100} Vaal Souls (${Math.floor(this.vaalSouls)}/100)`);
+      const needSouls = Math.round((def.vaalCost ?? 100) * gb.vaalCostMult);
+      if (this.vaalSouls < needSouls) {
+        this.onToast(`Need ${needSouls} Vaal Souls (${Math.floor(this.vaalSouls)}/${needSouls})`);
         return;
       }
       this.vaalSouls = 0;
@@ -4160,7 +4400,7 @@ export class GameEngine {
     else this.player.mana -= manaCost;
 
     const skLv = this.getSkillLevelMultipliers(skillId);
-    const haste = gems.includes('faster_attacks') ? 0.78 : 1;
+    const haste = gb.cdMult;
     const clarityCd = (this.hasBuff('clarity') ? 0.65 : 1) * (this.hasBuff('speed_aura') ? 0.75 : 1);
     const cdr = Math.max(0.35, (1 - this.stats.cooldownRed / 100) * clarityCd * skLv.cdMult);
     const aspdBuff = (this.hasBuff('haste') ? 0.25 : 0) + (this.hasBuff('fury') ? 0.25 : 0) + (this.hasBuff('chrono') ? 0.35 : 0) + (this.hasBuff('speed_aura') ? 0.4 : 0) + (this.hasBuff('chorus_aura') ? 0.3 : 0);
@@ -4170,6 +4410,10 @@ export class GameEngine {
       this.recentSupportSkillId = skillId;
       this.recentSupportSkillTimer = 12;
     }
+    if (gb.cleansePoison) {
+      this.playerDebuffs.poison = 0;
+      this.playerDebuffs.no_healing = 0;
+    }
 
     const dx = this.mouse.wx - this.player.x;
     const dy = this.mouse.wy - (this.player.y - 6);
@@ -4178,20 +4422,23 @@ export class GameEngine {
     if (Math.abs(dx) > Math.abs(dy)) this.player.facing = dx < 0 ? 1 : 2;
     else this.player.facing = dy < 0 ? 3 : 0;
 
-    const addFire = gems.includes('added_fire') ? 1 : 0;
-    const addCold = gems.includes('hypothermia');
+    const addFire = gb.addFire;
+    const addCold = gb.addCold;
     const vampBonus = this.hasBuff('vampiric') ? 0.16 : 0;
-    const lifeLeech = (gems.includes('life_leech') ? 0.05 : this.stats.lifeLeech / 100) + vampBonus;
-    const conc = gems.includes('conc_area') ? 1.4 : 1;
-    const aoeMult = (1 + this.stats.aoeScale / 100) * skLv.aoeMult;
-    const extraProj = (gems.includes('gmp') ? 2 : 0) + Math.floor(this.stats.extraProj);
+    const lifeLeech = Math.max(gb.lifeLeech, this.stats.lifeLeech / 100) + vampBonus;
+    const conc = gb.dmgMult;
+    const aoeMult = (1 + this.stats.aoeScale / 100) * skLv.aoeMult * gb.aoeMult;
+    const gemDurMult = gb.durMult;
+    const gemHealMult = gb.healMult;
+    const gemShieldMult = gb.shieldMult;
+    const extraProj = gb.extraProj + Math.floor(this.stats.extraProj);
     const txCur = this.player.x + Math.cos(angle) * Math.min(155, Math.hypot(dx, dy));
     const tyCur = this.player.y + Math.sin(angle) * Math.min(155, Math.hypot(dx, dy));
     const dmgM = ((def.dmgMult ?? 1.5) * conc + (addFire ? 0.35 : 0)) * skLv.dmgMult;
     const elemFire = def.element === 'fire' || addFire > 0;
     const elemCold = def.element === 'cold' || addCold;
-    const elemPoison = def.element === 'poison';
-    const elemShock = def.element === 'light';
+    const elemPoison = def.element === 'poison' || gb.addPoison;
+    const elemShock = def.element === 'light' || gb.addShock;
 
     const prevProjLen = this.projectiles.length;
     const prevArcLen = this.lightningArcs.length;
@@ -4212,7 +4459,7 @@ export class GameEngine {
             vx: Math.cos(a) * 245, vy: Math.sin(a) * 245,
             damage: r.damage, crit: r.crit, life: 0.72, maxLife: 0.72, radius: 4,
             color: addFire ? '#ff9944' : addCold || r.cold ? '#88ddff' : '#fff0b3',
-            hitIds: new Set(), forkLeft: gems.includes('fork') ? 1 : 0, chainLeft: gems.includes('chain') ? 2 : 0,
+            hitIds: new Set(), forkLeft: gb.extraFork, chainLeft: gb.extraChain,
             addFire: addFire + (r.fire > 0 ? 0.5 : 0), addCold: addCold || r.cold, lifeLeech, pierce: 0
           });
         }
@@ -4221,7 +4468,7 @@ export class GameEngine {
       }
       case 'chain_lightning':
       case 'spell_beam': {
-        const jumps = (def.mechanism === 'spell_beam' ? 6 : 3) + (gems.includes('chain') ? 2 : 0);
+        const jumps = (def.mechanism === 'spell_beam' ? 6 : 3) + gb.extraChain;
         const hitSet = new Set<number>();
         let ox = this.player.x, oy = this.player.y - 8, hitAny = false;
         for (let j = 0; j < jumps; j++) {
@@ -4253,7 +4500,7 @@ export class GameEngine {
         if (this.keys.has('d') || this.keys.has('arrowright')) mx += 1;
         const dAng = mx !== 0 || my !== 0 ? Math.atan2(my, mx) : angle;
         this.player.dashTimer = 0.2; this.player.dashVx = Math.cos(dAng) * 285; this.player.dashVy = Math.sin(dAng) * 285;
-        this.player.iFrames = 0.32; this.audio.playDash();
+        this.player.iFrames = Math.max(this.player.iFrames, 0.32 + gb.iFrameBonus); this.audio.playDash();
         const shockR = 42 * aoeMult;
         for (const e of this.world.enemies) {
           if (!e.dead && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= shockR) {
@@ -4265,7 +4512,7 @@ export class GameEngine {
         break;
       }
       case 'rain_telegraph': {
-        const rad = (44 + (gems.includes('conc_area') ? 14 : 0)) * aoeMult;
+        const rad = (44 + (gems.includes('conc_area') || gems.includes('perf_cataclysm') ? 14 : 0)) * aoeMult;
         const r = this.rollPlayerDamage(1.85 * conc + (addFire ? 0.45 : 0));
         this.telegraphs.push({
           id: this.nextEntityId++, kind: 'rain_arrows', x: txCur, y: tyCur, radius: rad,
@@ -4370,7 +4617,7 @@ export class GameEngine {
           startX: this.player.x, startY: this.player.y, bonusRangeScale: true,
           vx: Math.cos(angle) * 320, vy: Math.sin(angle) * 320,
           damage: r.damage, crit: r.crit, life: 0.95, maxLife: 0.95, radius: 5,
-          color: def.color, hitIds: new Set(), forkLeft: gems.includes('fork') ? 1 : 0, chainLeft: gems.includes('chain') ? 2 : 0,
+          color: def.color, hitIds: new Set(), forkLeft: gb.extraFork, chainLeft: gb.extraChain,
           addFire, addCold: elemCold, addShock: elemShock, addPoison: elemPoison, lifeLeech, pierce: 3
         });
         this.audio.playBow();
@@ -4481,7 +4728,7 @@ export class GameEngine {
             x: this.player.x + Math.cos(a) * 8, y: this.player.y - 6 + Math.sin(a) * 8,
             vx: Math.cos(a) * 240, vy: Math.sin(a) * 240,
             damage: r.damage, crit: r.crit, life: 0.85, maxLife: 0.85, radius: 4,
-            color: def.color, hitIds: new Set(), forkLeft: 0, chainLeft: 4 + (gems.includes('chain') ? 2 : 0),
+            color: def.color, hitIds: new Set(), forkLeft: 0, chainLeft: 4 + gb.extraChain,
             addFire, addCold: elemCold, lifeLeech, pierce: 0
           });
         }
@@ -4526,7 +4773,7 @@ export class GameEngine {
             damage: r.damage, crit: r.crit, life: 0.9, maxLife: 0.9,
             radius: def.mechanism === 'spell_chaos' ? 7 : 5,
             color: def.color, hitIds: new Set(),
-            forkLeft: gems.includes('fork') ? 1 : 0, chainLeft: gems.includes('chain') ? 2 : 0,
+            forkLeft: gb.extraFork, chainLeft: gb.extraChain,
             addFire: elemFire ? 1 : 0, addCold: elemCold, addPoison: elemPoison, addShock: elemShock,
             splashRadius: def.mechanism === 'spell_chaos' ? 48 : def.mechanism === 'spell_fireball' ? 32 : undefined,
             lifeLeech, pierce: 0
@@ -4545,7 +4792,7 @@ export class GameEngine {
             x: this.player.x + Math.cos(a) * 10, y: this.player.y - 6 + Math.sin(a) * 10,
             vx: Math.cos(a) * 200, vy: Math.sin(a) * 200,
             damage: r.damage, crit: r.crit, life: 1.4, maxLife: 1.4, radius: 4,
-            color: def.color, hitIds: new Set(), forkLeft: 0, chainLeft: gems.includes('chain') ? 2 : 0,
+            color: def.color, hitIds: new Set(), forkLeft: 0, chainLeft: gb.extraChain,
             addFire, addCold: elemCold, addShock: elemShock, addPoison: elemPoison, lifeLeech, pierce: 0
           });
         }
@@ -4589,9 +4836,9 @@ export class GameEngine {
         this.groundZones.push({
           id: this.nextEntityId++, kind: zKind, x: zx, y: zy,
           radius: (def.radius ?? 80) * aoeMult,
-          life: def.duration ?? 6.5, maxLife: def.duration ?? 6.5, tickTimer: 0.1,
+          life: (def.duration ?? 6.5) * gemDurMult, maxLife: (def.duration ?? 6.5) * gemDurMult, tickTimer: 0.1,
           color: def.color, accent: def.accentColor, damage: r.damage,
-          healPlayerPct: zKind === 'consecrated' ? 0.06 : undefined,
+          healPlayerPct: zKind === 'consecrated' ? 0.06 * gemHealMult : undefined,
           pullStrength: zKind === 'gravity' ? 48 : undefined,
           chill: zKind === 'blizzard' || zKind === 'bramble',
           ignite: zKind === 'magma',
@@ -4604,7 +4851,7 @@ export class GameEngine {
         break;
       }
       case 'support_buff': {
-        const dur = def.duration ?? 6;
+        const dur = (def.duration ?? 6) * gemDurMult;
         if (def.buffKind === 'aegis') {
           this.addBuff('aegis', 'Divine Aegis (-45% Dmg)', dur, def.color);
           this.playerDebuffs.poison = 0; this.playerDebuffs.no_healing = 0;
@@ -4625,10 +4872,10 @@ export class GameEngine {
         break;
       }
       case 'support_heal': {
-        const heal = Math.round(this.player.maxHp * 0.38);
+        const heal = Math.round(this.player.maxHp * 0.38 * gemHealMult);
         const gained = this.healPlayer(heal);
         for (const u of this.summonUnits) if (!u.dead) u.hp = u.maxHp;
-        this.addBuff('regen', 'Healing Wave', def.duration ?? 6, def.color);
+        this.addBuff('regen', 'Healing Wave', (def.duration ?? 6) * gemDurMult, def.color);
         this.spawnFloat(this.player.x, this.player.y - 24, gained > 0 ? `+${heal} HP` : 'HEAL BLOCKED', gained > 0 ? '#4ade80' : '#fb7185', 1.2);
         this.burstParticles(this.player.x, this.player.y - 6, '#4ade80', 22);
         this.audio.playFlask();
@@ -4649,7 +4896,7 @@ export class GameEngine {
         if (isTileWalkable(this.world, Math.floor(txCur / 16), Math.floor(tyCur / 16))) {
           this.player.x = txCur; this.player.y = tyCur;
         }
-        this.player.iFrames = Math.max(this.player.iFrames, 0.45);
+        this.player.iFrames = Math.max(this.player.iFrames, 0.45 + gb.iFrameBonus);
         this.burstParticles(this.player.x, this.player.y - 6, def.accentColor, 16);
         this.audio.playDash();
         break;
@@ -4680,23 +4927,23 @@ export class GameEngine {
             vx: Math.cos(a) * 240, vy: Math.sin(a) * 240,
             damage: r.damage, crit: r.crit, life: 0.78, maxLife: 0.78, radius: 5,
             color: '#fde68a', hitIds: new Set(),
-            forkLeft: gems.includes('fork') ? 1 : 0, chainLeft: gems.includes('chain') ? 2 : 0,
+            forkLeft: gb.extraFork, chainLeft: gb.extraChain,
             addFire, addCold: elemCold, addShock: true, lifeLeech, pierce: 0,
             splashRadius: 20
           });
         }
-        const microHeal = Math.round(this.player.maxHp * 0.04 * (1 + this.stats.healPower / 100));
+        const microHeal = Math.round(this.player.maxHp * 0.04 * (1 + this.stats.healPower / 100) * gemHealMult);
         this.healPlayer(microHeal);
         for (const u of this.summonUnits) if (!u.dead) u.hp = Math.min(u.maxHp, u.hp + microHeal);
         this.audio.playArc();
         break;
       }
       case 'sup_burst_heal': {
-        const healMult = 1 + this.stats.healPower / 100;
+        const healMult = (1 + this.stats.healPower / 100) * gemHealMult;
         const heal = Math.round(this.player.maxHp * 0.36 * healMult);
         this.healPlayer(heal);
         for (const u of this.summonUnits) if (!u.dead) u.hp = Math.min(u.maxHp, u.hp + heal);
-        const dur = (def.duration ?? 6) * (1 + this.stats.auraEffect / 200);
+        const dur = (def.duration ?? 6) * (1 + this.stats.auraEffect / 200) * gemDurMult;
         this.addBuff('regen', 'Sanctuary Regen', dur, '#4ade80');
         this.spawnFloat(this.player.x, this.player.y - 26, `+${heal} HP`, '#4ade80', 1.25);
         this.burstParticles(this.player.x, this.player.y - 6, '#4ade80', 24);
@@ -4709,7 +4956,7 @@ export class GameEngine {
         break;
       }
       case 'sup_chain_heal': {
-        const healMult = 1 + this.stats.healPower / 100;
+        const healMult = (1 + this.stats.healPower / 100) * gemHealMult;
         const heal = Math.round(this.player.maxHp * 0.3 * healMult);
         this.healPlayer(heal);
         for (const u of this.summonUnits) if (!u.dead) u.hp = Math.min(u.maxHp, u.hp + heal);
@@ -4731,22 +4978,22 @@ export class GameEngine {
       }
       case 'sup_aegis_dome': {
         const rad = (def.radius ?? 105) * aoeMult;
-        const dur = (def.duration ?? 8) * (1 + this.stats.auraEffect / 220);
-        const r = this.rollPlayerDamage(def.dmgMult ?? 0.45);
+        const dur = (def.duration ?? 8) * (1 + this.stats.auraEffect / 220) * gemDurMult;
+        const r = this.rollPlayerDamage((def.dmgMult ?? 0.45) * conc);
         this.groundZones.push({
           id: this.nextEntityId++, kind: 'aegis_dome', x: this.player.x, y: this.player.y,
           radius: rad, life: dur, maxLife: dur, tickTimer: 0.1,
           color: '#facc15', accent: '#fef3c7', damage: r.damage,
-          healPlayerPct: 0.07 * (1 + this.stats.healPower / 100),
-          shieldPerSec: this.player.maxHp * 0.08 * (1 + this.stats.shieldPower / 100),
+          healPlayerPct: 0.07 * (1 + this.stats.healPower / 100) * gemHealMult,
+          shieldPerSec: this.player.maxHp * 0.08 * (1 + this.stats.shieldPower / 100) * gemShieldMult,
           grantCritSpeed: true
         });
-        this.grantShield(Math.round(this.player.maxHp * 0.25 * (1 + this.stats.shieldPower / 100)), dur);
+        this.grantShield(Math.round(this.player.maxHp * 0.25 * (1 + this.stats.shieldPower / 100) * gemShieldMult), dur);
         this.burstParticles(this.player.x, this.player.y - 6, '#facc15', 28);
         this.audio.playLevelUp();
         this.shareTeamSupport(def.name, {
-          shieldPct: 0.25 * (1 + this.stats.shieldPower / 100),
-          healPct: 0.15 * (1 + this.stats.healPower / 100),
+          shieldPct: 0.25 * (1 + this.stats.shieldPower / 100) * gemShieldMult,
+          healPct: 0.15 * (1 + this.stats.healPower / 100) * gemHealMult,
           buffs: [{ id: 'sanctuary_blessing', label: 'Aegis Sanctuary', duration: dur, color: '#facc15' }],
           floatText: 'AEGIS SANCTUARY!', color: '#facc15'
         });
@@ -4754,7 +5001,7 @@ export class GameEngine {
         break;
       }
       case 'sup_crit_banner': {
-        const dur = (def.duration ?? 9) * (1 + this.stats.auraEffect / 180);
+        const dur = (def.duration ?? 9) * (1 + this.stats.auraEffect / 180) * gemDurMult;
         this.addBuff('crit_aura', 'Precision (+35% Crit)', dur, '#f97316');
         this.burstParticles(this.player.x, this.player.y - 8, '#f97316', 22);
         this.audio.playLevelUp();
@@ -4766,7 +5013,7 @@ export class GameEngine {
         break;
       }
       case 'sup_speed_hymn': {
-        const dur = (def.duration ?? 9) * (1 + this.stats.auraEffect / 180);
+        const dur = (def.duration ?? 9) * (1 + this.stats.auraEffect / 180) * gemDurMult;
         this.addBuff('speed_aura', 'Zephyr (+45% Spd)', dur, '#38bdf8');
         this.burstParticles(this.player.x, this.player.y - 8, '#38bdf8', 22);
         this.audio.playLevelUp();
@@ -4778,8 +5025,8 @@ export class GameEngine {
         break;
       }
       case 'sup_chorus_aura': {
-        const dur = (def.duration ?? 10) * (1 + this.stats.auraEffect / 180);
-        const healMult = 1 + this.stats.healPower / 100;
+        const dur = (def.duration ?? 10) * (1 + this.stats.auraEffect / 180) * gemDurMult;
+        const healMult = (1 + this.stats.healPower / 100) * gemHealMult;
         this.healPlayer(Math.round(this.player.maxHp * 0.22 * healMult));
         this.addBuff('chorus_aura', 'Celestial Chorus', dur, '#f5d0fe');
         this.addBuff('regen', 'Chorus Regen', 6, '#4ade80');
@@ -4797,9 +5044,9 @@ export class GameEngine {
         break;
       }
       case 'sup_absorb_shield': {
-        const sp = 1 + this.stats.shieldPower / 100;
+        const sp = (1 + this.stats.shieldPower / 100) * gemShieldMult;
         const amt = Math.round(this.player.maxHp * 0.48 * sp);
-        this.grantShield(amt, def.duration ?? 10);
+        this.grantShield(amt, (def.duration ?? 10) * gemDurMult);
         this.burstParticles(this.player.x, this.player.y - 8, '#22d3ee', 24);
         this.audio.playLevelUp();
         this.shareTeamSupport(def.name, { shieldPct: 0.48 * sp, floatText: 'KINETIC SHIELD!', color: '#22d3ee' });
@@ -4807,9 +5054,9 @@ export class GameEngine {
         break;
       }
       case 'sup_reflect_shield': {
-        const sp = 1 + this.stats.shieldPower / 100;
+        const sp = (1 + this.stats.shieldPower / 100) * gemShieldMult;
         const amt = Math.round(this.player.maxHp * 0.32 * sp);
-        const dur = def.duration ?? 9;
+        const dur = (def.duration ?? 9) * gemDurMult;
         this.grantShield(amt, dur);
         this.addBuff('reflect_shield', 'Mirror Reflect (150%)', dur, '#c084fc');
         this.burstParticles(this.player.x, this.player.y - 8, '#c084fc', 24);
@@ -4823,9 +5070,9 @@ export class GameEngine {
         break;
       }
       case 'sup_elem_shield': {
-        const sp = 1 + this.stats.shieldPower / 100;
+        const sp = (1 + this.stats.shieldPower / 100) * gemShieldMult;
         const amt = Math.round(this.player.maxHp * 0.36 * sp);
-        const dur = def.duration ?? 10;
+        const dur = (def.duration ?? 10) * gemDurMult;
         this.grantShield(amt, dur);
         this.addBuff('elem_shield', 'Prismatic Ward', dur, '#818cf8');
         this.burstParticles(this.player.x, this.player.y - 8, '#818cf8', 24);
@@ -4839,9 +5086,9 @@ export class GameEngine {
         break;
       }
       case 'sup_bulwark_shield': {
-        const sp = 1 + this.stats.shieldPower / 100;
+        const sp = (1 + this.stats.shieldPower / 100) * gemShieldMult;
         const amt = Math.round(this.player.maxHp * 0.28 * sp);
-        const dur = def.duration ?? 9;
+        const dur = (def.duration ?? 9) * gemDurMult;
         this.grantShield(amt, dur);
         this.addBuff('bulwark_shield', 'Bulwark Nova Shield', dur, '#fbbf24');
         this.burstParticles(this.player.x, this.player.y - 8, '#fbbf24', 24);
@@ -4855,7 +5102,7 @@ export class GameEngine {
         break;
       }
       case 'sup_truesight_ward': {
-        const dur = (def.duration ?? 12) * (1 + this.stats.auraEffect / 220);
+        const dur = (def.duration ?? 12) * (1 + this.stats.auraEffect / 220) * gemDurMult;
         this.addBuff('threat_ward', 'Truesight Ward (No Eye/Blind)', dur, '#e879f9');
         this.playerDebuffs.blindness = 0; this.playerDebuffs.dizziness = 0;
         this.playerDebuffs.nausea = 0; this.playerDebuffs.silenced = 0;
@@ -4881,7 +5128,7 @@ export class GameEngine {
         break;
       }
       case 'sup_hazard_ward': {
-        const dur = (def.duration ?? 12) * (1 + this.stats.auraEffect / 220);
+        const dur = (def.duration ?? 12) * (1 + this.stats.auraEffect / 220) * gemDurMult;
         this.addBuff('hazard_ward', 'Sanctuary Tether (No Trap/Poison)', dur, '#2dd4bf');
         this.playerDebuffs.poison = 0; this.playerDebuffs.no_healing = 0; this.playerDebuffs.slowness = 0;
         if (this.world.worldHazards) {
@@ -4898,8 +5145,9 @@ export class GameEngine {
         break;
       }
       case 'sup_invis_veil': {
-        const dur = (def.duration ?? 5.5) * (1 + this.stats.auraEffect / 240);
+        const dur = (def.duration ?? 5.5) * (1 + this.stats.auraEffect / 240) * gemDurMult;
         this.addBuff('invis', 'Invisible (Stealth Veil)', dur, '#94a3b8');
+        if (gb.iFrameBonus > 0) this.player.iFrames = Math.max(this.player.iFrames, gb.iFrameBonus);
         if (this.world.worldHazards) {
           for (const h of this.world.worldHazards) { h.active = false; h.charge = 0; }
         }
@@ -4914,13 +5162,13 @@ export class GameEngine {
       }
       case 'sup_invis_dome': {
         const rad = (def.radius ?? 96) * aoeMult;
-        const dur = def.duration ?? 8;
+        const dur = (def.duration ?? 8) * gemDurMult;
         this.groundZones.push({
           id: this.nextEntityId++, kind: 'shadow_sanctuary', x: this.player.x, y: this.player.y,
           radius: rad, life: dur, maxLife: dur, tickTimer: 0.25,
           color: '#64748b', accent: '#cbd5e1', damage: 0,
-          healPlayerPct: 0.05 * (1 + this.stats.healPower / 100),
-          shieldPerSec: this.player.maxHp * 0.06 * (1 + this.stats.shieldPower / 100),
+          healPlayerPct: 0.05 * (1 + this.stats.healPower / 100) * gemHealMult,
+          shieldPerSec: this.player.maxHp * 0.06 * (1 + this.stats.shieldPower / 100) * gemShieldMult,
           grantInvis: true
         });
         this.burstParticles(this.player.x, this.player.y - 6, '#94a3b8', 22);
@@ -4929,16 +5177,16 @@ export class GameEngine {
         break;
       }
       case 'sup_team_invuln': {
-        const dur = (def.duration ?? 4.5) * (1 + this.stats.auraEffect / 260);
+        const dur = (def.duration ?? 4.5) * (1 + this.stats.auraEffect / 260) * gemDurMult;
         this.clearPlayerDebuffs();
         this.addBuff('team_invuln', 'IMMORTAL SANCTUM (INVULN)', dur, '#fde047');
-        this.grantShield(Math.round(this.player.maxHp * 0.5 * (1 + this.stats.shieldPower / 100)), dur + 2);
+        this.grantShield(Math.round(this.player.maxHp * 0.5 * (1 + this.stats.shieldPower / 100) * gemShieldMult), dur + 2);
         this.burstParticles(this.player.x, this.player.y - 8, '#fde047', 40);
         this.addShake(0.28, 3.0);
         this.audio.playLevelUp();
         this.shareTeamSupport(def.name, {
           cleanseAll: true,
-          shieldPct: 0.5 * (1 + this.stats.shieldPower / 100),
+          shieldPct: 0.5 * (1 + this.stats.shieldPower / 100) * gemShieldMult,
           buffs: [{ id: 'team_invuln', label: 'IMMORTAL SANCTUM', duration: dur, color: '#fde047' }],
           floatText: 'INVULNERABLE!', color: '#fde047'
         });
@@ -5460,12 +5708,12 @@ export class GameEngine {
     }
 
     if (Math.random() < (guaranteedRare ? 0.42 : 0.08)) {
-      const gemId = ALL_SUPPORT_GEM_IDS[Math.floor(Math.random() * ALL_SUPPORT_GEM_IDS.length)];
+      const gemId = rollDropGemId(guaranteedRare);
       const a = Math.random() * Math.PI * 2;
       const gl: GroundLoot = {
         id: this.nextEntityId++, syncId: this.genSyncLootId(), kind: 'gem',
         x, y, z: 4, vz: 72, vx: Math.cos(a) * 28, vy: Math.sin(a) * 28,
-        gemId, label: `${SUPPORT_GEMS[gemId].shortTag} Gem`, color: '#48d1b5', beamColor: '#48d1b5', life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0
+        gemId, label: `${SUPPORT_GEMS[gemId].shortTag} Gem`, color: SUPPORT_GEMS[gemId].tier === 'mastery' ? '#fde047' : '#48d1b5', beamColor: SUPPORT_GEMS[gemId].tier === 'mastery' ? '#fde047' : '#48d1b5', life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0
       };
       this.groundLoot.push(gl);
       this.emitSharedLoot(gl);
@@ -5711,12 +5959,12 @@ export class GameEngine {
         });
       }
       for (let g = 0; g < 2; g++) {
-        const gemId = ALL_SUPPORT_GEM_IDS[Math.floor(Math.random() * ALL_SUPPORT_GEM_IDS.length)];
+        const gemId = rollDropGemId(true);
         const a = Math.random() * Math.PI * 2;
         this.groundLoot.push({
           id: this.nextEntityId++, kind: 'gem',
           x: e.x, y: e.y, z: 4, vz: 76, vx: Math.cos(a) * 34, vy: Math.sin(a) * 34,
-          gemId, label: `${SUPPORT_GEMS[gemId].shortTag} Gem`, color: '#48d1b5', beamColor: '#48d1b5', life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0
+          gemId, label: `${SUPPORT_GEMS[gemId].shortTag} Gem`, color: SUPPORT_GEMS[gemId].tier === 'mastery' ? '#fde047' : '#48d1b5', beamColor: SUPPORT_GEMS[gemId].tier === 'mastery' ? '#fde047' : '#48d1b5', life: WORLD_LOOT_LIFETIME_SEC, landedTimer: 0
         });
       }
       this.tryDropVoidShard(e.x, e.y, true);

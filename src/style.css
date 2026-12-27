@@ -684,19 +684,284 @@ html, body {
   .tree-workspace.inspector-collapsed { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr); }
 }
 
-.gems-layout, .summons-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.skill-card, .summon-card { background: var(--bg-slot); border: 1px solid var(--border-dim); border-radius: 9px; padding: 10px; }
+/* ============ Gems & Grimoire Modal (Independent List Scroll + Dismantle + Forge + Mobile) ============ */
+.modal-window.gems-modal {
+  width: min(1040px, 96vw);
+  height: min(820px, 90vh);
+  max-height: 90vh;
+}
+.modal-window.gems-modal .modal-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 10px 14px 12px;
+  gap: 8px;
+}
+.gems-top-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.gems-cat-tabs { margin-bottom: 0; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; scrollbar-width: thin; }
+.gems-cat-tabs .filter-tab { flex: 0 0 auto; }
+.gems-ctrl-row { margin-bottom: 0; gap: 6px; }
+.gems-hotbar { margin-bottom: 0; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
+.hotbar-chip.selected { box-shadow: 0 0 0 1.5px #fde047, 0 0 12px rgba(250, 204, 21, 0.35); background: rgba(30, 36, 56, 0.96); }
+
+.gems-layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  overflow: hidden;
+}
+.summons-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+.gems-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  padding: 9px;
+}
+.gems-pane-head, .gems-stash-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-bottom: 6px;
+  padding-bottom: 4px;
+}
+.gems-head-sub { font-size: 9.5px; color: #94a3b8; font-weight: 500; white-space: nowrap; }
+.gems-scroll-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding-right: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.gems-right-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+}
+.gems-right-tabs { display: flex; gap: 4px; }
+.gems-rtab {
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-dim);
+  background: rgba(18, 24, 38, 0.9);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.gems-rtab.active {
+  border-color: #38bdf8;
+  background: rgba(12, 52, 80, 0.9);
+  color: #e0f2fe;
+}
+.gems-rtab.forge.active {
+  border-color: #facc15;
+  background: rgba(78, 52, 12, 0.92);
+  color: #fef08a;
+}
+.gem-shards-pill {
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(16, 48, 66, 0.95), rgba(32, 24, 62, 0.95));
+  border: 1px solid rgba(103, 232, 249, 0.65);
+  color: #cffafe;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.gem-shards-pill b { color: #fde047; }
+
+.gem-dismantle-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  margin-bottom: 7px;
+}
+.gem-action-btn {
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-dim);
+  background: rgba(24, 32, 48, 0.95);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: filter 0.12s ease, border-color 0.12s ease;
+}
+.gem-action-btn:hover:not(:disabled) { filter: brightness(1.15); border-color: var(--border-gold); }
+.gem-action-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.gem-action-btn.dismantle {
+  border-color: rgba(248, 113, 113, 0.6);
+  background: rgba(68, 22, 28, 0.85);
+  color: #fecaca;
+}
+.gem-action-btn.dismantle.active {
+  border-color: #fb923c;
+  background: rgba(92, 40, 14, 0.92);
+  color: #ffedd5;
+}
+.gem-action-btn.dismantle.confirm {
+  border-color: #f87171;
+  background: linear-gradient(135deg, rgba(153, 27, 27, 0.95), rgba(220, 38, 38, 0.9));
+  color: #fff;
+  box-shadow: 0 0 10px rgba(248, 113, 113, 0.35);
+}
+.gem-action-btn.subtle { background: transparent; color: #94a3b8; }
+
+.forge-filter-tabs {
+  margin-bottom: 7px;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+.forge-filter-tabs .filter-tab { flex: 0 0 auto; font-size: 10px; padding: 3px 8px; }
+
+.skill-card, .summon-card { background: var(--bg-slot); border: 1px solid var(--border-dim); border-radius: 9px; padding: 9px; }
 .skill-card.selected, .summon-card.owned { border-color: var(--border-gold); }
 .summon-card.locked { opacity: 0.65; }
 .skill-card-head, .sc-head { display: flex; align-items: center; gap: 9px; margin-bottom: 4px; }
-.skill-card-head .item-icon, .sc-head .item-icon { width: 30px; height: 30px; }
-.skill-card-name, .sc-name { font-size: 13px; font-weight: 700; color: #f8e5ac; }
-.skill-card-meta, .sc-race { font-size: 10.5px; color: var(--text-muted); }
+.skill-card-head .item-icon, .sc-head .item-icon { width: 30px; height: 30px; flex-shrink: 0; }
+.skill-card-name, .sc-name { font-size: 12.5px; font-weight: 700; color: #f8e5ac; }
+.skill-card-meta, .sc-race { font-size: 10px; color: var(--text-muted); }
+.skill-card-desc { font-size: 10.5px; color: #cbd5e1; margin: 3px 0; line-height: 1.3; }
 .sc-stats { display: flex; gap: 8px; font-size: 11px; flex-wrap: wrap; margin: 5px 0; }
 .sc-slots, .socket-row { display: flex; gap: 5px; flex-wrap: wrap; }
 .gem-socket { padding: 3px 8px; border-radius: 6px; border: 1px solid var(--rarity-gem); background: rgba(20,62,58,0.7); color: #99f6e4; font-size: 10.5px; cursor: pointer; }
+.gem-socket.mastery { background: rgba(46, 32, 68, 0.85); color: #f5d0fe; }
+.gem-socket.perfect { background: rgba(74, 48, 12, 0.9); color: #fef08a; box-shadow: 0 0 8px rgba(250, 204, 21, 0.28); }
 .gem-socket.empty { border-style: dashed; border-color: #64748b; background: transparent; color: #94a3b8; }
-.gem-stash-item { display: flex; justify-content: space-between; align-items: center; padding: 7px 9px; border-radius: 8px; background: var(--bg-slot); border: 1px solid var(--border-dim); margin-bottom: 6px; cursor: pointer; }
+
+.gem-stash-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--bg-slot);
+  border: 1px solid var(--border-dim);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.gem-stash-item:hover { border-color: #64748b; }
+.gem-stash-item.is-mastery { border-color: rgba(192, 132, 252, 0.45); background: rgba(24, 18, 38, 0.92); }
+.gem-stash-item.is-perfect { border-color: rgba(250, 204, 21, 0.72); background: linear-gradient(135deg, rgba(46, 34, 12, 0.92), rgba(20, 22, 36, 0.94)); }
+.gem-stash-item.is-selected { border-color: #f87171 !important; background: rgba(68, 22, 26, 0.88) !important; }
+.gem-chk { width: 17px; height: 17px; accent-color: #ef4444; cursor: pointer; flex-shrink: 0; }
+.gem-stash-info { flex: 1; min-width: 0; }
+.gem-stash-name { font-size: 11.5px; font-weight: 700; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.gem-stash-desc { font-size: 10px; color: #a6b0c4; line-height: 1.28; margin-top: 1px; }
+.gem-stash-cta {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #e2e8f0;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.gem-stash-cta.dis { color: #fca5a5; }
+.gem-tier-pill {
+  font-size: 8.5px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+}
+.gem-tier-pill.mastery { background: rgba(126, 34, 206, 0.35); color: #e9d5ff; border-color: #c084fc; }
+.gem-tier-pill.perfect { background: rgba(161, 98, 7, 0.55); color: #fef08a; border-color: #facc15; }
+.gem-shard-val { font-size: 9px; color: #67e8f9; font-weight: 700; }
+.gem-forge-btn {
+  padding: 6px 9px;
+  border-radius: 7px;
+  font-size: 10.5px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid;
+}
+.gem-forge-btn.ready {
+  background: linear-gradient(135deg, rgba(14, 116, 144, 0.95), rgba(20, 184, 166, 0.88));
+  border-color: #5eead4;
+  color: #ecfeff;
+}
+.gem-forge-btn.ready:hover { filter: brightness(1.15); }
+.gem-forge-btn.locked {
+  background: rgba(15, 23, 42, 0.7);
+  border-color: rgba(100, 116, 139, 0.45);
+  color: #64748b;
+  cursor: not-allowed;
+}
+.gems-empty-note { color: #94a3b8; font-size: 11px; padding: 14px 10px; text-align: center; line-height: 1.45; }
+
+/* Mobile & Landscape Compact Gems Modal */
+@media (max-height: 580px), (max-width: 900px), (pointer: coarse) {
+  .modal-window.gems-modal {
+    width: 98vw;
+    height: 95vh;
+    max-height: 95vh;
+    border-radius: 10px;
+  }
+  .modal-window.gems-modal .modal-header { padding: 7px 11px; }
+  .modal-window.gems-modal .modal-title { font-size: 13px; }
+  .modal-window.gems-modal .modal-subtitle { font-size: 9px; }
+  .modal-window.gems-modal .modal-body { padding: 6px 8px 8px; gap: 5px; }
+  .gems-top-strip { gap: 4px; }
+  .gems-cat-tabs .filter-tab { padding: 3px 7px; font-size: 9.5px; }
+  .gems-ctrl-row .atlas-search-input { padding: 5px 8px; font-size: 10.5px; }
+  .gems-ctrl-row .autolink-btn { padding: 5px 9px; font-size: 10px; }
+  .gems-hotbar .hotbar-chip { min-width: 96px; padding: 3px 6px; font-size: 9.5px; }
+  .gems-layout { gap: 6px; }
+  .gems-pane { padding: 6px; }
+  .gems-pane-head, .gems-stash-title { font-size: 10.5px; margin-bottom: 4px; }
+  .gems-head-sub { display: none; }
+  .gems-rtab { padding: 4px 8px; font-size: 10px; }
+  .gem-shards-pill { padding: 3px 7px; font-size: 9.5px; }
+  .gem-dismantle-bar { gap: 4px; margin-bottom: 5px; }
+  .gem-action-btn { padding: 5px 7px; font-size: 9.5px; }
+  .skill-card { padding: 6px 7px; }
+  .skill-card-name { font-size: 11px; }
+  .skill-card-meta, .skill-card-desc { font-size: 9px; }
+  .gem-stash-item { padding: 5px 7px; gap: 6px; }
+  .gem-stash-name { font-size: 10.5px; }
+  .gem-stash-desc { font-size: 9px; }
+  .gem-chk { width: 20px; height: 20px; }
+  .gem-forge-btn { padding: 5px 7px; font-size: 9.5px; }
+}
+@media (max-width: 560px) and (orientation: portrait) {
+  .gems-layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
 
 .quest-tier-banner {
   background: linear-gradient(135deg, rgba(18, 22, 38, 0.96), rgba(10, 13, 24, 0.96));

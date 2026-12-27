@@ -1,7 +1,14 @@
 import { MAPS, MAP_ORDER, SAGA_INFO, TERRITORIES } from './biomes';
 import { DRAGONS, DRAGON_ORDER, MYTHICAL_GEAR_CATALOG, drawMountedDragon, getDragonStats } from './dragons';
 import { GameEngine, HudSnapshot } from './engine';
-import { CURRENCY_INFO, SUPPORT_GEMS } from './items';
+import {
+  ALL_SUPPORT_GEM_IDS,
+  CURRENCY_INFO,
+  MASTERY_SUPPORT_GEM_IDS,
+  STANDARD_SUPPORT_GEM_IDS,
+  SUPPORT_GEMS,
+  isPerfectGemForSkill
+} from './items';
 import { drawPoEClusterBackdrop, drawPoENodeFrame } from './passiveIcons';
 import {
   CLUSTER_WHEELS,
@@ -55,6 +62,10 @@ export class GameUI {
   selectedSkill: SkillId = 'split_arrow';
   skillCatFilter: 'all' | SkillCategory = 'all';
   skillSearch = '';
+  gemsRightTab: 'stash' | 'forge' = 'stash';
+  forgeFilter: 'match' | 'all' | 'mastery' | 'support' = 'match';
+  dismantleMode = false;
+  selectedStashIndices = new Set<number>();
   invFilter: 'all' | ItemRarity = 'all';
   atlasSagaFilter: 'all' | MapSaga = 'all';
   atlasSearch = '';
@@ -957,7 +968,17 @@ export class GameUI {
     this.engine.keys.clear(); this.engine.mouse.downL = false; this.engine.mouse.downR = false;
     this.selectedCurrency = null; this.uiTooltip.classList.add('hidden');
     const win = this.modalBackdrop.querySelector('.modal-window');
-    if (win) win.classList.toggle('poe-tree-modal', id === 'tree');
+    if (win) {
+      win.classList.toggle('poe-tree-modal', id === 'tree');
+      win.classList.toggle('gems-modal', id === 'gems');
+    }
+    if (id === 'gems') {
+      this.dismantleMode = false;
+      this.selectedStashIndices.clear();
+      if (!this.engine.equippedSkills.includes(this.selectedSkill) && this.engine.equippedSkills[0]) {
+        this.selectedSkill = this.engine.equippedSkills[0];
+      }
+    }
     if (id === 'map') this.atlasSagaFilter = 'all';
     this.modalBackdrop.classList.remove('hidden'); this.renderModal();
   }
@@ -971,7 +992,10 @@ export class GameUI {
     this.activeModal = null; this.selectedCurrency = null; this.engine.paused = false;
     this.engine.keys.clear(); this.engine.mouse.downL = false; this.engine.mouse.downR = false;
     const win = this.modalBackdrop.querySelector('.modal-window');
-    if (win) win.classList.remove('poe-tree-modal');
+    if (win) {
+      win.classList.remove('poe-tree-modal');
+      win.classList.remove('gems-modal');
+    }
     this.tooltip.classList.add('hidden'); this.modalBackdrop.classList.add('hidden');
   }
 
@@ -2682,8 +2706,16 @@ export class GameUI {
   }
 
   private renderGemsModal() {
-    this.modalTitle.textContent = `Skills Grimoire & Support Gems — ${SKILL_ORDER.length} Active + ${SUMMON_ORDER.length} Summons (${SKILL_ORDER.length + SUMMON_ORDER.length} Total)`;
-    this.modalSubtitle.textContent = 'Equip any skill to [LMB / RMB·Q / SHIFT / E / R] • Click a skill, then link Support Gems from the right';
+    this.modalTitle.textContent = `Skills Grimoire & Gems — ${SKILL_ORDER.length} Active + ${SUMMON_ORDER.length} Summons`;
+    this.modalSubtitle.textContent = 'Link gems to skills • Dismantle unequipped gems for Shards • Forge skill-matched Perfection Gems';
+
+    // Keep selected indices valid after any drop/link/dismantle update
+    for (const idx of Array.from(this.selectedStashIndices)) {
+      if (idx < 0 || idx >= this.engine.gemStash.length) this.selectedStashIndices.delete(idx);
+    }
+
+    const topStrip = document.createElement('div');
+    topStrip.className = 'gems-top-strip';
 
     // Category filter bar
     const cats: { id: 'all' | SkillCategory; label: string }[] = [
@@ -2692,12 +2724,12 @@ export class GameUI {
       { id: 'aoe', label: 'AoE' },
       { id: 'positional', label: 'Positional' },
       { id: 'spell', label: 'Spells' },
-      { id: 'area', label: 'Area Zones' },
+      { id: 'area', label: 'Zones' },
       { id: 'support', label: 'Support' },
       { id: 'vaal', label: 'Vaal' }
     ];
     const bar = document.createElement('div');
-    bar.className = 'filter-tabs';
+    bar.className = 'filter-tabs gems-cat-tabs';
     cats.forEach((c) => {
       const b = document.createElement('button');
       b.className = `filter-tab ${this.skillCatFilter === c.id ? 'active' : ''}`;
@@ -2705,49 +2737,59 @@ export class GameUI {
       b.addEventListener('click', () => { this.skillCatFilter = c.id; this.renderModal(); });
       bar.appendChild(b);
     });
-    this.modalBody.appendChild(bar);
+    topStrip.appendChild(bar);
 
     const ctrl = document.createElement('div');
-    ctrl.className = 'atlas-controls';
+    ctrl.className = 'atlas-controls gems-ctrl-row';
     const sInp = document.createElement('input');
     sInp.type = 'text'; sInp.className = 'atlas-search-input';
-    sInp.placeholder = `Search ${SKILL_ORDER.length} active skills (backstab, nova, heal, blizzard, vaal...)`;
+    sInp.placeholder = `Search ${SKILL_ORDER.length} skills (heal, nova, backstab...)`;
     sInp.value = this.skillSearch;
     const autoBtn = document.createElement('button');
     autoBtn.type = 'button';
     autoBtn.className = 'autolink-btn';
-    autoBtn.textContent = '✦ Smart Auto-Link Best Fit';
-    autoBtn.title = 'Automatically links the highest-value Support Gems across your equipped active skills for maximum stats';
+    autoBtn.textContent = '✦ Smart Auto-Link Best';
+    autoBtn.title = 'Pools stash + equipped skill gems, prioritizes Perfection Gems, and fills all 3 sockets per equipped skill';
     autoBtn.addEventListener('click', () => {
+      this.selectedStashIndices.clear();
       this.engine.autoLinkBestGems();
       this.renderModal();
     });
     ctrl.append(sInp, autoBtn);
-    this.modalBody.appendChild(ctrl);
+    topStrip.appendChild(ctrl);
 
     // Current 5-slot hotbar preview strip
     const hotbar = document.createElement('div');
-    hotbar.className = 'hotbar-preview';
+    hotbar.className = 'hotbar-preview gems-hotbar';
     this.engine.equippedSkills.forEach((sid, idx) => {
       const def = SKILLS[sid] ?? SKILLS.split_arrow;
       const slv = this.engine.skillProgress[sid]?.level ?? 1;
+      const slot = this.engine.skillSlots[sid];
+      const linked = slot ? slot.gems.length : 0;
       const chip = document.createElement('div');
-      chip.className = 'hotbar-chip';
+      chip.className = `hotbar-chip ${this.selectedSkill === def.id ? 'selected' : ''}`;
       chip.style.borderColor = def.color;
       chip.style.position = 'relative';
-      chip.innerHTML = `<span class="hc-key">${SKILL_SLOT_KEYS[idx]}</span><span class="hc-ico"></span><span class="hc-name">${def.name}</span><span class="hc-lv">Lv.${slv}</span>`;
+      chip.innerHTML = `<span class="hc-key">${SKILL_SLOT_KEYS[idx]}</span><span class="hc-ico"></span><span class="hc-name">${def.name}</span><span class="hc-lv">${linked}/${def.maxSockets}•L${slv}</span>`;
       chip.querySelector('.hc-ico')!.appendChild(this.iconEl(`skill_${def.id}`));
       chip.addEventListener('click', () => { this.selectedSkill = def.id; this.renderModal(); });
       hotbar.appendChild(chip);
     });
-    this.modalBody.appendChild(hotbar);
+    topStrip.appendChild(hotbar);
+    this.modalBody.appendChild(topStrip);
 
     const layout = document.createElement('div'); layout.className = 'gems-layout';
-    const left = document.createElement('div'); left.className = 'panel-box skills-scroll-box';
-    const right = document.createElement('div'); right.className = 'panel-box';
+    const left = document.createElement('div'); left.className = 'panel-box gems-pane';
+    const leftHead = document.createElement('div'); leftHead.className = 'panel-title gems-pane-head';
+    leftHead.innerHTML = `<span>Active Skills</span><span class="gems-head-sub">Tap to target</span>`;
+    const leftScroll = document.createElement('div'); leftScroll.className = 'gems-scroll-list';
+    left.append(leftHead, leftScroll);
+
+    const right = document.createElement('div'); right.className = 'panel-box gems-pane';
 
     const renderList = () => {
-      left.innerHTML = `<div class="panel-title">Active Skills</div>`;
+      const prevTop = leftScroll.scrollTop;
+      leftScroll.innerHTML = '';
       const q = this.skillSearch.trim().toLowerCase();
       const list = SKILL_ORDER.filter((sid) => {
         const d = SKILLS[sid];
@@ -2758,7 +2800,7 @@ export class GameUI {
         return true;
       });
       if (list.length === 0) {
-        left.innerHTML += `<div style="color:#94a3b8;font-size:12px;padding:18px;text-align:center">No skills match "${this.skillSearch}".</div>`;
+        leftScroll.innerHTML = `<div style="color:#94a3b8;font-size:12px;padding:18px;text-align:center">No skills match "${this.skillSearch}".</div>`;
         return;
       }
       for (const sid of list) {
@@ -2771,8 +2813,8 @@ export class GameUI {
         const pct = isMax ? 100 : Math.min(100, Math.round((prog.kills / Math.max(1, need)) * 100));
         const mults = this.engine.getSkillLevelMultipliers(sid);
         const bonusTxt = prog.level > 1
-          ? `+${Math.round((mults.dmgMult - 1) * 100)}% Pwr • -${Math.round((1 - mults.cdMult) * 100)}% CD • +${Math.round((mults.aoeMult - 1) * 100)}% AoE`
-          : 'Kill enemies with this skill to level up';
+          ? `+${Math.round((mults.dmgMult - 1) * 100)}% Pwr • -${Math.round((1 - mults.cdMult) * 100)}% CD`
+          : 'Kill foes to level';
         const card = document.createElement('div');
         card.className = `skill-card ${this.selectedSkill === sid ? 'selected' : ''}`;
         card.style.borderLeftColor = def.color;
@@ -2780,16 +2822,16 @@ export class GameUI {
         card.innerHTML = `
           <div class="skill-card-head">
             <div class="item-icon"></div>
-            <div style="flex:1">
-              <div class="skill-card-name" style="color:${def.color}">${def.name} <span class="skill-cat-pill">${def.category.toUpperCase()}</span><span class="skill-lv-badge ${isMax ? 'max' : ''}">${isMax ? '★ MAX LV.15' : `LV.${prog.level}/15`}</span></div>
-              <div class="skill-card-meta">${def.isVaal ? '100 Vaal Souls' : `${def.manaCost} MP`} • ${def.baseCooldown}s CD • ${slot.gems.length}/${def.maxSockets} gems${eqIdx >= 0 ? ` • <b style="color:#6ee7b7">[${SKILL_SLOT_KEYS[eqIdx]}]</b>` : ''}</div>
+            <div style="flex:1;min-width:0">
+              <div class="skill-card-name" style="color:${def.color}">${def.name} <span class="skill-cat-pill">${def.category.toUpperCase()}</span><span class="skill-lv-badge ${isMax ? 'max' : ''}">${isMax ? '★ MAX' : `LV.${prog.level}`}</span></div>
+              <div class="skill-card-meta">${def.isVaal ? '100 Souls' : `${def.manaCost} MP`} • ${def.baseCooldown}s CD • ${slot.gems.length}/${def.maxSockets} gems${eqIdx >= 0 ? ` • <b style="color:#6ee7b7">[${SKILL_SLOT_KEYS[eqIdx]}]</b>` : ''}</div>
             </div>
           </div>
           <div class="skill-xp-wrap">
             <div class="skill-xp-bar"><div class="skill-xp-fill ${isMax ? 'max' : ''}" style="width:${pct}%"></div></div>
-            <div class="skill-xp-meta"><span>${isMax ? 'Mastered (Max Level 15)' : `${prog.kills}/${need} kills to Lv.${prog.level + 1}`}</span><span>${bonusTxt}</span></div>
+            <div class="skill-xp-meta"><span>${isMax ? 'Mastered Lv.15' : `${prog.kills}/${need} kills`}</span><span>${bonusTxt}</span></div>
           </div>
-          <div style="font-size:10.5px;color:#cbd5e1;margin:3px 0">${def.description}</div>
+          <div class="skill-card-desc">${def.description}</div>
           <div class="skill-equip-row"></div>
           <div class="socket-row"></div>`;
         card.querySelector('.item-icon')!.appendChild(this.iconEl(`skill_${sid}`));
@@ -2807,33 +2849,288 @@ export class GameUI {
         const sr = card.querySelector('.socket-row')!;
         for (let i = 0; i < def.maxSockets; i++) {
           const g = slot.gems[i], pip = document.createElement('span');
-          if (g) { pip.className = 'gem-socket'; pip.textContent = `${SUPPORT_GEMS[g].shortTag} ✕`; pip.addEventListener('click', (ev) => { ev.stopPropagation(); this.engine.unsocketGem(sid, g); }); }
-          else { pip.className = 'gem-socket empty'; pip.textContent = '+ Socket'; }
+          if (g) {
+            const gd = SUPPORT_GEMS[g];
+            const isPerf = isPerfectGemForSkill(sid, g);
+            pip.className = `gem-socket ${gd.tier === 'mastery' ? 'mastery' : ''} ${isPerf ? 'perfect' : ''}`;
+            pip.style.borderColor = isPerf ? '#facc15' : gd.color;
+            pip.textContent = `${isPerf ? '★ ' : ''}${gd.shortTag} ✕`;
+            pip.addEventListener('click', (ev) => { ev.stopPropagation(); this.engine.unsocketGem(sid, g); });
+          } else {
+            pip.className = 'gem-socket empty';
+            pip.textContent = '+ Socket';
+          }
           sr.appendChild(pip);
         }
         card.addEventListener('click', () => { this.selectedSkill = sid; renderList(); renderRight(); });
-        left.appendChild(card);
+        leftScroll.appendChild(card);
       }
+      leftScroll.scrollTop = prevTop;
     };
 
-    const renderRight = () => {
+    const renderRight = (preserveScroll = false) => {
+      const prevScrollEl = right.querySelector('.gems-scroll-list') as HTMLElement | null;
+      const prevTop = preserveScroll && prevScrollEl ? prevScrollEl.scrollTop : 0;
       const selDef = SKILLS[this.selectedSkill] ?? SKILLS.split_arrow;
-      right.innerHTML = `<div class="panel-title">Gem Stash → <span style="color:${selDef.color}">${selDef.name}</span></div>`;
-      if (this.engine.gemStash.length === 0) {
-        right.innerHTML += `<div style="color:#94a3b8;font-size:11.5px;padding:12px">No unlinked gems in stash. Slay monsters & chests to find more!</div>`;
-        return;
+
+      // Prune stale indices
+      for (const idx of Array.from(this.selectedStashIndices)) {
+        if (idx < 0 || idx >= this.engine.gemStash.length) this.selectedStashIndices.delete(idx);
       }
-      this.engine.gemStash.forEach((gid) => {
-        const g = SUPPORT_GEMS[gid], row = document.createElement('div'); row.className = 'gem-stash-item';
-        row.innerHTML = `<div><div style="color:${g.color};font-weight:700">${g.name} [${g.shortTag}]</div><div style="font-size:10.5px;color:#a6b0c4">${g.description}</div></div><span>LINK →</span>`;
-        row.addEventListener('click', () => this.engine.socketGem(this.selectedSkill, gid));
-        right.appendChild(row);
-      });
+
+      right.innerHTML = '';
+
+      // Header row with Tab switch + live Gem Shards counter
+      const tabHeader = document.createElement('div');
+      tabHeader.className = 'gems-right-header';
+      const tabBtns = document.createElement('div');
+      tabBtns.className = 'gems-right-tabs';
+
+      const stashTab = document.createElement('button');
+      stashTab.type = 'button';
+      stashTab.className = `gems-rtab ${this.gemsRightTab === 'stash' ? 'active' : ''}`;
+      stashTab.textContent = `Gem Stash (${this.engine.gemStash.length})`;
+      stashTab.addEventListener('click', () => { this.gemsRightTab = 'stash'; renderRight(false); });
+
+      const forgeTab = document.createElement('button');
+      forgeTab.type = 'button';
+      forgeTab.className = `gems-rtab forge ${this.gemsRightTab === 'forge' ? 'active' : ''}`;
+      forgeTab.textContent = `✦ Gem Forge`;
+      forgeTab.addEventListener('click', () => { this.gemsRightTab = 'forge'; renderRight(false); });
+
+      tabBtns.append(stashTab, forgeTab);
+
+      const shardPill = document.createElement('div');
+      shardPill.className = 'gem-shards-pill';
+      shardPill.innerHTML = `💎 <b>${this.engine.gemShards}</b> Shards`;
+
+      tabHeader.append(tabBtns, shardPill);
+      right.appendChild(tabHeader);
+
+      if (this.gemsRightTab === 'stash') {
+        // Target skill title + Dismantle toolbar directly above the Gem Stash list
+        const titleBar = document.createElement('div');
+        titleBar.className = 'panel-title gems-stash-title';
+        titleBar.innerHTML = `<span>Gem Stash → <span style="color:${selDef.color}">${selDef.name}</span></span><span class="gems-head-sub">Unequipped only</span>`;
+        right.appendChild(titleBar);
+
+        const selCount = this.selectedStashIndices.size;
+        let selYield = 0;
+        for (const i of this.selectedStashIndices) {
+          const gid = this.engine.gemStash[i];
+          if (gid) selYield += SUPPORT_GEMS[gid]?.dismantleValue ?? 5;
+        }
+
+        const actBar = document.createElement('div');
+        actBar.className = 'gem-dismantle-bar';
+
+        const disBtn = document.createElement('button');
+        disBtn.type = 'button';
+        disBtn.className = `gem-action-btn dismantle ${this.dismantleMode ? 'active' : ''} ${selCount > 0 ? 'confirm' : ''}`;
+        if (selCount > 0) {
+          disBtn.textContent = `♻ Dismantle (${selCount}) → +${selYield}`;
+          disBtn.title = 'Dismantle all selected unequipped gems into Gem Shards (equipped skills are never touched)';
+        } else {
+          disBtn.textContent = this.dismantleMode ? 'Cancel Dismantle' : '♻ Dismantle';
+          disBtn.title = 'Toggle selection mode to dismantle unequipped gems into Gem Shards';
+        }
+        disBtn.disabled = this.engine.gemStash.length === 0 && !this.dismantleMode;
+        disBtn.addEventListener('click', () => {
+          if (selCount > 0) {
+            const toBurn = Array.from(this.selectedStashIndices);
+            this.selectedStashIndices.clear();
+            this.dismantleMode = false;
+            this.engine.dismantleGems(toBurn);
+            return;
+          }
+          this.dismantleMode = !this.dismantleMode;
+          this.selectedStashIndices.clear();
+          renderRight(true);
+        });
+
+        const selAllBtn = document.createElement('button');
+        selAllBtn.type = 'button';
+        selAllBtn.className = 'gem-action-btn';
+        const allSelected = this.engine.gemStash.length > 0 && selCount === this.engine.gemStash.length;
+        selAllBtn.textContent = allSelected ? 'Unselect All' : `Select All (${this.engine.gemStash.length})`;
+        selAllBtn.title = 'Select all unequipped gems in Gem Stash (does NOT select skills or linked gems)';
+        selAllBtn.disabled = this.engine.gemStash.length === 0;
+        selAllBtn.addEventListener('click', () => {
+          if (allSelected) {
+            this.selectedStashIndices.clear();
+          } else {
+            this.dismantleMode = true;
+            this.selectedStashIndices.clear();
+            for (let i = 0; i < this.engine.gemStash.length; i++) this.selectedStashIndices.add(i);
+          }
+          renderRight(true);
+        });
+
+        actBar.append(disBtn, selAllBtn);
+
+        if (selCount > 0) {
+          const clrBtn = document.createElement('button');
+          clrBtn.type = 'button';
+          clrBtn.className = 'gem-action-btn subtle';
+          clrBtn.textContent = 'Clear';
+          clrBtn.addEventListener('click', () => {
+            this.selectedStashIndices.clear();
+            this.dismantleMode = false;
+            renderRight(true);
+          });
+          actBar.appendChild(clrBtn);
+        }
+
+        right.appendChild(actBar);
+
+        const scrollList = document.createElement('div');
+        scrollList.className = 'gems-scroll-list gem-stash-scroll';
+
+        if (this.engine.gemStash.length === 0) {
+          scrollList.innerHTML = `<div class="gems-empty-note">No unequipped gems in stash.<br/>Slay monsters & chests to find more — or open <b>✦ Gem Forge</b> to combine Gem Shards!</div>`;
+          right.appendChild(scrollList);
+          return;
+        }
+
+        // Build sorted view while preserving original stash index for safe dismantle
+        const entries = this.engine.gemStash.map((gid, origIdx) => {
+          const g = SUPPORT_GEMS[gid];
+          const isPerf = isPerfectGemForSkill(this.selectedSkill, gid);
+          const isMaster = g.tier === 'mastery';
+          return { gid, origIdx, g, isPerf, isMaster, rank: isPerf ? 2 : isMaster ? 1 : 0 };
+        });
+        entries.sort((a, b) => b.rank - a.rank || a.origIdx - b.origIdx);
+
+        entries.forEach(({ gid, origIdx, g, isPerf, isMaster }) => {
+          const checked = this.selectedStashIndices.has(origIdx);
+          const row = document.createElement('div');
+          row.className = `gem-stash-item ${isPerf ? 'is-perfect' : isMaster ? 'is-mastery' : ''} ${checked ? 'is-selected' : ''}`;
+
+          const chk = document.createElement('input');
+          chk.type = 'checkbox';
+          chk.className = 'gem-chk';
+          chk.checked = checked;
+          chk.setAttribute('aria-label', `Select ${g.name} for dismantle`);
+          chk.addEventListener('click', (ev) => ev.stopPropagation());
+          chk.addEventListener('change', () => {
+            if (chk.checked) {
+              this.selectedStashIndices.add(origIdx);
+              this.dismantleMode = true;
+            } else {
+              this.selectedStashIndices.delete(origIdx);
+            }
+            renderRight(true);
+          });
+
+          const info = document.createElement('div');
+          info.className = 'gem-stash-info';
+          const badge = isPerf
+            ? `<span class="gem-tier-pill perfect">★ PERFECT</span>`
+            : isMaster
+              ? `<span class="gem-tier-pill mastery">MASTER</span>`
+              : `<span class="gem-tier-pill">+${g.dismantleValue ?? 5}</span>`;
+          const shardHint = isPerf || isMaster ? `<span class="gem-shard-val">+${g.dismantleValue ?? 15}💎</span>` : '';
+          info.innerHTML = `<div class="gem-stash-name" style="color:${g.color}">${g.name} [${g.shortTag}] ${badge} ${shardHint}</div><div class="gem-stash-desc">${g.description}</div>`;
+
+          const rightAct = document.createElement('span');
+          rightAct.className = `gem-stash-cta ${this.dismantleMode ? 'dis' : ''}`;
+          rightAct.textContent = this.dismantleMode
+            ? (checked ? `✓ +${g.dismantleValue ?? 5}💎` : `SELECT`)
+            : 'LINK →';
+
+          row.append(chk, info, rightAct);
+          row.addEventListener('click', () => {
+            if (this.dismantleMode) {
+              if (this.selectedStashIndices.has(origIdx)) this.selectedStashIndices.delete(origIdx);
+              else this.selectedStashIndices.add(origIdx);
+              renderRight(true);
+              return;
+            }
+            this.selectedStashIndices.clear();
+            this.engine.socketGem(this.selectedSkill, gid);
+          });
+          scrollList.appendChild(row);
+        });
+
+        right.appendChild(scrollList);
+        if (preserveScroll) scrollList.scrollTop = prevTop;
+      } else {
+        // ==================== Gem Forge / Combine Tab ====================
+        const titleBar = document.createElement('div');
+        titleBar.className = 'panel-title gems-stash-title';
+        titleBar.innerHTML = `<span>Forge Gems for <span style="color:${selDef.color}">${selDef.name}</span></span><span class="gems-head-sub">Combine Shards</span>`;
+        right.appendChild(titleBar);
+
+        const matchIds = ALL_SUPPORT_GEM_IDS.filter((id) => isPerfectGemForSkill(this.selectedSkill, id));
+        const fBar = document.createElement('div');
+        fBar.className = 'filter-tabs forge-filter-tabs';
+        const fOpts: { id: 'match' | 'all' | 'mastery' | 'support'; label: string }[] = [
+          { id: 'match', label: `★ Match (${matchIds.length})` },
+          { id: 'all', label: `All (${ALL_SUPPORT_GEM_IDS.length})` },
+          { id: 'mastery', label: `Perfection (${MASTERY_SUPPORT_GEM_IDS.length})` },
+          { id: 'support', label: `Support (${STANDARD_SUPPORT_GEM_IDS.length})` }
+        ];
+        fOpts.forEach((f) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = `filter-tab ${this.forgeFilter === f.id ? 'active' : ''}`;
+          b.textContent = f.label;
+          b.addEventListener('click', () => { this.forgeFilter = f.id; renderRight(false); });
+          fBar.appendChild(b);
+        });
+        right.appendChild(fBar);
+
+        const scrollList = document.createElement('div');
+        scrollList.className = 'gems-scroll-list gem-stash-scroll';
+
+        const listIds = this.forgeFilter === 'match'
+          ? matchIds
+          : this.forgeFilter === 'mastery'
+            ? MASTERY_SUPPORT_GEM_IDS
+            : this.forgeFilter === 'support'
+              ? STANDARD_SUPPORT_GEM_IDS
+              : [...ALL_SUPPORT_GEM_IDS].sort((a, b) => Number(isPerfectGemForSkill(this.selectedSkill, b)) - Number(isPerfectGemForSkill(this.selectedSkill, a)));
+
+        listIds.forEach((gid) => {
+          const g = SUPPORT_GEMS[gid];
+          const cost = g.shardCost ?? 15;
+          const canAfford = this.engine.gemShards >= cost;
+          const isPerf = isPerfectGemForSkill(this.selectedSkill, gid);
+          const isMaster = g.tier === 'mastery';
+          const row = document.createElement('div');
+          row.className = `gem-stash-item forge-row ${isPerf ? 'is-perfect' : isMaster ? 'is-mastery' : ''}`;
+
+          const info = document.createElement('div');
+          info.className = 'gem-stash-info';
+          const pill = isPerf
+            ? `<span class="gem-tier-pill perfect">★ PERFECT</span>`
+            : isMaster
+              ? `<span class="gem-tier-pill mastery">MASTER</span>`
+              : `<span class="gem-tier-pill">SUPPORT</span>`;
+          info.innerHTML = `<div class="gem-stash-name" style="color:${g.color}">${g.name} [${g.shortTag}] ${pill}</div><div class="gem-stash-desc">${g.description}</div>`;
+
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `gem-forge-btn ${canAfford ? 'ready' : 'locked'}`;
+          btn.disabled = !canAfford;
+          btn.textContent = `FORGE ${cost}💎`;
+          btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            this.engine.craftGemWithShards(gid);
+          });
+
+          row.append(info, btn);
+          scrollList.appendChild(row);
+        });
+
+        right.appendChild(scrollList);
+        if (preserveScroll) scrollList.scrollTop = prevTop;
+      }
     };
 
     sInp.addEventListener('input', () => { this.skillSearch = sInp.value; renderList(); });
     renderList();
-    renderRight();
+    renderRight(false);
     layout.append(left, right); this.modalBody.appendChild(layout);
   }
 

@@ -151,7 +151,11 @@ export type UltraBossActiveId =
 
 export type SupportGemId =
   | 'gmp' | 'fork' | 'chain' | 'added_fire'
-  | 'hypothermia' | 'life_leech' | 'faster_attacks' | 'conc_area';
+  | 'hypothermia' | 'life_leech' | 'faster_attacks' | 'conc_area'
+  | 'perf_volley' | 'perf_tempest' | 'perf_sanctuary' | 'perf_radiant'
+  | 'perf_aegis' | 'perf_aura' | 'perf_veil' | 'perf_cataclysm'
+  | 'perf_assassin' | 'perf_pyro' | 'perf_glacier' | 'perf_chaos'
+  | 'perf_venom' | 'perf_zone' | 'perf_vaal' | 'perf_omni';
 
 export interface SupportGemDef {
   id: SupportGemId;
@@ -161,6 +165,11 @@ export interface SupportGemDef {
   description: string;
   manaMult: number;
   appliesTo: 'all' | SkillId[];
+  tier?: 'support' | 'mastery';
+  shardCost?: number;
+  dismantleValue?: number;
+  perfectFor?: SkillId[];
+  matchCategories?: SkillCategory[];
 }
 
 export type SkillCategory = 'core' | 'aoe' | 'positional' | 'spell' | 'area' | 'support' | 'vaal';
@@ -815,6 +824,7 @@ export interface SaveData {
   inventory: EquipmentItem[];
   currency: Record<CurrencyType, number>;
   gemStash: SupportGemId[];
+  gemShards?: number;
   skillGems: Record<SkillId, SupportGemId[]>;
   skillProgress?: Partial<Record<SkillId, SkillProgress>>;
   equippedSkills?: SkillId[];
