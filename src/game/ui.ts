@@ -22,7 +22,7 @@ import {
   findShortestPathToNode
 } from './passives';
 import { QUESTS, getQuestTierInfo, getScaledQuest } from './quests';
-import { DEFAULT_EQUIPPED_SKILLS, SKILLS, SKILL_ORDER, SKILL_SLOT_KEYS } from './skills';
+import { DEFAULT_EQUIPPED_SKILLS, SKILLS, SKILL_ORDER, SKILL_SLOT_KEYS, isUsageLeveledSkill } from './skills';
 import { SUMMON_ORDER, SUMMON_SKILLS, getSummonStats } from './summons';
 import { ThreeDragonShopPreview } from './threeDragons';
 import {
@@ -2943,13 +2943,18 @@ export class GameUI {
         const slot = this.engine.skillSlots[sid] ?? { id: sid, cooldown: 0, gems: [] };
         const eqIdx = this.engine.equippedSkills.indexOf(sid);
         const prog = this.engine.skillProgress[sid] ?? { level: 1, kills: 0 };
+        const byUsage = isUsageLeveledSkill(sid);
         const isMax = prog.level >= 100;
-        const need = isMax ? 1 : this.engine.killsNeededForSkillLevel(prog.level);
+        const need = isMax ? 1 : this.engine.progressNeededForSkillLevel(sid, prog.level);
         const pct = isMax ? 100 : Math.min(100, Math.round((prog.kills / Math.max(1, need)) * 100));
         const mults = this.engine.getSkillLevelMultipliers(sid);
         const bonusTxt = prog.level > 1
-          ? `+${Math.round((mults.dmgMult - 1) * 100)}% Pwr • -${Math.round((1 - mults.cdMult) * 100)}% CD`
-          : 'Kill foes to level';
+          ? byUsage
+            ? `+${Math.round((mults.healMult - 1) * 100)}% Eff • +${Math.round((mults.healMult - 1) * 45)}% Dur • -${Math.round((1 - mults.cdMult) * 100)}% CD`
+            : `+${Math.round((mults.dmgMult - 1) * 100)}% Pwr • -${Math.round((1 - mults.cdMult) * 100)}% CD`
+          : byUsage
+            ? 'Use skill to level'
+            : 'Kill foes to level';
         const card = document.createElement('div');
         card.className = `skill-card ${this.selectedSkill === sid ? 'selected' : ''}`;
         card.style.borderLeftColor = def.color;
@@ -2964,7 +2969,7 @@ export class GameUI {
           </div>
           <div class="skill-xp-wrap">
             <div class="skill-xp-bar"><div class="skill-xp-fill ${isMax ? 'max' : ''}" style="width:${pct}%"></div></div>
-            <div class="skill-xp-meta"><span>${isMax ? 'Mastered Lv.100' : `${prog.kills}/${need} kills`}</span><span>${bonusTxt}</span></div>
+            <div class="skill-xp-meta"><span>${isMax ? 'Mastered Lv.100' : `${prog.kills}/${need} ${byUsage ? 'uses' : 'kills'}`}</span><span>${bonusTxt}</span></div>
           </div>
           <div class="skill-card-desc">${def.description}</div>
           <div class="skill-equip-row"></div>

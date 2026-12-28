@@ -1,4 +1,4 @@
-import { CharacterClass, SkillDef, SkillId } from './types';
+import { CharacterClass, SkillDef, SkillId, SkillMechanism } from './types';
 
 export const SKILL_SLOT_KEYS = ['LMB', 'RMB/Q', 'SHIFT', 'E', 'R'];
 
@@ -468,3 +468,45 @@ for (const def of Object.values(SKILLS)) {
 }
 
 export const SKILL_ORDER: SkillId[] = Object.keys(SKILLS);
+
+const USAGE_LEVEL_MECHANISMS = new Set<SkillMechanism>([
+  'support_buff',
+  'support_heal',
+  'support_cleanse',
+  'support_blink',
+  'support_chrono',
+  'sup_burst_heal',
+  'sup_chain_heal',
+  'sup_crit_banner',
+  'sup_speed_hymn',
+  'sup_chorus_aura',
+  'sup_absorb_shield',
+  'sup_reflect_shield',
+  'sup_elem_shield',
+  'sup_bulwark_shield',
+  'sup_truesight_ward',
+  'sup_hazard_ward',
+  'sup_invis_veil',
+  'sup_invis_dome',
+  'sup_aegis_dome',
+  'sup_team_invuln',
+  'vaal_legion'
+]);
+
+const USAGE_LEVEL_ZONES = new Set<NonNullable<SkillDef['zoneKind']>>([
+  'consecrated',
+  'runic',
+  'renewal_lotus',
+  'aegis_dome',
+  'shadow_sanctuary'
+]);
+
+/** Healing, buffs, shields, wards, utility, stealth & sanctuary zones level up by usage (casting), not kills. */
+export function isUsageLeveledSkill(skillIdOrDef: SkillId | SkillDef): boolean {
+  const def = typeof skillIdOrDef === 'string' ? SKILLS[skillIdOrDef] : skillIdOrDef;
+  if (!def) return false;
+  if (def.category === 'support') return true;
+  if (USAGE_LEVEL_MECHANISMS.has(def.mechanism)) return true;
+  if (def.zoneKind && USAGE_LEVEL_ZONES.has(def.zoneKind)) return true;
+  return false;
+}

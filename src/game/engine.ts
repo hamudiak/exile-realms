@@ -58,7 +58,7 @@ import { NetManager } from './net';
 import { VoiceChatManager } from './voice';
 import { PASSIVE_MAP, canAllocateNode } from './passives';
 import { QUESTS, getQuestTierInfo, getScaledQuest } from './quests';
-import { DEFAULT_EQUIPPED_SKILLS, SKILLS, SKILL_ORDER, SKILL_SLOT_KEYS, getDefaultSkillsForClass } from './skills';
+import { DEFAULT_EQUIPPED_SKILLS, SKILLS, SKILL_ORDER, SKILL_SLOT_KEYS, getDefaultSkillsForClass, isUsageLeveledSkill } from './skills';
 import { SkillVfxManager, THEME_PALETTES, resolveSkillTheme } from './skillVfx';
 import { SpriteBank } from './sprites';
 import { SUMMON_DECAY_SEC, SUMMON_ORDER, SUMMON_POST_CD_SEC, SUMMON_SKILLS, getSummonStats } from './summons';
@@ -764,8 +764,8 @@ export class GameEngine {
           this.gainXp(Math.round((xpBase + e.level * 4) * this.world.modifier.xpMult));
           this.vaalSouls = Math.min(100, this.vaalSouls + (isElite || isMini ? 16 : 4) * (1 + this.stats.vaalChargeRate / 100));
           const credit = isUltra ? 25 : isElite ? 12 : isMini ? 6 : e.rarity === 'rare' ? 3 : e.rarity === 'magic' ? 2 : 1;
-          if (this.recentSupportSkillId && this.recentSupportSkillTimer > 0) {
-            this.awardSkillKills(this.recentSupportSkillId, credit);
+          if (this.recentSupportSkillId && this.recentSupportSkillTimer > 0 && !isUsageLeveledSkill(this.recentSupportSkillId)) {
+            this.awardSkillProgress(this.recentSupportSkillId, credit);
           }
         }
 
@@ -3710,6 +3710,17 @@ export class GameEngine {
     return Math.round(8 + Math.pow(Math.max(0, level - 1), 1.55) * 1.4);
   }
 
+  usesNeededForSkillLevel(level: number): number {
+    // Fair cast-based curve for healing, buff, shield, ward & utility skills (4 uses at Lv.1 -> ~226 uses at Lv.99)
+    return Math.max(3, Math.round(4 + Math.pow(Math.max(0, level - 1), 1.32) * 0.52));
+  }
+
+  progressNeededForSkillLevel(skillId: SkillId, level: number): number {
+    return isUsageLeveledSkill(skillId)
+      ? this.usesNeededForSkillLevel(level)
+      : this.killsNeededForSkillLevel(level);
+  }
+
   getSkillLevelMultipliers(skillId: SkillId) {
     const lv = Math.max(1, Math.min(SKILL_MAX_LEVEL, this.skillProgress[skillId]?.level ?? 1));
     const t = (lv - 1) / Math.max(1, SKILL_MAX_LEVEL - 1); // 0..1 across Lv.1..100
@@ -3723,7 +3734,7 @@ export class GameEngine {
     };
   }
 
-  private awardSkillKills(skillId: SkillId, credit: number) {
+  private awardSkillProgress(skillId: SkillId, credit: number) {
     if (!SKILLS[skillId]) return;
     if (!this.skillProgress[skillId]) this.skillProgress[skillId] = { level: 1, kills: 0 };
     const prog = this.skillProgress[skillId];
@@ -3731,7 +3742,7 @@ export class GameEngine {
     prog.kills += credit;
     let leveled = false;
     while (prog.level < SKILL_MAX_LEVEL) {
-      const need = this.killsNeededForSkillLevel(prog.level);
+      const need = this.progressNeededForSkillLevel(skillId, prog.level);
       if (prog.kills < need) break;
       prog.kills -= need;
       prog.level += 1;
@@ -5182,7 +5193,10 @@ export class GameEngine {
     const aspdBuff = (this.hasBuff('haste') ? 0.125 : 0) + (this.hasBuff('fury') ? 0.125 : 0) + (this.hasBuff('chrono') ? 0.175 : 0) + (this.hasBuff('speed_aura') ? 0.2 : 0) + (this.hasBuff('chorus_aura') ? 0.15 : 0);
     const aspd = Math.max(0.58, 1 / (1 + this.stats.attackSpeed / 100 + aspdBuff));
     slot.cooldown = ((skillId === 'split_arrow' || skillId === 'radiant_bolt') ? def.baseCooldown * aspd : def.baseCooldown * cdr) * haste;
-    if (def.category === 'support' || def.mechanism.startsWith('sup_')) {
+    // Healing, buff, shield, ward & utility abilities level up by usage on both PC and mobile!
+    if (isUsageLeveledSkill(skillId)) {
+      this.awardSkillProgress(skillId, 1);
+    } else if (def.category === 'support' || def.mechanism.startsWith('sup_')) {
       this.recentSupportSkillId = skillId;
       this.recentSupportSkillTimer = 12;
     }
@@ -5232,9 +5246,9 @@ export class GameEngine {
     const lifeLeech = Math.max(gb.lifeLeech, this.stats.lifeLeech / 100) + vampBonus;
     const conc = gb.dmgMult;
     const aoeMult = (1 + this.stats.aoeScale / 100) * skLv.aoeMult * gb.aoeMult;
-    const gemDurMult = gb.durMult;
-    const gemHealMult = gb.healMult;
-    const gemShieldMult = gb.shieldMult;
+    const gemDurMult = gb.durMult * (1 + (skLv.healMult - 1) * 0.45);
+    const gemHealMult = gb.healMult * skLv.healMult;
+    const gemShieldMult = gb.shieldMult * skLv.healMult;
     const extraProj = gb.extraProj + Math.floor(this.stats.extraProj);
     const txCur = this.player.x + Math.cos(angle) * Math.min(155, Math.hypot(dx, dy));
     const tyCur = this.player.y + Math.sin(angle) * Math.min(155, Math.hypot(dx, dy));
@@ -6873,11 +6887,11 @@ export class GameEngine {
     const isMini = e.rarity === 'miniboss';
     const isUltra = !!e.isUltraMythical;
 
-    // Kill-based Skill Leveling (Lv.1 → Max Lv.100) — ONLY enemy kills grant skill XP!
+    // Skill Leveling (Lv.1 → Max Lv.100): damage skills level by kills; healing/buff/utility skills level by usage!
     const killCredit = isUltra ? 25 : isElite ? 12 : isMini ? 6 : e.rarity === 'rare' ? 3 : e.rarity === 'magic' ? 2 : 1;
-    if (creditedSkill) this.awardSkillKills(creditedSkill, killCredit);
-    if (this.recentSupportSkillId && this.recentSupportSkillTimer > 0 && this.recentSupportSkillId !== creditedSkill) {
-      this.awardSkillKills(this.recentSupportSkillId, killCredit);
+    if (creditedSkill && !isUsageLeveledSkill(creditedSkill)) this.awardSkillProgress(creditedSkill, killCredit);
+    if (this.recentSupportSkillId && this.recentSupportSkillTimer > 0 && this.recentSupportSkillId !== creditedSkill && !isUsageLeveledSkill(this.recentSupportSkillId)) {
+      this.awardSkillProgress(this.recentSupportSkillId, killCredit);
     }
 
     // Differentiated synced respawn timers: normal/threats 1m (60s), mini-boss 2m (120s), elite boss 5m (300s)
