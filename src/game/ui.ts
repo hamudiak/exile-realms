@@ -5,6 +5,7 @@ import {
   ALL_SUPPORT_GEM_IDS,
   CURRENCY_INFO,
   MASTERY_SUPPORT_GEM_IDS,
+  MYTHICAL_SUPPORT_GEM_IDS,
   STANDARD_SUPPORT_GEM_IDS,
   SUPPORT_GEMS,
   isPerfectGemForSkill
@@ -47,6 +48,7 @@ import {
   SkillId,
   SocialRequest,
   StatusIconInfo,
+  SupportGemId,
   TradeSession,
   VoiceHudSnapshot,
   VoiceMode
@@ -67,7 +69,7 @@ export class GameUI {
   skillCatFilter: 'all' | SkillCategory = 'all';
   skillSearch = '';
   gemsRightTab: 'stash' | 'forge' = 'stash';
-  forgeFilter: 'match' | 'all' | 'mastery' | 'support' = 'match';
+  forgeFilter: 'match' | 'all' | 'mythical' | 'mastery' | 'support' = 'match';
   dismantleMode = false;
   selectedStashIndices = new Set<number>();
   invFilter: 'all' | ItemRarity = 'all';
@@ -1735,7 +1737,7 @@ export class GameUI {
           <div class="gfx-preset-row">
             <button type="button" class="gfx-preset-btn ${s.quality === 'ultra_smooth' ? 'active' : ''}" data-gfx-q="ultra_smooth">
               <span class="gfx-preset-name">Ultra Smooth</span>
-              <span class="gfx-preset-sub">Max 60 FPS • No terrain anims, wind, ripples, fog or bloom</span>
+              <span class="gfx-preset-sub">Max 60 FPS • Low-poly props (all visible on zoom-out), no shadows/IBL/fog/bloom</span>
             </button>
             <button type="button" class="gfx-preset-btn ${s.quality === 'low' ? 'active' : ''}" data-gfx-q="low">
               <span class="gfx-preset-name">Low</span>
@@ -2990,10 +2992,11 @@ export class GameUI {
           const g = slot.gems[i], pip = document.createElement('span');
           if (g) {
             const gd = SUPPORT_GEMS[g];
+            const isMyth = gd.tier === 'mythical';
             const isPerf = isPerfectGemForSkill(sid, g);
-            pip.className = `gem-socket ${gd.tier === 'mastery' ? 'mastery' : ''} ${isPerf ? 'perfect' : ''}`;
-            pip.style.borderColor = isPerf ? '#facc15' : gd.color;
-            pip.textContent = `${isPerf ? '★ ' : ''}${gd.shortTag} ✕`;
+            pip.className = `gem-socket ${isMyth ? 'mythical' : gd.tier === 'mastery' ? 'mastery' : ''} ${isPerf && !isMyth ? 'perfect' : ''}`;
+            pip.style.borderColor = isMyth ? '#ff66e5' : isPerf ? '#facc15' : gd.color;
+            pip.textContent = `${isMyth ? '✧ ' : isPerf ? '★ ' : ''}${gd.shortTag} ✕`;
             pip.addEventListener('click', (ev) => {
               ev.stopPropagation();
               this.gemsLeftScrollTop = leftScroll.scrollTop;
@@ -3148,16 +3151,18 @@ export class GameUI {
         // Build sorted view while preserving original stash index for safe dismantle
         const entries = this.engine.gemStash.map((gid, origIdx) => {
           const g = SUPPORT_GEMS[gid];
+          const isMyth = g.tier === 'mythical';
           const isPerf = isPerfectGemForSkill(this.selectedSkill, gid);
           const isMaster = g.tier === 'mastery';
-          return { gid, origIdx, g, isPerf, isMaster, rank: isPerf ? 2 : isMaster ? 1 : 0 };
+          const rank = isMyth ? (isPerf ? 5 : 4) : isPerf ? 3 : isMaster ? 1 : 0;
+          return { gid, origIdx, g, isMyth, isPerf, isMaster, rank };
         });
         entries.sort((a, b) => b.rank - a.rank || a.origIdx - b.origIdx);
 
-        entries.forEach(({ gid, origIdx, g, isPerf, isMaster }) => {
+        entries.forEach(({ gid, origIdx, g, isMyth, isPerf, isMaster }) => {
           const checked = this.selectedStashIndices.has(origIdx);
           const row = document.createElement('div');
-          row.className = `gem-stash-item ${isPerf ? 'is-perfect' : isMaster ? 'is-mastery' : ''} ${checked ? 'is-selected' : ''}`;
+          row.className = `gem-stash-item ${isMyth ? 'is-mythical' : isPerf ? 'is-perfect' : isMaster ? 'is-mastery' : ''} ${checked ? 'is-selected' : ''}`;
 
           const chk = document.createElement('input');
           chk.type = 'checkbox';
@@ -3177,12 +3182,14 @@ export class GameUI {
 
           const info = document.createElement('div');
           info.className = 'gem-stash-info';
-          const badge = isPerf
-            ? `<span class="gem-tier-pill perfect">★ PERFECT</span>`
-            : isMaster
-              ? `<span class="gem-tier-pill mastery">MASTER</span>`
-              : `<span class="gem-tier-pill">+${g.dismantleValue ?? 5}</span>`;
-          const shardHint = isPerf || isMaster ? `<span class="gem-shard-val">+${g.dismantleValue ?? 15}💎</span>` : '';
+          const badge = isMyth
+            ? `<span class="gem-tier-pill mythical">✧ MYTHICAL${isPerf ? ' ★' : ''}</span>`
+            : isPerf
+              ? `<span class="gem-tier-pill perfect">★ PERFECT</span>`
+              : isMaster
+                ? `<span class="gem-tier-pill mastery">MASTER</span>`
+                : `<span class="gem-tier-pill">+${g.dismantleValue ?? 5}</span>`;
+          const shardHint = isMyth || isPerf || isMaster ? `<span class="gem-shard-val">+${g.dismantleValue ?? 15}💎</span>` : '';
           info.innerHTML = `<div class="gem-stash-name" style="color:${g.color}">${g.name} [${g.shortTag}] ${badge} ${shardHint}</div><div class="gem-stash-desc">${g.description}</div>`;
 
           const rightAct = document.createElement('span');
@@ -3216,19 +3223,22 @@ export class GameUI {
         titleBar.innerHTML = `<span>Forge Gems for <span style="color:${selDef.color}">${selDef.name}</span></span><span class="gems-head-sub">Combine Shards</span>`;
         right.appendChild(titleBar);
 
-        const matchIds = ALL_SUPPORT_GEM_IDS.filter((id) => isPerfectGemForSkill(this.selectedSkill, id));
+        const matchIds = ALL_SUPPORT_GEM_IDS
+          .filter((id) => isPerfectGemForSkill(this.selectedSkill, id))
+          .sort((a, b) => Number(SUPPORT_GEMS[b].tier === 'mythical') - Number(SUPPORT_GEMS[a].tier === 'mythical'));
         const fBar = document.createElement('div');
         fBar.className = 'filter-tabs forge-filter-tabs';
-        const fOpts: { id: 'match' | 'all' | 'mastery' | 'support'; label: string }[] = [
+        const fOpts: { id: 'match' | 'all' | 'mythical' | 'mastery' | 'support'; label: string }[] = [
           { id: 'match', label: `★ Match (${matchIds.length})` },
-          { id: 'all', label: `All (${ALL_SUPPORT_GEM_IDS.length})` },
+          { id: 'mythical', label: `✧ Mythical (${MYTHICAL_SUPPORT_GEM_IDS.length})` },
           { id: 'mastery', label: `Perfection (${MASTERY_SUPPORT_GEM_IDS.length})` },
-          { id: 'support', label: `Support (${STANDARD_SUPPORT_GEM_IDS.length})` }
+          { id: 'support', label: `Support (${STANDARD_SUPPORT_GEM_IDS.length})` },
+          { id: 'all', label: `All (${ALL_SUPPORT_GEM_IDS.length})` }
         ];
         fOpts.forEach((f) => {
           const b = document.createElement('button');
           b.type = 'button';
-          b.className = `filter-tab ${this.forgeFilter === f.id ? 'active' : ''}`;
+          b.className = `filter-tab ${this.forgeFilter === f.id ? 'active' : ''}${f.id === 'mythical' ? ' mythic-tab' : ''}`;
           b.textContent = f.label;
           b.addEventListener('click', () => { this.forgeFilter = f.id; renderRight(false); });
           fBar.appendChild(b);
@@ -3239,35 +3249,45 @@ export class GameUI {
         scrollList.className = 'gems-scroll-list gem-stash-scroll';
         scrollList.addEventListener('scroll', () => { this.gemsRightScrollTop = scrollList.scrollTop; });
 
+        const rankForge = (id: SupportGemId) => {
+          const tier = SUPPORT_GEMS[id].tier;
+          const m = isPerfectGemForSkill(this.selectedSkill, id) ? 1 : 0;
+          return (tier === 'mythical' ? 4 : tier === 'mastery' ? 2 : 0) + m;
+        };
         const listIds = this.forgeFilter === 'match'
           ? matchIds
-          : this.forgeFilter === 'mastery'
-            ? MASTERY_SUPPORT_GEM_IDS
-            : this.forgeFilter === 'support'
-              ? STANDARD_SUPPORT_GEM_IDS
-              : [...ALL_SUPPORT_GEM_IDS].sort((a, b) => Number(isPerfectGemForSkill(this.selectedSkill, b)) - Number(isPerfectGemForSkill(this.selectedSkill, a)));
+          : this.forgeFilter === 'mythical'
+            ? [...MYTHICAL_SUPPORT_GEM_IDS].sort((a, b) => Number(isPerfectGemForSkill(this.selectedSkill, b)) - Number(isPerfectGemForSkill(this.selectedSkill, a)))
+            : this.forgeFilter === 'mastery'
+              ? [...MASTERY_SUPPORT_GEM_IDS].sort((a, b) => Number(isPerfectGemForSkill(this.selectedSkill, b)) - Number(isPerfectGemForSkill(this.selectedSkill, a)))
+              : this.forgeFilter === 'support'
+                ? STANDARD_SUPPORT_GEM_IDS
+                : [...ALL_SUPPORT_GEM_IDS].sort((a, b) => rankForge(b) - rankForge(a));
 
         listIds.forEach((gid) => {
           const g = SUPPORT_GEMS[gid];
           const cost = g.shardCost ?? 15;
           const canAfford = this.engine.gemShards >= cost;
+          const isMyth = g.tier === 'mythical';
           const isPerf = isPerfectGemForSkill(this.selectedSkill, gid);
           const isMaster = g.tier === 'mastery';
           const row = document.createElement('div');
-          row.className = `gem-stash-item forge-row ${isPerf ? 'is-perfect' : isMaster ? 'is-mastery' : ''}`;
+          row.className = `gem-stash-item forge-row ${isMyth ? 'is-mythical' : isPerf ? 'is-perfect' : isMaster ? 'is-mastery' : ''}`;
 
           const info = document.createElement('div');
           info.className = 'gem-stash-info';
-          const pill = isPerf
-            ? `<span class="gem-tier-pill perfect">★ PERFECT</span>`
-            : isMaster
-              ? `<span class="gem-tier-pill mastery">MASTER</span>`
-              : `<span class="gem-tier-pill">SUPPORT</span>`;
+          const pill = isMyth
+            ? `<span class="gem-tier-pill mythical">✧ MYTHICAL${isPerf ? ' ★' : ''}</span>`
+            : isPerf
+              ? `<span class="gem-tier-pill perfect">★ PERFECT</span>`
+              : isMaster
+                ? `<span class="gem-tier-pill mastery">MASTER</span>`
+                : `<span class="gem-tier-pill">SUPPORT</span>`;
           info.innerHTML = `<div class="gem-stash-name" style="color:${g.color}">${g.name} [${g.shortTag}] ${pill}</div><div class="gem-stash-desc">${g.description}</div>`;
 
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.className = `gem-forge-btn ${canAfford ? 'ready' : 'locked'}`;
+          btn.className = `gem-forge-btn ${isMyth ? 'mythical ' : ''}${canAfford ? 'ready' : 'locked'}`;
           btn.disabled = !canAfford;
           btn.textContent = `FORGE ${cost}💎`;
           btn.addEventListener('click', (ev) => {

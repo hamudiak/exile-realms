@@ -377,12 +377,520 @@ export const SUPPORT_GEMS: Record<SupportGemId, SupportGemDef> = {
     tier: 'mastery',
     shardCost: 45,
     dismantleValue: 20
+  },
+
+  // ---- 28 NEW CATEGORY-MATCHED PERFECT / MASTERY GEMS (4 per Group • Forge: 40 Shards • Dismantle: 18) ----
+  // CORE (4)
+  perf_core_pierce: {
+    id: 'perf_core_pierce',
+    name: 'Piercing Talon Perfection',
+    shortTag: 'P·Pierce',
+    color: '#a3e635',
+    description: '★ Core Volley: +2 Proj, +1 Fork, +26% Pwr & -12% CD.',
+    manaMult: 1.1,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['split_arrow', 'rain_of_arrows', 'radiant_bolt', 'sharpshooter_ghost_vis', 'longshot_snipe'],
+    matchCategories: ['core']
+  },
+  perf_core_ricochet: {
+    id: 'perf_core_ricochet',
+    name: 'Chainstorm Core Perfection',
+    shortTag: 'P·Bounce',
+    color: '#60a5fa',
+    description: '★ Core Arc: +3 Chain, +1 Fork, +20% Pwr & applies Shock.',
+    manaMult: 1.1,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['arc_shot', 'split_arrow', 'radiant_bolt', 'chain_plasma', 'ricochet_barrage'],
+    matchCategories: ['core']
+  },
+  perf_core_tempo: {
+    id: 'perf_core_tempo',
+    name: 'Blitz Tempo Perfection',
+    shortTag: 'P·Tempo',
+    color: '#fde047',
+    description: '★ Core Tempo: -28% CD, +22% Pwr & +0.20s Dash iFrames.',
+    manaMult: 1.06,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['whirling_dash', 'split_arrow', 'arc_shot', 'sharpshooter_ghost_vis', 'radiant_bolt'],
+    matchCategories: ['core']
+  },
+  perf_core_breaker: {
+    id: 'perf_core_breaker',
+    name: 'Siege Breaker Perfection',
+    shortTag: 'P·Break',
+    color: '#fb923c',
+    description: '★ Core Heavy: +38% Pwr, +18% AoE & Ignites foes.',
+    manaMult: 1.12,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['forged_furnace_blast', 'rain_of_arrows', 'split_arrow', 'point_blank_blast', 'cursed_cannon_barrage'],
+    matchCategories: ['core']
+  },
+
+  // AOE (4)
+  perf_aoe_tremor: {
+    id: 'perf_aoe_tremor',
+    name: 'Tectonic Tremor Perfection',
+    shortTag: 'P·Quake',
+    color: '#f59e0b',
+    description: '★ AoE Rupture: +36% Pwr, +28% AoE, +15% Dur & -14% CD.',
+    manaMult: 1.12,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['seismic_rupture', 'railmaster_phantom_train', 'meteor_cataclysm', 'supernova_burst', 'volcanic_cataclysm'],
+    matchCategories: ['aoe']
+  },
+  perf_aoe_inferno: {
+    id: 'perf_aoe_inferno',
+    name: 'Hellfire Core Perfection',
+    shortTag: 'P·Inferno',
+    color: '#ff4d1a',
+    description: '★ AoE Inferno: +40% Fire Pwr, Ignite, +20% AoE & -14% CD.',
+    manaMult: 1.14,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['flaming_molten_cleave', 'meteor_cataclysm', 'supernova_burst', 'volcanic_cataclysm', 'crypton_nova', 'cursed_cannon_barrage'],
+    matchCategories: ['aoe']
+  },
+  perf_aoe_siphon: {
+    id: 'perf_aoe_siphon',
+    name: 'Carnage Siphon Perfection',
+    shortTag: 'P·Reave',
+    color: '#fb7185',
+    description: '★ AoE Blood: +34% Pwr, +10% Leech, +20% AoE & -16% CD.',
+    manaMult: 1.12,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['blood_maelstrom', 'void_singularity', 'plague_eruption', 'dusk_harmonic_convergence', 'blood_siphon_tendrils'],
+    matchCategories: ['aoe']
+  },
+  perf_aoe_shatter: {
+    id: 'perf_aoe_shatter',
+    name: 'Rime Shatter Perfection',
+    shortTag: 'P·Rime',
+    color: '#7dd3fc',
+    description: '★ AoE Frost/Storm: +36% Cold Pwr, Deep Chill, +22% AoE/Dur & -16% CD.',
+    manaMult: 1.12,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['glacial_nova', 'lightning_tempest_ring', 'cold_crystal_barricade', 'dusk_harmonic_convergence'],
+    matchCategories: ['aoe']
+  },
+
+  // POSITIONAL (4)
+  perf_pos_ambush: {
+    id: 'perf_pos_ambush',
+    name: 'Nightblade Ambush Perfection',
+    shortTag: 'P·Ambush',
+    color: '#d946ef',
+    description: '★ Positional Strike: +44% Pwr, +0.30s iFrames, -20% CD & +6% Leech.',
+    manaMult: 1.1,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['phantom_backstab', 'executioners_lunge', 'sharpshooter_ghost_vis', 'abyssal_wing_slash'],
+    matchCategories: ['positional']
+  },
+  perf_pos_sniper: {
+    id: 'perf_pos_sniper',
+    name: 'Deadeye Caliber Perfection',
+    shortTag: 'P·Snipe',
+    color: '#facc15',
+    description: '★ Positional Shot: +42% Pwr, +2 Proj, +1 Fork & -15% CD.',
+    manaMult: 1.12,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['longshot_snipe', 'point_blank_blast', 'ricochet_barrage', 'sharpshooter_ghost_vis'],
+    matchCategories: ['positional']
+  },
+  perf_pos_rail: {
+    id: 'perf_pos_rail',
+    name: 'Iron Railgun Perfection',
+    shortTag: 'P·Rail',
+    color: '#38bdf8',
+    description: '★ Positional Pierce: +38% Pwr, +3 Chain, Shock & -16% CD.',
+    manaMult: 1.1,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['vanguard_impale', 'ricochet_barrage', 'longshot_snipe', 'railmaster_phantom_train'],
+    matchCategories: ['positional']
+  },
+  perf_pos_duelist: {
+    id: 'perf_pos_duelist',
+    name: 'Dusk Duelist Perfection',
+    shortTag: 'P·Duel',
+    color: '#f472b6',
+    description: '★ Positional Flow: +36% Pwr, +8% Leech, -22% CD & +16% AoE.',
+    manaMult: 1.08,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['flank_crescent', 'orbital_glaives', 'executioners_lunge', 'abyssal_wing_slash', 'flaming_molten_cleave'],
+    matchCategories: ['positional']
+  },
+
+  // SPELL (4)
+  perf_spell_barrage: {
+    id: 'perf_spell_barrage',
+    name: 'Arcane Barrage Perfection',
+    shortTag: 'P·Barrage',
+    color: '#a78bfa',
+    description: '★ Spell Volley: +3 Proj, +1 Fork, +26% Pwr & -16% CD.',
+    manaMult: 1.14,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['arcane_missiles', 'fireball_barrage', 'frostbolt_volley', 'starfall_shards', 'venom_spires'],
+    matchCategories: ['spell']
+  },
+  perf_spell_conduit: {
+    id: 'perf_spell_conduit',
+    name: 'Overloaded Conduit Perfection',
+    shortTag: 'P·Volt',
+    color: '#22d3ee',
+    description: '★ Spell Arc: +36% Pwr, +3 Chain, Shock & -20% CD.',
+    manaMult: 1.1,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['chain_plasma', 'forged_furnace_blast', 'dusk_harmonic_convergence', 'arcane_missiles'],
+    matchCategories: ['spell']
+  },
+  perf_spell_leech: {
+    id: 'perf_spell_leech',
+    name: 'Crimson Channel Perfection',
+    shortTag: 'P·Siphon',
+    color: '#f43f5e',
+    description: '★ Spell Drain: +36% Pwr, +12% Leech, +18% AoE & -16% CD.',
+    manaMult: 1.1,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['soul_drain_beam', 'blood_siphon_tendrils', 'chaos_bolt', 'dusk_harmonic_convergence'],
+    matchCategories: ['spell']
+  },
+  perf_spell_eclipse: {
+    id: 'perf_spell_eclipse',
+    name: 'Blight Eclipse Perfection',
+    shortTag: 'P·Blight',
+    color: '#4ade80',
+    description: '★ Spell Affliction: +38% Pwr, Poison, Chill & +22% AoE/Dur.',
+    manaMult: 1.12,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['venom_spires', 'bane_venom_brood', 'chaos_bolt', 'frostbolt_volley', 'starfall_shards'],
+    matchCategories: ['spell']
+  },
+
+  // AREA (4)
+  perf_area_domain: {
+    id: 'perf_area_domain',
+    name: 'Expanded Domain Perfection',
+    shortTag: 'P·Expand',
+    color: '#2dd4bf',
+    description: '★ Area Domain: +38% AoE, +36% Dur, +20% Pwr/Heal & -14% CD.',
+    manaMult: 1.1,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['consecrated_ground', 'sanctum_rune_circle', 'abyssal_vortex', 'blizzard_zone', 'magma_fissure'],
+    matchCategories: ['area']
+  },
+  perf_area_tempest: {
+    id: 'perf_area_tempest',
+    name: 'Stormfield Conduit Perfection',
+    shortTag: 'P·Field',
+    color: '#38bdf8',
+    description: '★ Area Storm: +34% Pwr, Shock, +2 Chain, +30% Dur & -18% CD.',
+    manaMult: 1.1,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['storm_totem_field', 'electrode_storm_cloud', 'abyssal_vortex', 'blizzard_zone'],
+    matchCategories: ['area']
+  },
+  perf_area_plague: {
+    id: 'perf_area_plague',
+    name: 'Rotbloom Domain Perfection',
+    shortTag: 'P·Rot',
+    color: '#84cc16',
+    description: '★ Area Plague: +36% Pwr, Poison, +32% Dur, +26% AoE & -16% CD.',
+    manaMult: 1.1,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['toxic_miasma', 'thorn_bramble_patch', 'bane_venom_brood', 'magma_fissure'],
+    matchCategories: ['area']
+  },
+  perf_area_bastion: {
+    id: 'perf_area_bastion',
+    name: 'Sanctified Bastion Perfection',
+    shortTag: 'P·Bastion',
+    color: '#5eead4',
+    description: '★ Area Ward: +34% Heal/Shield, +35% Dur, +24% AoE, -20% CD & Cleanse Poison.',
+    manaMult: 1.08,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['cold_crystal_barricade', 'aegis_dome', 'bloom_of_renewal', 'shadow_sanctuary', 'consecrated_ground', 'sanctum_rune_circle'],
+    matchCategories: ['area']
+  },
+
+  // SUPPORT (4)
+  perf_sup_grace: {
+    id: 'perf_sup_grace',
+    name: 'Overflowing Grace Perfection',
+    shortTag: 'P·Grace',
+    color: '#4ade80',
+    description: '★ Support Heal: +46% Heal, +24% Shield, +25% Dur, -22% CD & Cleanse Poison.',
+    manaMult: 1.06,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['sanctuary_heal', 'healing_wave', 'soul_mend_chain', 'bloom_of_renewal', 'phoenix_rebirth'],
+    matchCategories: ['support']
+  },
+  perf_sup_citadel: {
+    id: 'perf_sup_citadel',
+    name: 'Aegis Citadel Perfection',
+    shortTag: 'P·Citadel',
+    color: '#06b6d4',
+    description: '★ Support Shield: +45% Shield, +35% Dur, +20% AoE & -26% CD.',
+    manaMult: 1.06,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['kinetic_barrier', 'thorn_aegis_shield', 'elemental_ward_shield', 'sacred_bulwark_shield', 'divine_aegis', 'immortal_sanctum', 'aegis_dome'],
+    matchCategories: ['support']
+  },
+  perf_sup_anthem: {
+    id: 'perf_sup_anthem',
+    name: 'Warlord Anthem Perfection',
+    shortTag: 'P·Anthem',
+    color: '#f9a8d4',
+    description: '★ Support Aura: +40% Dur, +25% Heal/Shield, +20% AoE & -26% CD.',
+    manaMult: 1.06,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['banner_of_precision', 'zephyr_hymn', 'celestial_chorus', 'battle_cry_fury', 'arcane_clarity', 'time_dilation', 'vampiric_pact', 'draconic_roar'],
+    matchCategories: ['support']
+  },
+  perf_sup_eclipse: {
+    id: 'perf_sup_eclipse',
+    name: 'Umbral Covenant Perfection',
+    shortTag: 'P·Covenant',
+    color: '#cbd5e1',
+    description: '★ Support Ward/Veil: +32% Dur/AoE, -28% CD, +0.35s iFrames & Cleanse Poison.',
+    manaMult: 1.05,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['phantom_veil', 'shadow_sanctuary', 'blink_step', 'purify_cleanse', 'truesight_ward', 'sanctuary_tether'],
+    matchCategories: ['support']
+  },
+
+  // VAAL (4)
+  perf_vaal_harvest: {
+    id: 'perf_vaal_harvest',
+    name: 'Soul Harvest Perfection',
+    shortTag: 'P·Harvest',
+    color: '#fb7185',
+    description: '★ Vaal Soul: -30% Soul Cost, +38% Pwr, +22% AoE & +8% Leech.',
+    manaMult: 1.0,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['vaal_tempest', 'vaal_supernova', 'vaal_frost_epoch', 'vaal_blood_eclipse', 'vaal_legion_call'],
+    matchCategories: ['vaal']
+  },
+  perf_vaal_cataclysm: {
+    id: 'perf_vaal_cataclysm',
+    name: 'Apocalypse Seal Perfection',
+    shortTag: 'P·Seal',
+    color: '#f97316',
+    description: '★ Vaal Burst: +52% Pwr, +34% AoE, Ignite & Shock.',
+    manaMult: 1.0,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['vaal_supernova', 'vaal_tempest', 'vaal_blood_eclipse'],
+    matchCategories: ['vaal']
+  },
+  perf_vaal_epoch: {
+    id: 'perf_vaal_epoch',
+    name: 'Timeless Epoch Perfection',
+    shortTag: 'P·Epoch',
+    color: '#67e8f9',
+    description: '★ Vaal Duration: +46% Dur, +36% Pwr, +26% AoE & Deep Chill.',
+    manaMult: 1.0,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['vaal_frost_epoch', 'vaal_legion_call', 'vaal_tempest'],
+    matchCategories: ['vaal']
+  },
+  perf_vaal_ascend: {
+    id: 'perf_vaal_ascend',
+    name: 'Avatar Ascension Perfection',
+    shortTag: 'P·Avatar',
+    color: '#fde047',
+    description: '★ Vaal Sustain: +44% Pwr, +36% Heal/Shield, +12% Leech & -20% Soul Cost.',
+    manaMult: 1.0,
+    appliesTo: 'all',
+    tier: 'mastery',
+    shardCost: 40,
+    dismantleValue: 18,
+    perfectFor: ['vaal_legion_call', 'vaal_blood_eclipse', 'vaal_supernova', 'vaal_frost_epoch', 'vaal_tempest'],
+    matchCategories: ['vaal']
+  },
+
+  // ---- 7 OP MYTHICAL GEMS (1 per Group • Un-Nerfed • Forge: 250–350 Shards • Dismantle: 100–140) ----
+  myth_core_eclipse: {
+    id: 'myth_core_eclipse',
+    name: 'Eclipse Overdrive',
+    shortTag: 'M·Eclipse',
+    color: '#ff9d2e',
+    description: '✧ MYTHICAL CORE: +85% Pwr, +4 Proj, +3 Chain, +2 Fork, -32% CD, Tri-Element & refunds 25% Mana on cast!',
+    manaMult: 0.9,
+    appliesTo: 'all',
+    tier: 'mythical',
+    shardCost: 250,
+    dismantleValue: 100,
+    perfectFor: ['split_arrow', 'arc_shot', 'whirling_dash', 'rain_of_arrows', 'radiant_bolt', 'sharpshooter_ghost_vis', 'forged_furnace_blast'],
+    matchCategories: ['core']
+  },
+  myth_aoe_supernova: {
+    id: 'myth_aoe_supernova',
+    name: 'Worldbreaker Singularity',
+    shortTag: 'M·Nova',
+    color: '#ff3b5c',
+    description: '✧ MYTHICAL AOE: +110% Pwr, +48% AoE, -28% CD, +12% Leech, Tri-Element & spawns a delayed Meteor Echo Blast!',
+    manaMult: 0.92,
+    appliesTo: 'all',
+    tier: 'mythical',
+    shardCost: 280,
+    dismantleValue: 112,
+    perfectFor: ['meteor_cataclysm', 'glacial_nova', 'blood_maelstrom', 'supernova_burst', 'seismic_rupture', 'void_singularity', 'lightning_tempest_ring', 'plague_eruption', 'volcanic_cataclysm', 'crypton_nova', 'railmaster_phantom_train', 'flaming_molten_cleave', 'cursed_cannon_barrage', 'dusk_harmonic_convergence'],
+    matchCategories: ['aoe']
+  },
+  myth_pos_phantom: {
+    id: 'myth_pos_phantom',
+    name: 'Dimensional Reaper',
+    shortTag: 'M·Reap',
+    color: '#e879f9',
+    description: '✧ MYTHICAL POSITIONAL: +105% Pwr, +3 Proj, +2 Fork, +3 Chain, -34% CD, +14% Leech, +0.55s iFrames & Ghost Phase!',
+    manaMult: 0.9,
+    appliesTo: 'all',
+    tier: 'mythical',
+    shardCost: 260,
+    dismantleValue: 104,
+    perfectFor: ['phantom_backstab', 'longshot_snipe', 'point_blank_blast', 'flank_crescent', 'executioners_lunge', 'orbital_glaives', 'ricochet_barrage', 'vanguard_impale', 'abyssal_wing_slash', 'sharpshooter_ghost_vis'],
+    matchCategories: ['positional']
+  },
+  myth_spell_archmage: {
+    id: 'myth_spell_archmage',
+    name: 'Archmage Convergence',
+    shortTag: 'M·Arch',
+    color: '#38f5ff',
+    description: '✧ MYTHICAL SPELL: +100% Pwr, +3 Proj, +4 Chain, +2 Fork, -32% CD, Quad-Element, +10% Leech & refunds 35% Mana!',
+    manaMult: 0.85,
+    appliesTo: 'all',
+    tier: 'mythical',
+    shardCost: 280,
+    dismantleValue: 112,
+    perfectFor: ['fireball_barrage', 'frostbolt_volley', 'arcane_missiles', 'chaos_bolt', 'chain_plasma', 'soul_drain_beam', 'starfall_shards', 'venom_spires', 'blood_siphon_tendrils', 'bane_venom_brood', 'dusk_harmonic_convergence', 'forged_furnace_blast'],
+    matchCategories: ['spell']
+  },
+  myth_area_genesis: {
+    id: 'myth_area_genesis',
+    name: 'Sanctum of Genesis',
+    shortTag: 'M·Genesis',
+    color: '#34f5b5',
+    description: '✧ MYTHICAL AREA: +80% Pwr & Heal/Shield, +55% AoE, +75% Dur, -32% CD, Cleanse All & Echo Sanctum Blast!',
+    manaMult: 0.9,
+    appliesTo: 'all',
+    tier: 'mythical',
+    shardCost: 270,
+    dismantleValue: 108,
+    perfectFor: ['consecrated_ground', 'blizzard_zone', 'magma_fissure', 'toxic_miasma', 'storm_totem_field', 'abyssal_vortex', 'thorn_bramble_patch', 'sanctum_rune_circle', 'electrode_storm_cloud', 'cold_crystal_barricade', 'bloom_of_renewal', 'aegis_dome', 'shadow_sanctuary'],
+    matchCategories: ['area']
+  },
+  myth_support_seraph: {
+    id: 'myth_support_seraph',
+    name: 'Seraphim Apotheosis',
+    shortTag: 'M·Seraph',
+    color: '#fff176',
+    description: '✧ MYTHICAL SUPPORT: +110% Heal & Shield, +70% Dur, +45% AoE, -38% CD, Cleanse All, Haste & 1.4s Divine Halo!',
+    manaMult: 0.88,
+    appliesTo: 'all',
+    tier: 'mythical',
+    shardCost: 280,
+    dismantleValue: 112,
+    perfectFor: ['divine_aegis', 'healing_wave', 'purify_cleanse', 'battle_cry_fury', 'arcane_clarity', 'blink_step', 'time_dilation', 'vampiric_pact', 'sanctuary_heal', 'bloom_of_renewal', 'soul_mend_chain', 'aegis_dome', 'banner_of_precision', 'zephyr_hymn', 'celestial_chorus', 'kinetic_barrier', 'thorn_aegis_shield', 'elemental_ward_shield', 'sacred_bulwark_shield', 'truesight_ward', 'sanctuary_tether', 'phantom_veil', 'shadow_sanctuary', 'immortal_sanctum', 'draconic_roar', 'phoenix_rebirth'],
+    matchCategories: ['support']
+  },
+  myth_vaal_sovereign: {
+    id: 'myth_vaal_sovereign',
+    name: 'Sovereign of Eternity',
+    shortTag: 'M·Sovrgn',
+    color: '#ff66e5',
+    description: '✧ MYTHICAL VAAL: +135% Pwr, +60% AoE, +75% Dur, -42% Souls, +15% Leech, 1.2s Divine Halo & cuts ALL skill CDs by 50%!',
+    manaMult: 0.85,
+    appliesTo: 'all',
+    tier: 'mythical',
+    shardCost: 350,
+    dismantleValue: 140,
+    perfectFor: ['vaal_tempest', 'vaal_supernova', 'vaal_frost_epoch', 'vaal_blood_eclipse', 'vaal_legion_call'],
+    matchCategories: ['vaal']
   }
 };
 
 export const ALL_SUPPORT_GEM_IDS: SupportGemId[] = Object.keys(SUPPORT_GEMS) as SupportGemId[];
-export const STANDARD_SUPPORT_GEM_IDS: SupportGemId[] = ALL_SUPPORT_GEM_IDS.filter((id) => SUPPORT_GEMS[id].tier !== 'mastery');
+export const STANDARD_SUPPORT_GEM_IDS: SupportGemId[] = ALL_SUPPORT_GEM_IDS.filter((id) => SUPPORT_GEMS[id].tier !== 'mastery' && SUPPORT_GEMS[id].tier !== 'mythical');
 export const MASTERY_SUPPORT_GEM_IDS: SupportGemId[] = ALL_SUPPORT_GEM_IDS.filter((id) => SUPPORT_GEMS[id].tier === 'mastery');
+export const MYTHICAL_SUPPORT_GEM_IDS: SupportGemId[] = ALL_SUPPORT_GEM_IDS.filter((id) => SUPPORT_GEMS[id].tier === 'mythical');
 
 export function gemAppliesToSkill(gem: SupportGemDef | undefined, skillId: SkillId): boolean {
   if (!gem) return false;
@@ -396,7 +904,10 @@ export function isPerfectGemForSkill(skillId: SkillId, gemId: SupportGemId): boo
 }
 
 export function rollDropGemId(isBossOrChest: boolean): SupportGemId {
-  const masteryChance = isBossOrChest ? 0.32 : 0.14;
+  if (isBossOrChest && Math.random() < 0.008) {
+    return MYTHICAL_SUPPORT_GEM_IDS[Math.floor(Math.random() * MYTHICAL_SUPPORT_GEM_IDS.length)];
+  }
+  const masteryChance = isBossOrChest ? 0.34 : 0.16;
   if (Math.random() < masteryChance) {
     return MASTERY_SUPPORT_GEM_IDS[Math.floor(Math.random() * MASTERY_SUPPORT_GEM_IDS.length)];
   }
@@ -434,12 +945,56 @@ const GEM_PROJ_VISUALS: Record<SupportGemId, GemProjectileVisual> = {
   perf_veil:      { gemStyle: 'shadow',       color: '#cbd5e1', core: '#f8fafc', accent: '#64748b' },
   perf_zone:      { gemStyle: 'prism',        color: '#2dd4bf', core: '#ccfbf1', accent: '#0d9488' },
   perf_vaal:      { gemStyle: 'solar_flame',  color: '#fb7185', core: '#fef08a', accent: '#dc2626' },
-  perf_omni:      { gemStyle: 'omni',         color: '#facc15', core: '#ffffff', accent: '#38bdf8' }
+  perf_omni:      { gemStyle: 'omni',         color: '#facc15', core: '#ffffff', accent: '#38bdf8' },
+  perf_core_pierce:    { gemStyle: 'gale',         color: '#a3e635', core: '#f7fee7', accent: '#4d7c0f' },
+  perf_core_ricochet:  { gemStyle: 'spark_arc',    color: '#60a5fa', core: '#eff6ff', accent: '#2563eb' },
+  perf_core_tempo:     { gemStyle: 'sparkle_gold', color: '#fde047', core: '#fefce8', accent: '#eab308' },
+  perf_core_breaker:   { gemStyle: 'flame',        color: '#fb923c', core: '#fff7ed', accent: '#c2410c' },
+  perf_aoe_tremor:     { gemStyle: 'magma',        color: '#f59e0b', core: '#fef3c7', accent: '#92400e' },
+  perf_aoe_inferno:    { gemStyle: 'solar_flame',  color: '#ff4d1a', core: '#fffbeb', accent: '#991b1b' },
+  perf_aoe_siphon:     { gemStyle: 'blood',        color: '#fb7185', core: '#ffe4e6', accent: '#881337' },
+  perf_aoe_shatter:    { gemStyle: 'frost_nova',   color: '#7dd3fc', core: '#f0f9ff', accent: '#0369a1' },
+  perf_pos_ambush:     { gemStyle: 'shadow',       color: '#d946ef', core: '#fdf4ff', accent: '#701a75' },
+  perf_pos_sniper:     { gemStyle: 'sparkle_gold', color: '#facc15', core: '#fefce8', accent: '#a16207' },
+  perf_pos_rail:       { gemStyle: 'spark_arc',    color: '#38bdf8', core: '#f0f9ff', accent: '#0284c7' },
+  perf_pos_duelist:    { gemStyle: 'blood',        color: '#f472b6', core: '#fdf2f8', accent: '#9d174d' },
+  perf_spell_barrage:  { gemStyle: 'void',         color: '#a78bfa', core: '#f5f3ff', accent: '#5b21b6' },
+  perf_spell_conduit:  { gemStyle: 'spark_arc',    color: '#22d3ee', core: '#ecfeff', accent: '#0e7490' },
+  perf_spell_leech:    { gemStyle: 'blood',        color: '#f43f5e', core: '#ffe4e6', accent: '#9f1239' },
+  perf_spell_eclipse:  { gemStyle: 'poison',       color: '#4ade80', core: '#f0fdf4', accent: '#166534' },
+  perf_area_domain:    { gemStyle: 'prism',        color: '#2dd4bf', core: '#f0fdfa', accent: '#115e59' },
+  perf_area_tempest:   { gemStyle: 'spark_arc',    color: '#38bdf8', core: '#e0f2fe', accent: '#075985' },
+  perf_area_plague:    { gemStyle: 'poison',       color: '#84cc16', core: '#f7fee7', accent: '#3f6212' },
+  perf_area_bastion:   { gemStyle: 'frost',        color: '#5eead4', core: '#f0fdfa', accent: '#0f766e' },
+  perf_sup_grace:      { gemStyle: 'holy',         color: '#4ade80', core: '#f0fdf4', accent: '#fef08a' },
+  perf_sup_citadel:    { gemStyle: 'frost',        color: '#06b6d4', core: '#ecfeff', accent: '#155e75' },
+  perf_sup_anthem:     { gemStyle: 'sparkle_gold', color: '#f9a8d4', core: '#ffffff', accent: '#fde047' },
+  perf_sup_eclipse:    { gemStyle: 'shadow',       color: '#cbd5e1', core: '#f8fafc', accent: '#475569' },
+  perf_vaal_harvest:   { gemStyle: 'blood',        color: '#fb7185', core: '#fef08a', accent: '#881337' },
+  perf_vaal_cataclysm: { gemStyle: 'solar_flame',  color: '#f97316', core: '#fffbeb', accent: '#9a3412' },
+  perf_vaal_epoch:     { gemStyle: 'frost_nova',   color: '#67e8f9', core: '#ffffff', accent: '#0e7490' },
+  perf_vaal_ascend:    { gemStyle: 'holy',         color: '#fde047', core: '#ffffff', accent: '#f59e0b' },
+  myth_core_eclipse:   { gemStyle: 'omni',         color: '#ff9d2e', core: '#ffffff', accent: '#38bdf8' },
+  myth_aoe_supernova:  { gemStyle: 'solar_flame',  color: '#ff3b5c', core: '#fef08a', accent: '#a855f7' },
+  myth_pos_phantom:    { gemStyle: 'void',         color: '#e879f9', core: '#ffffff', accent: '#38bdf8' },
+  myth_spell_archmage: { gemStyle: 'omni',         color: '#38f5ff', core: '#ffffff', accent: '#ff66e5' },
+  myth_area_genesis:   { gemStyle: 'holy',         color: '#34f5b5', core: '#ffffff', accent: '#fde047' },
+  myth_support_seraph: { gemStyle: 'holy',         color: '#fff176', core: '#ffffff', accent: '#38f5ff' },
+  myth_vaal_sovereign: { gemStyle: 'omni',         color: '#ff66e5', core: '#ffffff', accent: '#fde047' }
 };
 
 // Priority picks the most visually expressive linked gem so elemental/mastery styles shine clearly!
 const GEM_STYLE_PRIORITY: SupportGemId[] = [
-  'perf_omni', 'perf_vaal', 'perf_pyro', 'perf_venom', 'perf_tempest', 'perf_glacier',
+  'myth_vaal_sovereign', 'myth_spell_archmage', 'myth_aoe_supernova', 'myth_core_eclipse',
+  'myth_pos_phantom', 'myth_area_genesis', 'myth_support_seraph',
+  'perf_omni', 'perf_vaal_cataclysm', 'perf_vaal_epoch', 'perf_vaal_ascend', 'perf_vaal_harvest', 'perf_vaal',
+  'perf_aoe_inferno', 'perf_aoe_shatter', 'perf_aoe_siphon', 'perf_aoe_tremor',
+  'perf_spell_eclipse', 'perf_spell_conduit', 'perf_spell_leech', 'perf_spell_barrage',
+  'perf_pos_ambush', 'perf_pos_sniper', 'perf_pos_rail', 'perf_pos_duelist',
+  'perf_core_breaker', 'perf_core_ricochet', 'perf_core_pierce', 'perf_core_tempo',
+  'perf_area_plague', 'perf_area_tempest', 'perf_area_bastion', 'perf_area_domain',
+  'perf_sup_grace', 'perf_sup_citadel', 'perf_sup_anthem', 'perf_sup_eclipse',
+  'perf_pyro', 'perf_venom', 'perf_tempest', 'perf_glacier',
   'perf_chaos', 'perf_assassin', 'perf_cataclysm', 'perf_volley', 'perf_radiant', 'perf_sanctuary',
   'perf_aegis', 'perf_aura', 'perf_veil', 'perf_zone',
   'added_fire', 'hypothermia', 'chain', 'life_leech', 'fork', 'conc_area', 'gmp', 'faster_attacks'

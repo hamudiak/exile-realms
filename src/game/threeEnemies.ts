@@ -457,6 +457,8 @@ export class ThreeEnemyRenderer {
 
   applyQuality(cssW: number, cssH: number, budget: QualityBudget) {
     if (!this.renderer) return;
+    const wantEnv = budget.ultraSmooth ? null : this.envTex;
+    if (this.scene.environment !== wantEnv) this.scene.environment = wantEnv;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, budget.pixelRatioCap));
     this.renderer.setSize(Math.max(1, cssW), Math.max(1, cssH), false);
   }
@@ -1090,6 +1092,10 @@ export class ThreeEnemyRenderer {
     const shadowDistLimit = budget?.shadowDistance ?? 380;
     const aoStrength = budget?.aoStrength ?? 1.0;
 
+    const ultraSmooth = Boolean(budget?.ultraSmooth);
+    const wantEnv = ultraSmooth ? null : this.envTex;
+    if (this.scene.environment !== wantEnv) this.scene.environment = wantEnv;
+
     this.sunLight.position.set(
       activeSolar.lightDirX * 320,
       activeSolar.lightDirY * 320,
@@ -1100,15 +1106,17 @@ export class ThreeEnemyRenderer {
     this.hemiLight.intensity = activeSolar.hemiIntensity;
     this.hemiLight.color.setHex(activeSolar.hemiSkyHex);
     this.hemiLight.groundColor.setHex(activeSolar.hemiGroundHex);
-    this.rimLight.intensity = activeSolar.rimIntensity;
+    this.rimLight.intensity = ultraSmooth ? 0 : activeSolar.rimIntensity;
     this.rimLight.color.setHex(activeSolar.rimColorHex);
     this.renderer.toneMappingExposure = activeSolar.exposure;
 
-    if (worldCtx) {
+    if (worldCtx && !ultraSmooth) {
       const flicker = Math.sin(time * 9.5) * 0.14 + Math.cos(time * 15.2) * 0.08;
       this.playerTorchLight.position.set(worldCtx.playerX - camX, -(worldCtx.playerY - camY) + 28, 120);
       this.playerTorchLight.color.setHex(lava ? 0xff8c42 : glacial ? 0x93e5ff : isVoid ? 0xd8b4fe : 0xffd082);
       this.playerTorchLight.intensity = (isVoid ? 1.35 : 0.75) + activeSolar.nightGlowFactor * 2.05 + flicker;
+    } else {
+      this.playerTorchLight.intensity = 0;
     }
 
     // Assign closest/highest-priority visible dynamic world & skill lights to the pooled PointLight bank!
@@ -1148,18 +1156,30 @@ export class ThreeEnemyRenderer {
     for (const r of this.activeIds.values()) this.releaseRig(r);
     this.activeIds.clear();
 
-    const maxRigs = budget?.terrainAnimations === false && mobileMode ? 10 : mobileMode ? 16 : 34;
+    const maxRigs = ultraSmooth ? (mobileMode ? 22 : 36) : mobileMode ? 16 : 36;
     const padX = 76;
     const padY = 96;
+    const cxMid = camX + logicalW * 0.5;
+    const cyMid = camY + logicalH * 0.5;
+    const visEnemies: { e: Enemy; prio: number; d2: number }[] = [];
+    for (const e of enemies) {
+      if (e.dead || e.dormant) continue;
+      if (e.x < camX - padX || e.x > camX + logicalW + padX || e.y < camY - padY || e.y > camY + logicalH + padY) continue;
+      const prio = e.isUltraMythical || e.rarity === 'elite_boss' ? 0 : e.rarity === 'miniboss' ? 1 : 2;
+      const ddx = e.x - cxMid;
+      const ddy = e.y - cyMid;
+      visEnemies.push({ e, prio, d2: ddx * ddx + ddy * ddy });
+    }
+    if (visEnemies.length > maxRigs) {
+      visEnemies.sort((a, b) => a.prio - b.prio || a.d2 - b.d2);
+      visEnemies.length = maxRigs;
+    }
+
     let count = 0;
     let closestBossDist = Infinity;
     let bossLightPos: { x: number; y: number; col: number } | null = null;
 
-    for (const e of enemies) {
-      if (e.dead || e.dormant) continue;
-      if (e.x < camX - padX || e.x > camX + logicalW + padX || e.y < camY - padY || e.y > camY + logicalH + padY) continue;
-      if (count >= maxRigs) break;
-
+    for (const { e } of visEnemies) {
       const key = this.getVisualKey(e);
       const rig = this.acquireRig(key, e);
       this.ensureEnemyGltf(rig);
@@ -1262,7 +1282,7 @@ export class ThreeEnemyRenderer {
           void this.v2Loader.applySkin(rig.v2Rig, rig.v2Spec, nextSkin);
         }
         const dist = worldCtx ? Math.hypot(e.x - worldCtx.playerX, e.y - worldCtx.playerY) : 0;
-        this.v2Loader.setLodLevel(rig.v2Rig, mobileMode && dist > 180 ? 1 : dist > 380 ? 2 : 0);
+        this.v2Loader.setLodLevel(rig.v2Rig, ultraSmooth ? 2 : mobileMode && dist > 180 ? 1 : dist > 380 ? 2 : 0);
         const v2State =
           atk > 0.05 || spc > 0.05
             ? 'attack_1'
@@ -1331,7 +1351,7 @@ export class ThreeEnemyRenderer {
       }
     }
 
-    if (bossLightPos) {
+    if (bossLightPos && !ultraSmooth) {
       this.bossAccentLight.position.set(bossLightPos.x, bossLightPos.y, 120);
       this.bossAccentLight.color.setHex(bossLightPos.col);
       this.bossAccentLight.intensity = 2.4 + Math.sin(time * 6) * 0.5;
@@ -1365,7 +1385,7 @@ export class ThreeEnemyRenderer {
           worldCtx.playerX, worldCtx.playerY, camX, camY, logicalW, logicalH,
           time, dt, mobileMode, worldCtx.epochSec, worldCtx.hiddenPropId,
           activeSolar, shadowDistLimit, aoStrength, redMoonActive,
-          budget?.terrainAnimations ?? true, budget?.volumetricPropVfx ?? true
+          budget?.terrainAnimations ?? true, budget?.volumetricPropVfx ?? true, ultraSmooth
         )
       : 0;
 

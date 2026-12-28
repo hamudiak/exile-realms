@@ -297,7 +297,7 @@ export class SkillVfxManager {
     }
   }
 
-  renderDecals(ctx: CanvasRenderingContext2D, cx: number, cy: number, w: number, h: number) {
+  renderDecals(ctx: CanvasRenderingContext2D, cx: number, cy: number, w: number, h: number, ultraSmooth = false) {
     if (this.decals.length === 0) return;
     ctx.save();
     for (const d of this.decals) {
@@ -345,11 +345,15 @@ export class SkillVfxManager {
         ctx.beginPath(); ctx.ellipse(0, 0, d.radius * 0.52, d.radius * 0.38, 0, 0, Math.PI * 2); ctx.stroke();
       } else {
         // scorch / lightning_burn / crater / shadow_rift
-        const g = ctx.createRadialGradient(0, 0, 2, 0, 0, d.radius);
-        g.addColorStop(0, d.kind === 'shadow_rift' ? 'rgba(15, 23, 42, 0.82)' : 'rgba(18, 12, 10, 0.78)');
-        g.addColorStop(0.55, d.kind === 'lightning_burn' ? 'rgba(56, 189, 248, 0.25)' : 'rgba(124, 45, 18, 0.32)');
-        g.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.fillStyle = g;
+        if (ultraSmooth) {
+          ctx.fillStyle = d.kind === 'shadow_rift' ? 'rgba(15, 23, 42, 0.52)' : d.kind === 'lightning_burn' ? 'rgba(56, 189, 248, 0.22)' : 'rgba(42, 18, 12, 0.45)';
+        } else {
+          const g = ctx.createRadialGradient(0, 0, 2, 0, 0, d.radius);
+          g.addColorStop(0, d.kind === 'shadow_rift' ? 'rgba(15, 23, 42, 0.82)' : 'rgba(18, 12, 10, 0.78)');
+          g.addColorStop(0.55, d.kind === 'lightning_burn' ? 'rgba(56, 189, 248, 0.25)' : 'rgba(124, 45, 18, 0.32)');
+          g.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = g;
+        }
         ctx.beginPath(); ctx.ellipse(0, 0, d.radius, d.radius * 0.72, 0, 0, Math.PI * 2); ctx.fill();
       }
       ctx.restore();

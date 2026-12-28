@@ -1212,6 +1212,13 @@ html, body {
 .gem-socket { padding: 3px 8px; border-radius: 6px; border: 1px solid var(--rarity-gem); background: rgba(20,62,58,0.7); color: #99f6e4; font-size: 10.5px; cursor: pointer; }
 .gem-socket.mastery { background: rgba(46, 32, 68, 0.85); color: #f5d0fe; }
 .gem-socket.perfect { background: rgba(74, 48, 12, 0.9); color: #fef08a; box-shadow: 0 0 8px rgba(250, 204, 21, 0.28); }
+.gem-socket.mythical {
+  background: linear-gradient(135deg, rgba(131, 24, 67, 0.94), rgba(88, 28, 135, 0.94), rgba(14, 116, 144, 0.88));
+  color: #fff7ed;
+  border-color: #ff66e5 !important;
+  box-shadow: 0 0 12px rgba(255, 102, 229, 0.45);
+  font-weight: 800;
+}
 .gem-socket.empty { border-style: dashed; border-color: #64748b; background: transparent; color: #94a3b8; }
 
 .gem-stash-item {
@@ -1230,6 +1237,11 @@ html, body {
 .gem-stash-item:hover { border-color: #64748b; }
 .gem-stash-item.is-mastery { border-color: rgba(192, 132, 252, 0.45); background: rgba(24, 18, 38, 0.92); }
 .gem-stash-item.is-perfect { border-color: rgba(250, 204, 21, 0.72); background: linear-gradient(135deg, rgba(46, 34, 12, 0.92), rgba(20, 22, 36, 0.94)); }
+.gem-stash-item.is-mythical {
+  border-color: rgba(255, 102, 229, 0.88);
+  background: linear-gradient(135deg, rgba(64, 14, 52, 0.94), rgba(28, 18, 62, 0.94), rgba(14, 42, 58, 0.92));
+  box-shadow: 0 0 12px rgba(255, 102, 229, 0.22), inset 0 0 10px rgba(56, 245, 255, 0.08);
+}
 .gem-stash-item.is-selected { border-color: #f87171 !important; background: rgba(68, 22, 26, 0.88) !important; }
 .gem-chk { width: 17px; height: 17px; accent-color: #ef4444; cursor: pointer; flex-shrink: 0; }
 .gem-stash-info { flex: 1; min-width: 0; }
@@ -1254,6 +1266,26 @@ html, body {
 }
 .gem-tier-pill.mastery { background: rgba(126, 34, 206, 0.35); color: #e9d5ff; border-color: #c084fc; }
 .gem-tier-pill.perfect { background: rgba(161, 98, 7, 0.55); color: #fef08a; border-color: #facc15; }
+.gem-tier-pill.mythical {
+  background: linear-gradient(135deg, rgba(190, 24, 93, 0.72), rgba(126, 34, 206, 0.72), rgba(8, 145, 178, 0.65));
+  color: #fff7ed;
+  border-color: #ff66e5;
+  box-shadow: 0 0 8px rgba(255, 102, 229, 0.4);
+}
+.filter-tab.mythic-tab {
+  border-color: rgba(255, 102, 229, 0.62);
+  color: #f5d0fe;
+}
+.filter-tab.mythic-tab.active {
+  background: linear-gradient(135deg, rgba(157, 23, 77, 0.85), rgba(107, 33, 168, 0.85));
+  border-color: #ff66e5;
+  color: #ffffff;
+}
+.gem-forge-btn.mythical.ready {
+  background: linear-gradient(135deg, rgba(190, 24, 93, 0.95), rgba(126, 34, 206, 0.95), rgba(14, 116, 144, 0.92));
+  border-color: #ff66e5;
+  color: #fff7ed;
+}
 .gem-shard-val { font-size: 9px; color: #67e8f9; font-weight: 700; }
 .gem-forge-btn {
   padding: 6px 9px;

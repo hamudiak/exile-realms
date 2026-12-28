@@ -22,6 +22,7 @@ export interface QualityBudget {
   aoStrength: number;
   terrainAnimations: boolean;
   volumetricPropVfx: boolean;
+  ultraSmooth: boolean;
 }
 
 export interface DynamicLightSource {
@@ -123,7 +124,7 @@ export function getQualityBudget(quality: GraphicsQuality, mobileMode: boolean):
   if (quality === 'ultra_smooth') {
     return {
       quality,
-      pixelRatioCap: 0.78,
+      pixelRatioCap: mobileMode ? 0.65 : 0.78,
       bloom: false,
       bloomStrength: 0,
       volumetricShafts: false,
@@ -133,16 +134,17 @@ export function getQualityBudget(quality: GraphicsQuality, mobileMode: boolean):
       maxTerrainLights: 0,
       nightLightCutouts: false,
       shadowDistance: 0,
-      particleScale: 0.35,
-      aoStrength: 0.65,
+      particleScale: 0.25,
+      aoStrength: 0.55,
       terrainAnimations: false,
-      volumetricPropVfx: false
+      volumetricPropVfx: false,
+      ultraSmooth: true
     };
   }
   if (quality === 'low') {
     return {
       quality,
-      pixelRatioCap: mobileMode ? 0.88 : 1.0,
+      pixelRatioCap: mobileMode ? 0.85 : 1.0,
       bloom: false,
       bloomStrength: 0,
       volumetricShafts: false,
@@ -155,7 +157,8 @@ export function getQualityBudget(quality: GraphicsQuality, mobileMode: boolean):
       particleScale: 0.52,
       aoStrength: 0.78,
       terrainAnimations: true,
-      volumetricPropVfx: false
+      volumetricPropVfx: false,
+      ultraSmooth: false
     };
   }
   if (quality === 'medium') {
@@ -174,7 +177,8 @@ export function getQualityBudget(quality: GraphicsQuality, mobileMode: boolean):
       particleScale: 0.80,
       aoStrength: 0.95,
       terrainAnimations: true,
-      volumetricPropVfx: true
+      volumetricPropVfx: true,
+      ultraSmooth: false
     };
   }
   return {
@@ -192,7 +196,8 @@ export function getQualityBudget(quality: GraphicsQuality, mobileMode: boolean):
     particleScale: 1.0,
     aoStrength: 1.05,
     terrainAnimations: true,
-    volumetricPropVfx: true
+    volumetricPropVfx: true,
+    ultraSmooth: false
   };
 }
 

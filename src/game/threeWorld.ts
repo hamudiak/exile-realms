@@ -1612,7 +1612,8 @@ export class ThreeWorldManager {
     aoStrength: number,
     redMoonActive = false,
     terrainAnimations = true,
-    volumetricPropVfx = true
+    volumetricPropVfx = true,
+    ultraSmooth = false
   ): number {
     this.flameShader.uniforms.uTime.value = terrainAnimations ? time : 0;
     this.portalMapShader.uniforms.uTime.value = time;
@@ -1635,25 +1636,57 @@ export class ThreeWorldManager {
     const depthZ = (wy: number) => Math.max(-220, Math.min(220, ((wy - camY) / Math.max(1, logicalH)) * 240 - 120));
     let count = 0;
 
-    // 1. Props (rich multi-variant GLB trees, rocks, chests, graves, crystals, torches!)
-    const maxProps = !terrainAnimations && mobileMode ? 24 : mobileMode ? 42 : 115;
-    let propCount = 0;
+    const cxMid = camX + logicalW * 0.5;
+    const cyMid = camY + logicalH * 0.5;
+
+    // 1. Props (prioritize landmarks & closest-to-camera so zooming out NEVER hides trees/objects!)
+    const maxProps = ultraSmooth ? (mobileMode ? 180 : 260) : mobileMode ? 120 : 220;
+    const propPadX = ultraSmooth ? 36 : 48;
+    const propPadY = ultraSmooth ? 42 : 56;
+    const visProps: { p: WorldProp; prio: number; d2: number }[] = [];
     for (const p of props) {
-      if (propCount >= maxProps) break;
       if (hiddenPropId !== undefined && p.id === hiddenPropId) continue;
-      if (p.x < camX - 48 || p.x > camX + logicalW + 48 || p.y < camY - 56 || p.y > camY + logicalH + 56) continue;
+      if (p.x < camX - propPadX || p.x > camX + logicalW + propPadX || p.y < camY - propPadY || p.y > camY + logicalH + propPadY) continue;
+      const isLandmark = p.type === 'map_portal' || p.type === 'void_breach_portal' || p.type === 'void_exit_portal'
+        || p.type === 'waypoint' || p.type === 'chest' || p.type === 'campfire' || p.type === 'ruin_cottage'
+        || p.type.startsWith('shrine_');
+      const ddx = p.x - cxMid;
+      const ddy = p.y - cyMid;
+      visProps.push({ p, prio: isLandmark ? 0 : 1, d2: ddx * ddx + ddy * ddy });
+    }
+    if (visProps.length > maxProps) {
+      visProps.sort((a, b) => a.prio - b.prio || a.d2 - b.d2);
+      visProps.length = maxProps;
+    }
+
+    for (const { p } of visProps) {
       const spec = getPropGltfSpec(p.type, p.variant);
       const vc = spec ? spec.variantCount : 2;
       const key = `${p.type}_${Math.abs(p.variant) % vc}`;
       const o = this.acquire(this.propPools, key, () => this.buildProp(p.type, p.variant, key));
-      this.ensureGltfAttached(o);
+      if (!ultraSmooth) this.ensureGltfAttached(o);
       this.activeProps.set(p.id, o);
-      propCount++;
       count++;
       o.root.position.set(p.x - camX, -(p.y - camY), depthZ(p.y));
-      this.updateDualShadow(o, p.x, p.y, camX, camY, logicalW, logicalH, solar, shadowDistLimit, aoStrength, redMoonActive);
+      this.updateDualShadow(o, p.x, p.y, camX, camY, logicalW, logicalH, solar, ultraSmooth ? 0 : shadowDistLimit, aoStrength, redMoonActive);
 
-      if (o.nightEmissiveMats) {
+      // In Ultra Smooth, swap heavy alphaTest GLB foliage/props to crisp low-poly fallback meshes for massive FPS gains!
+      if (o.fallbackGroup) {
+        if (ultraSmooth) {
+          o.fallbackGroup.visible = true;
+          if (o.gltf) o.gltf.root.visible = false;
+          if (o.gltfAlt) o.gltfAlt.root.visible = false;
+        } else if (p.type === 'chest' && o.gltf && o.gltfAlt) {
+          o.gltf.root.visible = !p.used;
+          o.gltfAlt.root.visible = Boolean(p.used);
+          o.fallbackGroup.visible = false;
+        } else if (o.gltf || o.v2Rig) {
+          o.fallbackGroup.visible = false;
+          if (o.gltf) o.gltf.root.visible = true;
+        }
+      }
+
+      if (!ultraSmooth && o.nightEmissiveMats) {
         for (const entry of o.nightEmissiveMats) {
           const flick = Math.sin(time * entry.flickerSpeed + p.id * 1.3 + entry.seed) * 0.14
             + Math.cos(time * entry.flickerSpeed * 1.7 + p.id) * 0.06;
@@ -1661,7 +1694,7 @@ export class ThreeWorldManager {
           entry.mat.emissiveIntensity = Math.max(0.02, base * (1 + flick * (0.4 + 0.6 * solar.nightGlowFactor)));
         }
       }
-      if (o.nightFlames) {
+      if (!ultraSmooth && o.nightFlames) {
         const fScale = 0.72 + solar.nightGlowFactor * 0.48 + Math.sin(time * 11 + p.id) * 0.09;
         for (const fl of o.nightFlames) {
           fl.scale.set(0.88 + solar.nightGlowFactor * 0.24, fScale, 1);
@@ -1670,9 +1703,9 @@ export class ThreeWorldManager {
 
       if (o.animA && (p.type === 'conifer' || p.type === 'oak' || p.type === 'frost_pine' || p.type === 'charred_pine' || p.type === 'dead_tree' || p.type === 'cattail')) {
         // GPU vertex shader drives organic branch/leaf wind flutter; subtle root-pivot sway adds gust life!
-        o.animA.rotation.z = terrainAnimations ? Math.sin(time * 1.35 + p.x * 0.025 + p.y * 0.02) * 0.022 : 0;
+        o.animA.rotation.z = terrainAnimations && !ultraSmooth ? Math.sin(time * 1.35 + p.x * 0.025 + p.y * 0.02) * 0.022 : 0;
       } else if (p.type === 'chest') {
-        if (o.gltf && o.gltfAlt) {
+        if (!ultraSmooth && o.gltf && o.gltfAlt) {
           o.gltf.root.visible = !p.used;
           o.gltfAlt.root.visible = Boolean(p.used);
           if (o.fallbackGroup) o.fallbackGroup.visible = false;
@@ -1680,7 +1713,7 @@ export class ThreeWorldManager {
           o.animA.rotation.x = p.used ? -1.15 : 0;
         }
       }
-      if (o.animB && (p.type === 'void_monolith' || p.type.startsWith('shrine_'))) {
+      if (!ultraSmooth && o.animB && (p.type === 'void_monolith' || p.type.startsWith('shrine_'))) {
         o.animB.rotation.y = time * 1.4 + p.id;
         o.animB.position.y = (p.type === 'void_monolith' ? 22.0 : 15.2) + Math.sin(time * 3 + p.id) * 1.2;
       }
@@ -1689,7 +1722,7 @@ export class ThreeWorldManager {
         if (o.mats?.[0]) o.mats[0].emissiveIntensity = p.used ? 0.1 : 1.5;
       }
       if (o.vfxLightMat && o.vfxConeMat) {
-        const disabled = !volumetricPropVfx || (p.type.startsWith('shrine_') && Boolean(p.used));
+        const disabled = ultraSmooth || !volumetricPropVfx || (p.type.startsWith('shrine_') && Boolean(p.used));
         if (o.vfxLightMesh) o.vfxLightMesh.visible = !disabled;
         if (o.vfxConeMesh) o.vfxConeMesh.visible = !disabled;
         if (!disabled) {
@@ -1805,21 +1838,28 @@ export class ThreeWorldManager {
       }
     }
 
-    // 3. Neutral Critters (GLB cat, cow, sheep/rabbit, raven, chicken!)
-    const maxCrit = !terrainAnimations && mobileMode ? 4 : mobileMode ? 7 : 16;
-    let critCount = 0;
+    // 3. Neutral Critters (prioritize closest-to-camera so zoom-out keeps nearby fauna!)
+    const maxCrit = ultraSmooth ? (mobileMode ? 10 : 16) : mobileMode ? 8 : 16;
+    const visCrits: { c: Critter; d2: number }[] = [];
     for (const c of critters) {
-      if (critCount >= maxCrit) break;
       if (c.dead) continue;
       if (c.x < camX - 30 || c.x > camX + logicalW + 30 || c.y < camY - 30 || c.y > camY + logicalH + 30) continue;
+      const ddx = c.x - cxMid;
+      const ddy = c.y - cyMid;
+      visCrits.push({ c, d2: ddx * ddx + ddy * ddy });
+    }
+    if (visCrits.length > maxCrit) {
+      visCrits.sort((a, b) => a.d2 - b.d2);
+      visCrits.length = maxCrit;
+    }
+    for (const { c } of visCrits) {
       const key = `${c.kind}_${c.id % 2}`;
       const o = this.acquire(this.critterPools, key, () => this.buildCritter(c.kind, c.id));
       this.ensureGltfAttached(o);
       this.activeCritters.set(c.id, o);
-      critCount++;
       count++;
       o.root.position.set(c.x - camX, -(c.y - camY), depthZ(c.y));
-      this.updateDualShadow(o, c.x, c.y, camX, camY, logicalW, logicalH, solar, shadowDistLimit, aoStrength, redMoonActive);
+      this.updateDualShadow(o, c.x, c.y, camX, camY, logicalW, logicalH, solar, ultraSmooth ? 0 : shadowDistLimit, aoStrength, redMoonActive);
       if (o.animA) {
         const cSpd = Math.hypot(c.vx, c.vy);
         const isMoving = cSpd > 1.2 || c.state === 'walk' || c.state === 'hop';
@@ -1927,7 +1967,7 @@ export class ThreeWorldManager {
         if (o.v2Rig.activeSkin !== nextSkin && o.v2Spec) {
           void this.v2Loader.applySkin(o.v2Rig, o.v2Spec, nextSkin);
         }
-        this.v2Loader.setLodLevel(o.v2Rig, mobileMode && h.id !== 'local_player' ? 1 : 0);
+        this.v2Loader.setLodLevel(o.v2Rig, ultraSmooth ? 2 : mobileMode && h.id !== 'local_player' ? 1 : 0);
         const v2State =
           h.recoil && h.recoil > 0.05
             ? 'attack_1'

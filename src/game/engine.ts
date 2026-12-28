@@ -3757,7 +3757,12 @@ export class GameEngine {
     const isArea = def.category === 'aoe' || def.category === 'area' || def.mechanism === 'rain_telegraph' || def.mechanism === 'spell_starfall' || def.mechanism === 'sup_burst_heal';
     const isSupport = def.category === 'support' || def.mechanism.startsWith('sup_');
 
-    // Exact skill-matched Perfection / Mastery gems get top priority!
+    // Exact Mythical & skill-matched Perfection / Mastery gems get top priority!
+    if (gem.tier === 'mythical') {
+      if (gem.perfectFor?.includes(skillId)) return 520;
+      if (gem.matchCategories?.includes(def.category)) return 360;
+      return 260;
+    }
     if (gem.tier === 'mastery') {
       if (gem.perfectFor?.includes(skillId)) return 320;
       if (gemId === 'perf_omni') return 210;
@@ -3882,12 +3887,34 @@ export class GameEngine {
     let iFrameBonus = 0;
     let vaalCostMult = 1;
     let cleansePoison = false;
+    // Un-nerfed OP Mythical multipliers & creative special procs
+    let mythDmgMult = 1;
+    let mythCdMult = 1;
+    let mythAoeMult = 1;
+    let mythDurMult = 1;
+    let mythHealMult = 1;
+    let mythShieldMult = 1;
+    let mythLeech = 0;
+    let mythFire = 0;
+    let mythIFrame = 0;
+    let mythVaalCostMult = 1;
+    let cleanseAll = false;
+    let manaRefundPct = 0;
+    let echoBlast = false;
+    let grantHasteBuff = false;
+    let grantPhaseBuff = false;
+    let grantDivineHalo = 0;
+    let resetNonVaalCdPct = 0;
 
     for (const gid of gems) {
       const g = SUPPORT_GEMS[gid];
       if (!g) continue;
       manaMult *= g.manaMult;
-      const scale = g.tier === 'mastery' ? (isPerfectGemForSkill(skillId, gid) ? 1 : 0.42) : 1;
+      const scale = g.tier === 'mastery'
+        ? (isPerfectGemForSkill(skillId, gid) ? 1 : 0.42)
+        : g.tier === 'mythical'
+          ? (isPerfectGemForSkill(skillId, gid) ? 1 : 0.65)
+          : 1;
       switch (gid) {
         case 'gmp': extraProj += 2; break;
         case 'fork': extraFork += 1; break;
@@ -4001,26 +4028,282 @@ export class GameEngine {
           durMult *= 1.15;
           lifeLeech += 0.04;
           break;
+        // ---- 28 New Category-Matched Perfect / Mastery Gems ----
+        case 'perf_core_pierce':
+          extraProj += scale >= 1 ? 2 : 1;
+          extraFork += scale >= 1 ? 1 : 0;
+          dmgMult *= 1 + 0.26 * scale;
+          cdMult *= 1 - 0.12 * scale;
+          break;
+        case 'perf_core_ricochet':
+          extraChain += scale >= 1 ? 3 : 1;
+          extraFork += scale >= 1 ? 1 : 0;
+          dmgMult *= 1 + 0.20 * scale;
+          addShock = true;
+          break;
+        case 'perf_core_tempo':
+          cdMult *= 1 - 0.28 * scale;
+          dmgMult *= 1 + 0.22 * scale;
+          iFrameBonus += 0.20 * scale;
+          break;
+        case 'perf_core_breaker':
+          dmgMult *= 1 + 0.38 * scale;
+          aoeMult *= 1 + 0.18 * scale;
+          addFire += scale >= 1 ? 1 : 0.4;
+          break;
+        case 'perf_aoe_tremor':
+          dmgMult *= 1 + 0.36 * scale;
+          aoeMult *= 1 + 0.28 * scale;
+          durMult *= 1 + 0.15 * scale;
+          cdMult *= 1 - 0.14 * scale;
+          break;
+        case 'perf_aoe_inferno':
+          dmgMult *= 1 + 0.40 * scale;
+          addFire += scale >= 1 ? 1 : 0.5;
+          aoeMult *= 1 + 0.20 * scale;
+          cdMult *= 1 - 0.14 * scale;
+          break;
+        case 'perf_aoe_siphon':
+          dmgMult *= 1 + 0.34 * scale;
+          lifeLeech += 0.10 * scale;
+          aoeMult *= 1 + 0.20 * scale;
+          cdMult *= 1 - 0.16 * scale;
+          break;
+        case 'perf_aoe_shatter':
+          dmgMult *= 1 + 0.36 * scale;
+          addCold = true;
+          aoeMult *= 1 + 0.22 * scale;
+          durMult *= 1 + 0.22 * scale;
+          cdMult *= 1 - 0.16 * scale;
+          break;
+        case 'perf_pos_ambush':
+          dmgMult *= 1 + 0.44 * scale;
+          iFrameBonus += 0.30 * scale;
+          cdMult *= 1 - 0.20 * scale;
+          lifeLeech += 0.06 * scale;
+          break;
+        case 'perf_pos_sniper':
+          dmgMult *= 1 + 0.42 * scale;
+          extraProj += scale >= 1 ? 2 : 1;
+          extraFork += scale >= 1 ? 1 : 0;
+          cdMult *= 1 - 0.15 * scale;
+          break;
+        case 'perf_pos_rail':
+          dmgMult *= 1 + 0.38 * scale;
+          extraChain += scale >= 1 ? 3 : 1;
+          addShock = true;
+          cdMult *= 1 - 0.16 * scale;
+          break;
+        case 'perf_pos_duelist':
+          dmgMult *= 1 + 0.36 * scale;
+          lifeLeech += 0.08 * scale;
+          cdMult *= 1 - 0.22 * scale;
+          aoeMult *= 1 + 0.16 * scale;
+          break;
+        case 'perf_spell_barrage':
+          extraProj += scale >= 1 ? 3 : 1;
+          extraFork += scale >= 1 ? 1 : 0;
+          dmgMult *= 1 + 0.26 * scale;
+          cdMult *= 1 - 0.16 * scale;
+          break;
+        case 'perf_spell_conduit':
+          dmgMult *= 1 + 0.36 * scale;
+          extraChain += scale >= 1 ? 3 : 1;
+          addShock = true;
+          cdMult *= 1 - 0.20 * scale;
+          break;
+        case 'perf_spell_leech':
+          dmgMult *= 1 + 0.36 * scale;
+          lifeLeech += 0.12 * scale;
+          aoeMult *= 1 + 0.18 * scale;
+          cdMult *= 1 - 0.16 * scale;
+          break;
+        case 'perf_spell_eclipse':
+          dmgMult *= 1 + 0.38 * scale;
+          addPoison = true;
+          addCold = true;
+          aoeMult *= 1 + 0.22 * scale;
+          durMult *= 1 + 0.22 * scale;
+          break;
+        case 'perf_area_domain':
+          aoeMult *= 1 + 0.38 * scale;
+          durMult *= 1 + 0.36 * scale;
+          dmgMult *= 1 + 0.20 * scale;
+          healMult *= 1 + 0.20 * scale;
+          cdMult *= 1 - 0.14 * scale;
+          break;
+        case 'perf_area_tempest':
+          dmgMult *= 1 + 0.34 * scale;
+          addShock = true;
+          extraChain += scale >= 1 ? 2 : 1;
+          durMult *= 1 + 0.30 * scale;
+          cdMult *= 1 - 0.18 * scale;
+          break;
+        case 'perf_area_plague':
+          dmgMult *= 1 + 0.36 * scale;
+          addPoison = true;
+          durMult *= 1 + 0.32 * scale;
+          aoeMult *= 1 + 0.26 * scale;
+          cdMult *= 1 - 0.16 * scale;
+          break;
+        case 'perf_area_bastion':
+          healMult *= 1 + 0.34 * scale;
+          shieldMult *= 1 + 0.34 * scale;
+          durMult *= 1 + 0.35 * scale;
+          aoeMult *= 1 + 0.24 * scale;
+          cdMult *= 1 - 0.20 * scale;
+          if (scale >= 1) cleansePoison = true;
+          break;
+        case 'perf_sup_grace':
+          healMult *= 1 + 0.46 * scale;
+          shieldMult *= 1 + 0.24 * scale;
+          durMult *= 1 + 0.25 * scale;
+          cdMult *= 1 - 0.22 * scale;
+          if (scale >= 1) cleansePoison = true;
+          break;
+        case 'perf_sup_citadel':
+          shieldMult *= 1 + 0.45 * scale;
+          durMult *= 1 + 0.35 * scale;
+          aoeMult *= 1 + 0.20 * scale;
+          cdMult *= 1 - 0.26 * scale;
+          break;
+        case 'perf_sup_anthem':
+          durMult *= 1 + 0.40 * scale;
+          healMult *= 1 + 0.25 * scale;
+          shieldMult *= 1 + 0.25 * scale;
+          aoeMult *= 1 + 0.20 * scale;
+          cdMult *= 1 - 0.26 * scale;
+          break;
+        case 'perf_sup_eclipse':
+          durMult *= 1 + 0.32 * scale;
+          aoeMult *= 1 + 0.32 * scale;
+          cdMult *= 1 - 0.28 * scale;
+          iFrameBonus += 0.35 * scale;
+          if (scale >= 1) cleansePoison = true;
+          break;
+        case 'perf_vaal_harvest':
+          vaalCostMult *= 1 - 0.30 * scale;
+          dmgMult *= 1 + 0.38 * scale;
+          aoeMult *= 1 + 0.22 * scale;
+          lifeLeech += 0.08 * scale;
+          break;
+        case 'perf_vaal_cataclysm':
+          dmgMult *= 1 + 0.52 * scale;
+          aoeMult *= 1 + 0.34 * scale;
+          addFire += scale >= 1 ? 1 : 0.5;
+          addShock = true;
+          break;
+        case 'perf_vaal_epoch':
+          durMult *= 1 + 0.46 * scale;
+          dmgMult *= 1 + 0.36 * scale;
+          aoeMult *= 1 + 0.26 * scale;
+          addCold = true;
+          break;
+        case 'perf_vaal_ascend':
+          dmgMult *= 1 + 0.44 * scale;
+          healMult *= 1 + 0.36 * scale;
+          shieldMult *= 1 + 0.36 * scale;
+          lifeLeech += 0.12 * scale;
+          vaalCostMult *= 1 - 0.20 * scale;
+          break;
+        // ---- 7 OP Mythical Gems (Applied UN-NERFED!) ----
+        case 'myth_core_eclipse':
+          mythDmgMult *= 1 + 0.85 * scale;
+          extraProj += scale >= 1 ? 4 : 2;
+          extraChain += scale >= 1 ? 3 : 2;
+          extraFork += scale >= 1 ? 2 : 1;
+          mythCdMult *= 1 - 0.32 * scale;
+          mythFire += 1.0 * scale;
+          addCold = true; addShock = true;
+          manaRefundPct = Math.max(manaRefundPct, 0.25 * scale);
+          break;
+        case 'myth_aoe_supernova':
+          mythDmgMult *= 1 + 1.10 * scale;
+          mythAoeMult *= 1 + 0.48 * scale;
+          mythCdMult *= 1 - 0.28 * scale;
+          mythLeech += 0.12 * scale;
+          mythFire += 1.0 * scale;
+          addCold = true; addShock = true;
+          echoBlast = true;
+          break;
+        case 'myth_pos_phantom':
+          mythDmgMult *= 1 + 1.05 * scale;
+          extraProj += scale >= 1 ? 3 : 2;
+          extraFork += scale >= 1 ? 2 : 1;
+          extraChain += scale >= 1 ? 3 : 2;
+          mythCdMult *= 1 - 0.34 * scale;
+          mythLeech += 0.14 * scale;
+          mythIFrame += 0.55 * scale;
+          grantPhaseBuff = true;
+          break;
+        case 'myth_spell_archmage':
+          mythDmgMult *= 1 + 1.00 * scale;
+          extraProj += scale >= 1 ? 3 : 2;
+          extraChain += scale >= 1 ? 4 : 2;
+          extraFork += scale >= 1 ? 2 : 1;
+          mythCdMult *= 1 - 0.32 * scale;
+          mythFire += 1.0 * scale;
+          addCold = true; addShock = true; addPoison = true;
+          mythLeech += 0.10 * scale;
+          manaRefundPct = Math.max(manaRefundPct, 0.35 * scale);
+          break;
+        case 'myth_area_genesis':
+          mythDmgMult *= 1 + 0.80 * scale;
+          mythHealMult *= 1 + 0.80 * scale;
+          mythShieldMult *= 1 + 0.80 * scale;
+          mythAoeMult *= 1 + 0.55 * scale;
+          mythDurMult *= 1 + 0.75 * scale;
+          mythCdMult *= 1 - 0.32 * scale;
+          cleanseAll = true;
+          echoBlast = true;
+          break;
+        case 'myth_support_seraph':
+          mythHealMult *= 1 + 1.10 * scale;
+          mythShieldMult *= 1 + 1.10 * scale;
+          mythDurMult *= 1 + 0.70 * scale;
+          mythAoeMult *= 1 + 0.45 * scale;
+          mythCdMult *= 1 - 0.38 * scale;
+          cleanseAll = true;
+          grantHasteBuff = true;
+          grantDivineHalo = Math.max(grantDivineHalo, 1.4 * scale);
+          break;
+        case 'myth_vaal_sovereign':
+          mythDmgMult *= 1 + 1.35 * scale;
+          mythAoeMult *= 1 + 0.60 * scale;
+          mythDurMult *= 1 + 0.75 * scale;
+          mythVaalCostMult *= 1 - 0.42 * scale;
+          mythLeech += 0.15 * scale;
+          cleanseAll = true;
+          grantDivineHalo = Math.max(grantDivineHalo, 1.2 * scale);
+          resetNonVaalCdPct = Math.max(resetNonVaalCdPct, 0.50 * scale);
+          break;
       }
     }
-    // 50% balance nerf to all gem bonus magnitudes, and extra 50% nerf on AoE radius bonuses (25% original)
+    // 50% balance nerf to standard/mastery gem bonuses; Mythical gems bypass nerf for true endgame power!
     const h = (v: number) => 1 + (v - 1) * 0.5;
     const hAoe = (v: number) => 1 + (v - 1) * 0.25;
     return {
       manaMult,
-      dmgMult: h(dmgMult),
-      cdMult: h(cdMult),
-      aoeMult: hAoe(aoeMult),
-      durMult: h(durMult),
-      healMult: h(healMult),
-      shieldMult: h(shieldMult),
+      dmgMult: h(dmgMult) * mythDmgMult,
+      cdMult: Math.max(0.32, h(cdMult) * mythCdMult),
+      aoeMult: hAoe(aoeMult) * mythAoeMult,
+      durMult: h(durMult) * mythDurMult,
+      healMult: h(healMult) * mythHealMult,
+      shieldMult: h(shieldMult) * mythShieldMult,
       extraProj, extraChain, extraFork,
-      lifeLeech: lifeLeech * 0.5,
-      addFire: addFire * 0.5,
+      lifeLeech: lifeLeech * 0.5 + mythLeech,
+      addFire: addFire * 0.5 + mythFire,
       addCold, addShock, addPoison,
-      iFrameBonus: iFrameBonus * 0.5,
-      vaalCostMult: h(vaalCostMult),
-      cleansePoison
+      iFrameBonus: iFrameBonus * 0.5 + mythIFrame,
+      vaalCostMult: Math.max(0.35, h(vaalCostMult) * mythVaalCostMult),
+      cleansePoison,
+      cleanseAll,
+      manaRefundPct,
+      echoBlast,
+      grantHasteBuff,
+      grantPhaseBuff,
+      grantDivineHalo,
+      resetNonVaalCdPct
     };
   }
 
@@ -4906,6 +5189,30 @@ export class GameEngine {
     if (gb.cleansePoison) {
       this.playerDebuffs.poison = 0;
       this.playerDebuffs.no_healing = 0;
+    }
+    if (gb.cleanseAll) {
+      this.clearPlayerDebuffs();
+    }
+    if (gb.manaRefundPct > 0 && !def.isVaal) {
+      this.player.mana = Math.min(this.player.maxMana, this.player.mana + Math.round(manaCost * gb.manaRefundPct));
+    }
+    if (gb.grantHasteBuff) {
+      this.addBuff('haste', 'Mythic Haste', 4.5, '#fde047');
+    }
+    if (gb.grantPhaseBuff) {
+      this.player.iFrames = Math.max(this.player.iFrames, 0.55 + gb.iFrameBonus);
+      this.addBuff('speed_aura', 'Dimensional Phase', 2.5, '#e879f9');
+    }
+    if (gb.grantDivineHalo > 0) {
+      this.addBuff('team_invuln', 'Mythic Divine Halo', gb.grantDivineHalo, '#fff176');
+    }
+    if (gb.resetNonVaalCdPct > 0) {
+      const keep = 1 - Math.min(0.85, gb.resetNonVaalCdPct);
+      for (const [sid, st] of Object.entries(this.skillSlots)) {
+        if (sid === skillId || SKILLS[sid]?.isVaal) continue;
+        if (st.cooldown > 0) st.cooldown *= keep;
+      }
+      this.spawnFloat(this.player.x, this.player.y - 34, 'ETERNITY RESET!', '#ff66e5', 1.15);
     }
     // Any cast/skill breaks invisibility immediately (except casting the invisibility veil/sanctuary itself!)
     if (def.mechanism !== 'sup_invis_veil' && def.mechanism !== 'sup_invis_dome') {
@@ -5959,6 +6266,14 @@ export class GameEngine {
 
     // Tag newly spawned projectiles/telegraphs/zones with sourceSkillId AND distinct gem visual styles!
     const gemVis = resolveGemProjectileVisual(gems);
+    if (gb.echoBlast) {
+      const er = (def.radius ?? 68) * Math.min(1.85, aoeMult) * 0.95;
+      const echoDmg = this.rollPlayerDamage(Math.max(1.2, (def.dmgMult ?? 1.5) * 0.65 * conc)).damage;
+      this.telegraphs.push({
+        id: this.nextEntityId++, kind: 'rain_arrows', x: txCur, y: tyCur, radius: er,
+        timer: 0, duration: 0.42, color: gemVis?.color ?? '#ff3b5c', damage: echoDmg, fromPlayer: true
+      });
+    }
     for (let i = prevProjLen; i < this.projectiles.length; i++) {
       const p = this.projectiles[i];
       p.sourceSkillId = skillId;
@@ -9248,7 +9563,7 @@ export class GameEngine {
     ctx.restore();
   }
 
-  private renderGroundZones(ctx: CanvasRenderingContext2D, cx: number, cy: number) {
+  private renderGroundZones(ctx: CanvasRenderingContext2D, cx: number, cy: number, ultraSmooth = false) {
     for (const z of this.groundZones) {
       if (z.x < cx - z.radius - 20 || z.x > cx + this.logicalW + z.radius + 20) continue;
       const zx = Math.round(z.x - cx), zy = Math.round(z.y - cy);
@@ -9257,13 +9572,13 @@ export class GameEngine {
       const placeP = Math.min(1, age / placeDur);
       const fadeOut = Math.min(1, z.life / 0.65);
       const alphaEnv = Math.min(1, placeP * 1.4) * fadeOut;
-      const pulse = 0.88 + Math.sin(this.time * 5 + z.id) * 0.12;
+      const pulse = ultraSmooth ? 1.0 : 0.88 + Math.sin(this.time * 5 + z.id) * 0.12;
       const rEdge = z.radius;
       const ryEdge = z.radius * 0.72;
 
       ctx.save();
       // Stage 1: Expanding placement shockwave ring on cast
-      if (placeP < 1) {
+      if (!ultraSmooth && placeP < 1) {
         const expR = rEdge * (0.25 + placeP * 0.75);
         ctx.globalAlpha = (1 - placeP) * 0.85;
         ctx.strokeStyle = z.accent;
@@ -9271,37 +9586,44 @@ export class GameEngine {
         ctx.beginPath(); ctx.ellipse(zx, zy, expR, expR * 0.72, 0, 0, Math.PI * 2); ctx.stroke();
       }
 
-      // Soft feathered interior fill (zero flat harsh disc!)
-      const ig = ctx.createRadialGradient(zx, zy, 4, zx, zy, rEdge);
-      ig.addColorStop(0, `${z.color}55`);
-      ig.addColorStop(0.62, `${z.color}28`);
-      ig.addColorStop(1, `${z.color}08`);
-      ctx.globalAlpha = alphaEnv * pulse;
-      ctx.fillStyle = ig;
+      // Soft feathered interior fill (flat alpha fill in Ultra Smooth for zero gradient overhead!)
+      if (ultraSmooth) {
+        ctx.globalAlpha = alphaEnv * 0.22;
+        ctx.fillStyle = z.color;
+      } else {
+        const ig = ctx.createRadialGradient(zx, zy, 4, zx, zy, rEdge);
+        ig.addColorStop(0, `${z.color}55`);
+        ig.addColorStop(0.62, `${z.color}28`);
+        ig.addColorStop(1, `${z.color}08`);
+        ctx.globalAlpha = alphaEnv * pulse;
+        ctx.fillStyle = ig;
+      }
       ctx.beginPath(); ctx.ellipse(zx, zy, rEdge, ryEdge, 0, 0, Math.PI * 2); ctx.fill();
 
       // Stage 2: Exact-radius perimeter ring (strictly matches collision hitbox!)
       ctx.globalAlpha = 0.86 * alphaEnv;
       ctx.strokeStyle = z.accent;
       ctx.lineWidth = z.kind === 'runic' || z.kind === 'consecrated' || z.kind === 'aegis_dome' ? 2.2 : 1.7;
-      ctx.setLineDash(z.kind === 'gravity' || z.kind === 'storm' ? [6, 5] : []);
+      if (!ultraSmooth) ctx.setLineDash(z.kind === 'gravity' || z.kind === 'storm' ? [6, 5] : []);
       ctx.beginPath(); ctx.ellipse(zx, zy, rEdge, ryEdge, 0, 0, Math.PI * 2); ctx.stroke();
-      ctx.setLineDash([]);
+      if (!ultraSmooth) ctx.setLineDash([]);
 
-      // Stage 3: Rotating exact-edge rune/element ticks inside active loop
-      const ticks = z.kind === 'runic' || z.kind === 'consecrated' ? 8 : 6;
-      const rot = this.time * (z.kind === 'gravity' ? -1.4 : 0.7) + z.id;
-      ctx.fillStyle = z.accent;
-      ctx.globalAlpha = 0.65 * alphaEnv;
-      for (let t = 0; t < ticks; t++) {
-        const a = rot + (t / ticks) * Math.PI * 2;
-        ctx.beginPath();
-        ctx.arc(zx + Math.cos(a) * rEdge, zy + Math.sin(a) * ryEdge, 1.8, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      if (z.kind === 'runic' || z.kind === 'consecrated' || z.kind === 'aegis_dome') {
-        ctx.globalAlpha = 0.55 * alphaEnv;
-        ctx.beginPath(); ctx.ellipse(zx, zy, rEdge * 0.58, ryEdge * 0.58, 0, 0, Math.PI * 2); ctx.stroke();
+      if (!ultraSmooth) {
+        // Stage 3: Rotating exact-edge rune/element ticks inside active loop
+        const ticks = z.kind === 'runic' || z.kind === 'consecrated' ? 8 : 6;
+        const rot = this.time * (z.kind === 'gravity' ? -1.4 : 0.7) + z.id;
+        ctx.fillStyle = z.accent;
+        ctx.globalAlpha = 0.65 * alphaEnv;
+        for (let t = 0; t < ticks; t++) {
+          const a = rot + (t / ticks) * Math.PI * 2;
+          ctx.beginPath();
+          ctx.arc(zx + Math.cos(a) * rEdge, zy + Math.sin(a) * ryEdge, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        if (z.kind === 'runic' || z.kind === 'consecrated' || z.kind === 'aegis_dome') {
+          ctx.globalAlpha = 0.55 * alphaEnv;
+          ctx.beginPath(); ctx.ellipse(zx, zy, rEdge * 0.58, ryEdge * 0.58, 0, 0, Math.PI * 2); ctx.stroke();
+        }
       }
       ctx.restore();
     }
@@ -9509,7 +9831,11 @@ export class GameEngine {
       const toSX = (wx: number) => ((wx - cx) / this.logicalW) * w;
       const toSY = (wy: number) => ((wy - cy) / this.logicalH) * h;
       const scaleX = w / Math.max(1, this.logicalW);
-      if (budget.nightLightCutouts) {
+      if (budget.ultraSmooth) {
+        // Ultra Smooth: single flat tint pass with zero canvas gradients or mask compositing!
+        octx.fillStyle = `rgba(4, 7, 22, ${(0.48 * ni).toFixed(2)})`;
+        octx.fillRect(0, 0, w, h);
+      } else if (budget.nightLightCutouts) {
         const mw = Math.max(160, Math.floor(w * 0.5));
         const mh = Math.max(90, Math.floor(h * 0.5));
         if (this.nightMaskCanvas.width !== mw || this.nightMaskCanvas.height !== mh) {
@@ -9603,8 +9929,8 @@ export class GameEngine {
       octx.restore();
     }
 
-    // 5. Subtle Cinematic Color Grade
-    if (solar.gradeAlpha > 0.005) {
+    // 5. Subtle Cinematic Color Grade (skipped in Ultra Smooth)
+    if (!budget.ultraSmooth && solar.gradeAlpha > 0.005) {
       octx.save();
       octx.fillStyle = solar.gradeTint;
       octx.fillRect(0, 0, w, h);
@@ -9647,7 +9973,8 @@ export class GameEngine {
   private render() {
     const ctx = this.ctx;
     const octx = this.octx;
-    ctx.imageSmoothingEnabled = true;
+    const frameBudget = getQualityBudget(this.gfxSettings.quality, this.mobileMode);
+    ctx.imageSmoothingEnabled = !frameBudget.ultraSmooth;
     octx.clearRect(0, 0, this.cssW, this.cssH);
 
     const sx = this.shakeTime > 0 ? Math.round((Math.random() - 0.5) * this.shakeMag * 2) : 0;
@@ -9664,7 +9991,6 @@ export class GameEngine {
     drawWorldTerrain(ctx, this.world, cx, cy, this.logicalW, this.logicalH);
 
     // 2. Animated water/lava/void ripples (skipped in Ultra Smooth mode & tiny mobile zoom!)
-    const frameBudget = getQualityBudget(this.gfxSettings.quality, this.mobileMode);
     const mapDef = MAPS[this.world.id];
     if (frameBudget.terrainAnimations && !(this.mobileMode && this.currentZoom < 0.85)) {
       const qTime = Math.floor(this.time * 8) * 0.125;
@@ -9687,8 +10013,8 @@ export class GameEngine {
     }
 
     // 3. Persistent Skill Decals & Exact-Radius Ground Zones (yellow PC cursor circle removed per user request!)
-    this.skillVfx.renderDecals(ctx, cx, cy, this.logicalW, this.logicalH);
-    this.renderGroundZones(ctx, cx, cy);
+    this.skillVfx.renderDecals(ctx, cx, cy, this.logicalW, this.logicalH, frameBudget.ultraSmooth);
+    this.renderGroundZones(ctx, cx, cy, frameBudget.ultraSmooth);
     for (const tg of this.telegraphs) {
       const tx = Math.round(tg.x - cx), ty = Math.round(tg.y - cy);
       const pct = Math.min(1, tg.timer / tg.duration);

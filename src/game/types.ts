@@ -159,7 +159,18 @@ export type SupportGemId =
   | 'perf_volley' | 'perf_tempest' | 'perf_sanctuary' | 'perf_radiant'
   | 'perf_aegis' | 'perf_aura' | 'perf_veil' | 'perf_cataclysm'
   | 'perf_assassin' | 'perf_pyro' | 'perf_glacier' | 'perf_chaos'
-  | 'perf_venom' | 'perf_zone' | 'perf_vaal' | 'perf_omni';
+  | 'perf_venom' | 'perf_zone' | 'perf_vaal' | 'perf_omni'
+  // 28 New Category-Matched Perfect / Mastery Gems (4 per SkillCategory)
+  | 'perf_core_pierce' | 'perf_core_ricochet' | 'perf_core_tempo' | 'perf_core_breaker'
+  | 'perf_aoe_tremor' | 'perf_aoe_inferno' | 'perf_aoe_siphon' | 'perf_aoe_shatter'
+  | 'perf_pos_ambush' | 'perf_pos_sniper' | 'perf_pos_rail' | 'perf_pos_duelist'
+  | 'perf_spell_barrage' | 'perf_spell_conduit' | 'perf_spell_leech' | 'perf_spell_eclipse'
+  | 'perf_area_domain' | 'perf_area_tempest' | 'perf_area_plague' | 'perf_area_bastion'
+  | 'perf_sup_grace' | 'perf_sup_citadel' | 'perf_sup_anthem' | 'perf_sup_eclipse'
+  | 'perf_vaal_harvest' | 'perf_vaal_cataclysm' | 'perf_vaal_epoch' | 'perf_vaal_ascend'
+  // 7 OP Mythical Gems (1 per SkillCategory)
+  | 'myth_core_eclipse' | 'myth_aoe_supernova' | 'myth_pos_phantom'
+  | 'myth_spell_archmage' | 'myth_area_genesis' | 'myth_support_seraph' | 'myth_vaal_sovereign';
 
 export interface SupportGemDef {
   id: SupportGemId;
@@ -169,7 +180,7 @@ export interface SupportGemDef {
   description: string;
   manaMult: number;
   appliesTo: 'all' | SkillId[];
-  tier?: 'support' | 'mastery';
+  tier?: 'support' | 'mastery' | 'mythical';
   shardCost?: number;
   dismantleValue?: number;
   perfectFor?: SkillId[];
