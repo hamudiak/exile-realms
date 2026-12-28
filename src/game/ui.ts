@@ -62,6 +62,8 @@ export class GameUI {
   questFilter: 'all' | 'ready' | 'active' | 'claimed' = 'all';
   selectedCurrency: CurrencyType | null = null;
   selectedSkill: SkillId = 'split_arrow';
+  private gemsLeftScrollTop = 0;
+  private gemsRightScrollTop = 0;
   skillCatFilter: 'all' | SkillCategory = 'all';
   skillSearch = '';
   gemsRightTab: 'stash' | 'forge' = 'stash';
@@ -989,6 +991,8 @@ export class GameUI {
     if (id === 'gems') {
       this.dismantleMode = false;
       this.selectedStashIndices.clear();
+      this.gemsLeftScrollTop = 0;
+      this.gemsRightScrollTop = 0;
       if (!this.engine.equippedSkills.includes(this.selectedSkill) && this.engine.equippedSkills[0]) {
         this.selectedSkill = this.engine.equippedSkills[0];
       }
@@ -2882,7 +2886,12 @@ export class GameUI {
       chip.style.position = 'relative';
       chip.innerHTML = `<span class="hc-key">${SKILL_SLOT_KEYS[idx]}</span><span class="hc-ico"></span><span class="hc-name">${def.name}</span><span class="hc-lv">${linked}/${def.maxSockets}•L${slv}</span>`;
       chip.querySelector('.hc-ico')!.appendChild(this.iconEl(`skill_${def.id}`));
-      chip.addEventListener('click', () => { this.selectedSkill = def.id; this.renderModal(); });
+      chip.addEventListener('click', () => {
+        this.selectedSkill = def.id;
+        this.gemsLeftScrollTop = 0;
+        this.gemsRightScrollTop = 0;
+        this.renderModal();
+      });
       hotbar.appendChild(chip);
     });
     topStrip.appendChild(hotbar);
@@ -2893,12 +2902,20 @@ export class GameUI {
     const leftHead = document.createElement('div'); leftHead.className = 'panel-title gems-pane-head';
     leftHead.innerHTML = `<span>Active Skills</span><span class="gems-head-sub">Tap to target</span>`;
     const leftScroll = document.createElement('div'); leftScroll.className = 'gems-scroll-list';
+    leftScroll.addEventListener('scroll', () => { this.gemsLeftScrollTop = leftScroll.scrollTop; });
     left.append(leftHead, leftScroll);
 
     const right = document.createElement('div'); right.className = 'panel-box gems-pane';
 
-    const renderList = () => {
-      const prevTop = leftScroll.scrollTop;
+    const syncHotbarSelection = () => {
+      hotbar.querySelectorAll<HTMLElement>('.hotbar-chip').forEach((ch, idx) => {
+        const sid = this.engine.equippedSkills[idx];
+        ch.classList.toggle('selected', sid === this.selectedSkill);
+      });
+    };
+
+    const renderList = (resetScroll = false) => {
+      const prevTop = resetScroll ? 0 : this.gemsLeftScrollTop;
       leftScroll.innerHTML = '';
       const q = this.skillSearch.trim().toLowerCase();
       const list = SKILL_ORDER.filter((sid) => {
@@ -2909,6 +2926,12 @@ export class GameUI {
         if (q && !`${d.name} ${d.description} ${d.category} ${d.element ?? ''}`.toLowerCase().includes(q)) return false;
         return true;
       });
+      // Pin the currently selected skill to the very top of the left Active Skills list!
+      const selIdx = list.indexOf(this.selectedSkill);
+      if (selIdx > 0) {
+        const [selId] = list.splice(selIdx, 1);
+        list.unshift(selId);
+      }
       if (list.length === 0) {
         leftScroll.innerHTML = `<div style="color:#94a3b8;font-size:12px;padding:18px;text-align:center">No skills match "${this.skillSearch}".</div>`;
         return;
@@ -2952,7 +2975,13 @@ export class GameUI {
           const active = eqIdx === idx;
           b.className = active ? 'btn-primary skill-eq-btn' : 'btn-secondary skill-eq-btn';
           b.textContent = active ? `${kl} ✓` : kl;
-          b.addEventListener('click', (ev) => { ev.stopPropagation(); this.engine.equipActiveSkill(sid, idx); });
+          b.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            this.gemsLeftScrollTop = leftScroll.scrollTop;
+            const curR = right.querySelector('.gems-scroll-list') as HTMLElement | null;
+            if (curR) this.gemsRightScrollTop = curR.scrollTop;
+            this.engine.equipActiveSkill(sid, idx);
+          });
           eqRow.appendChild(b);
         });
 
@@ -2965,14 +2994,26 @@ export class GameUI {
             pip.className = `gem-socket ${gd.tier === 'mastery' ? 'mastery' : ''} ${isPerf ? 'perfect' : ''}`;
             pip.style.borderColor = isPerf ? '#facc15' : gd.color;
             pip.textContent = `${isPerf ? '★ ' : ''}${gd.shortTag} ✕`;
-            pip.addEventListener('click', (ev) => { ev.stopPropagation(); this.engine.unsocketGem(sid, g); });
+            pip.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              this.gemsLeftScrollTop = leftScroll.scrollTop;
+              const curR = right.querySelector('.gems-scroll-list') as HTMLElement | null;
+              if (curR) this.gemsRightScrollTop = curR.scrollTop;
+              this.engine.unsocketGem(sid, g);
+            });
           } else {
             pip.className = 'gem-socket empty';
             pip.textContent = '+ Socket';
           }
           sr.appendChild(pip);
         }
-        card.addEventListener('click', () => { this.selectedSkill = sid; renderList(); renderRight(); });
+        card.addEventListener('click', () => {
+          this.selectedSkill = sid;
+          this.gemsLeftScrollTop = 0;
+          syncHotbarSelection();
+          renderList(true);
+          renderRight(true);
+        });
         leftScroll.appendChild(card);
       }
       leftScroll.scrollTop = prevTop;
@@ -2980,7 +3021,8 @@ export class GameUI {
 
     const renderRight = (preserveScroll = false) => {
       const prevScrollEl = right.querySelector('.gems-scroll-list') as HTMLElement | null;
-      const prevTop = preserveScroll && prevScrollEl ? prevScrollEl.scrollTop : 0;
+      const prevTop = preserveScroll ? (prevScrollEl ? prevScrollEl.scrollTop : this.gemsRightScrollTop) : 0;
+      this.gemsRightScrollTop = prevTop;
       const selDef = SKILLS[this.selectedSkill] ?? SKILLS.split_arrow;
 
       // Prune stale indices
@@ -3095,6 +3137,7 @@ export class GameUI {
 
         const scrollList = document.createElement('div');
         scrollList.className = 'gems-scroll-list gem-stash-scroll';
+        scrollList.addEventListener('scroll', () => { this.gemsRightScrollTop = scrollList.scrollTop; });
 
         if (this.engine.gemStash.length === 0) {
           scrollList.innerHTML = `<div class="gems-empty-note">No unequipped gems in stash.<br/>Slay monsters & chests to find more — or open <b>✦ Gem Forge</b> to combine Gem Shards!</div>`;
@@ -3157,6 +3200,8 @@ export class GameUI {
               return;
             }
             this.selectedStashIndices.clear();
+            this.gemsLeftScrollTop = leftScroll.scrollTop;
+            this.gemsRightScrollTop = scrollList.scrollTop;
             this.engine.socketGem(this.selectedSkill, gid);
           });
           scrollList.appendChild(row);
@@ -3192,6 +3237,7 @@ export class GameUI {
 
         const scrollList = document.createElement('div');
         scrollList.className = 'gems-scroll-list gem-stash-scroll';
+        scrollList.addEventListener('scroll', () => { this.gemsRightScrollTop = scrollList.scrollTop; });
 
         const listIds = this.forgeFilter === 'match'
           ? matchIds
@@ -3226,6 +3272,8 @@ export class GameUI {
           btn.textContent = `FORGE ${cost}💎`;
           btn.addEventListener('click', (ev) => {
             ev.stopPropagation();
+            this.gemsLeftScrollTop = leftScroll.scrollTop;
+            this.gemsRightScrollTop = scrollList.scrollTop;
             this.engine.craftGemWithShards(gid);
           });
 
@@ -3238,9 +3286,9 @@ export class GameUI {
       }
     };
 
-    sInp.addEventListener('input', () => { this.skillSearch = sInp.value; renderList(); });
-    renderList();
-    renderRight(false);
+    sInp.addEventListener('input', () => { this.skillSearch = sInp.value; renderList(true); });
+    renderList(false);
+    renderRight(true);
     layout.append(left, right); this.modalBody.appendChild(layout);
   }
 
