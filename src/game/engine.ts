@@ -1,3 +1,4 @@
+import { PropGrid, ResolutionControl } from './performance';
 import { SoundEngine, resolveMapAmbience } from './audio';
 import {
   DynamicLightSource,
@@ -525,6 +526,14 @@ export class GameEngine {
   private castPoseDur = 0.24;
   private nightMaskCanvas: HTMLCanvasElement;
   private nightMaskCtx: CanvasRenderingContext2D;
+  private propGrid = new PropGrid();
+  private resolution = new ResolutionControl();
+  private renderRatio() {
+    const cap = getQualityBudget(this.gfxSettings.quality, this.mobileMode).pixelRatioCap;
+    const pixels = this.mobileMode ? 1100000 : 2400000;
+    const ratio = Math.min(window.devicePixelRatio || 1, cap, Math.sqrt(pixels / (this.cssW * this.cssH)));
+    return Math.max(Math.min(0.5, ratio), ratio * this.resolution.scale);
+  }
   private fpsSmoothed = 60;
 
   chatBubbles = new Map<string, { text: string; createdAt: number; duration: number; isQuick: boolean }>();
@@ -3477,7 +3486,7 @@ export class GameEngine {
     this.overlayCanvas.style.width = `${this.cssW}px`;
     this.overlayCanvas.style.height = `${this.cssH}px`;
     this.octx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    this.threeEnemies.resize(this.cssW, this.cssH, this.mobileMode, getQualityBudget(this.gfxSettings.quality, this.mobileMode).pixelRatioCap);
+    this.threeEnemies.resize(this.cssW, this.cssH, this.mobileMode, this.renderRatio());
     this.applyLogicalSize();
   };
 
@@ -3493,7 +3502,7 @@ export class GameEngine {
     };
     saveGraphicsSettings(this.gfxSettings);
     const budget = getQualityBudget(this.gfxSettings.quality, this.mobileMode);
-    this.threeEnemies.applyQuality(this.cssW, this.cssH, budget);
+    this.threeEnemies.applyQuality(this.cssW, this.cssH, { ...budget, pixelRatioCap: this.renderRatio() });
     this.onStateChange();
   }
 
@@ -7384,7 +7393,7 @@ export class GameEngine {
         if (!isTileWalkable(this.world, Math.floor(sx / ts), Math.floor(sy / ts), flying)) return false;
       }
       if (flying) return true; // Flying dragons glide freely over water & ground props!
-      for (const p of this.world.props) {
+      for (const p of this.propGrid.query(this.world.props, nx-40, ny-40, nx+40, ny+40)) {
         if (!p.solid) continue;
         if (Math.abs(p.x - nx) > 40 || Math.abs(p.y - ny) > 40) continue;
         if (Math.hypot(p.x - nx, p.y - ny) < p.radius + radius * 0.7) return false;
@@ -7413,7 +7422,11 @@ export class GameEngine {
 
   // ================= Loop =================
   private loop = (ts: number) => {
-    const dt = Math.min(0.05, (ts - this.lastTs) / 1000);
+    const elapsed = Math.max(0, (ts - this.lastTs) / 1000);
+    if (this.started && !document.hidden && this.resolution.sample(elapsed)) {
+      this.threeEnemies.resize(this.cssW, this.cssH, this.mobileMode, this.renderRatio());
+    }
+    const dt = Math.min(0.05, elapsed);
     this.lastFrameDt = dt;
     this.lastTs = ts;
     this.time += dt;
@@ -9301,7 +9314,7 @@ export class GameEngine {
       }
     }
     if (!this.nearestPrompt) {
-      for (const p of this.world.props) {
+      for (const p of this.propGrid.query(this.world.props, this.player.x-38, this.player.y-38, this.player.x+38, this.player.y+38)) {
         if (Math.hypot(p.x - this.player.x, p.y - this.player.y) > 38) continue;
         if (p.type === 'void_breach_portal') this.nearestPrompt = '[F] Enter Void Breach Portal!';
         else if (p.type === 'void_exit_portal') this.nearestPrompt = '[F] Leave Void Sanctum (Escape Portal)';
@@ -9666,7 +9679,7 @@ export class GameEngine {
     const ng = solar.nightGlowFactor;
 
     // 1. World Night Lights & Emissive Landmarks
-    for (const p of this.world.props) {
+    for (const p of this.propGrid.query(this.world.props, minX, minY, maxX, maxY)) {
       if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
       if (p.type === 'campfire') {
         const c = p.glowColor || '#ff7b24';
@@ -10126,7 +10139,7 @@ export class GameEngine {
     }
 
     if (!useThreeWorld) {
-      for (const p of this.world.props) {
+      for (const p of this.propGrid.query(this.world.props, cx-56, cy-56, cx+this.logicalW+56, cy+this.logicalH+56)) {
         if (this.afkEvent && this.afkEvent.propId === p.id) continue;
         if (p.x < cx - 40 || p.x > cx + this.logicalW + 40 || p.y < cy - 50 || p.y > cy + this.logicalH + 50) continue;
         drawList.push({
@@ -10634,7 +10647,7 @@ export class GameEngine {
         this.time, this.lastFrameDt, dnState.nightIntensity, this.mobileMode,
         threeDragons, threeStrikes,
         {
-          props: this.world.props,
+          props: this.propGrid.query(this.world.props, cx-56, cy-56, cx+this.logicalW+56, cy+this.logicalH+56),
           critters: this.world.critters,
           hazards: this.world.worldHazards,
           heroes: threeHeroes,

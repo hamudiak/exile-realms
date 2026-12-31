@@ -300,7 +300,7 @@ export class ThreeEnemyRenderer {
   private playerTorchLight: THREE.PointLight;
   private bossAccentLight: THREE.PointLight;
   private dynamicPointLights: THREE.PointLight[] = [];
-  private static readonly MAX_DYNAMIC_LIGHTS = 8;
+  private static readonly MAX_DYNAMIC_LIGHTS = 4;
   private pbrLib: PbrTextureLibrary;
   private gltfBank: ThreeGltfBank;
   private v2Loader: ThreeV2AssetLoader;
@@ -428,7 +428,7 @@ export class ThreeEnemyRenderer {
       this.renderer = new THREE.WebGLRenderer({
         canvas,
         alpha: true,
-        antialias: true,
+        antialias: !mobileMode,
         powerPreference: 'high-performance'
       });
       this.renderer.setClearColor(0x000000, 0);
@@ -451,16 +451,15 @@ export class ThreeEnemyRenderer {
   resize(cssW: number, cssH: number, mobileMode: boolean, pixelRatioCap?: number) {
     if (!this.renderer) return;
     const cap = pixelRatioCap ?? (mobileMode ? 1.35 : 2.0);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
-    this.renderer.setSize(Math.max(1, cssW), Math.max(1, cssH), false);
+    const ratio = Math.min(window.devicePixelRatio || 1, cap);
+    this.renderer.setDrawingBufferSize(Math.max(1, cssW), Math.max(1, cssH), ratio);
   }
 
   applyQuality(cssW: number, cssH: number, budget: QualityBudget) {
     if (!this.renderer) return;
     const wantEnv = budget.ultraSmooth ? null : this.envTex;
     if (this.scene.environment !== wantEnv) this.scene.environment = wantEnv;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, budget.pixelRatioCap));
-    this.renderer.setSize(Math.max(1, cssW), Math.max(1, cssH), false);
+    this.resize(cssW, cssH, false, budget.pixelRatioCap);
   }
 
   private getTexSet(kind: EnemyVisualSpec['textureKind']): PbrTexSet {
@@ -1114,13 +1113,19 @@ export class ThreeEnemyRenderer {
       const flicker = Math.sin(time * 9.5) * 0.14 + Math.cos(time * 15.2) * 0.08;
       this.playerTorchLight.position.set(worldCtx.playerX - camX, -(worldCtx.playerY - camY) + 28, 120);
       this.playerTorchLight.color.setHex(lava ? 0xff8c42 : glacial ? 0x93e5ff : isVoid ? 0xd8b4fe : 0xffd082);
-      this.playerTorchLight.intensity = (isVoid ? 1.35 : 0.75) + activeSolar.nightGlowFactor * 2.05 + flicker;
+      this.playerTorchLight.intensity = 85 * ((isVoid ? 1.35 : 0.75) + activeSolar.nightGlowFactor * 2.05 + flicker);
     } else {
       this.playerTorchLight.intensity = 0;
     }
 
     // Assign closest/highest-priority visible dynamic world & skill lights to the pooled PointLight bank!
     const maxPool = Math.min(ThreeEnemyRenderer.MAX_DYNAMIC_LIGHTS, budget?.max3DPointLights ?? 5);
+    // Keep the shader light count stable within each graphics preset.
+    this.dynamicPointLights.forEach((light, i) => light.visible = i < maxPool);
+    this.rimLight.visible = this.playerTorchLight.visible = this.bossAccentLight.visible = !ultraSmooth;
+    // Reduce ambient reflections at dusk and bring out silhouettes against dark ground.
+    this.scene.environmentIntensity = 1 - 0.42 * activeSolar.nightGlowFactor;
+    this.rimLight.intensity *= 1 + 0.35 * activeSolar.nightGlowFactor;
     const fxGain = Math.max(0.25, Math.min(1.2, flashIntensity));
     if (dynamicLights && dynamicLights.length > 0 && maxPool > 0) {
       const cxMid = camX + logicalW * 0.5;
@@ -1142,7 +1147,8 @@ export class ThreeEnemyRenderer {
           pl.position.set(src.x - camX, -(src.y - camY) + 18, 92);
           pl.color.setHex(src.hex);
           pl.distance = Math.max(70, src.radius * 2.15);
-          pl.intensity = Math.max(0, src.intensity * 1.95 * flick * fxGain);
+          // Compensate for world-unit attenuation so spells illuminate nearby meshes.
+          pl.intensity = Math.min(260, Math.max(0, src.intensity * 105 * flick * fxGain));
         } else {
           pl.intensity = 0;
         }
@@ -1354,7 +1360,7 @@ export class ThreeEnemyRenderer {
     if (bossLightPos && !ultraSmooth) {
       this.bossAccentLight.position.set(bossLightPos.x, bossLightPos.y, 120);
       this.bossAccentLight.color.setHex(bossLightPos.col);
-      this.bossAccentLight.intensity = 2.4 + Math.sin(time * 6) * 0.5;
+      this.bossAccentLight.intensity = 220 + Math.sin(time * 6) * 45;
     } else {
       this.bossAccentLight.intensity = 0;
     }
