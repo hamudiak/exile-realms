@@ -1,3 +1,4 @@
+import { SceneShadows, ShadowShape, enemyShadow } from './threeShadows';
 import * as THREE from 'three';
 import { DynamicLightSource, QualityBudget, SolarLunarState } from './lighting';
 import { DragonRenderEntry, DragonStrikeEntry, ThreeDragonManager } from './threeDragons';
@@ -89,9 +90,7 @@ interface RigJoints {
   jaw?: THREE.Group;
   weapon?: THREE.Group;
   aura?: THREE.Mesh;
-  contactShadow?: THREE.Mesh;
-  castShadow?: THREE.Mesh;
-  castScale?: number;
+  shadow: ShadowShape;
   materials: THREE.MeshStandardMaterial[];
   baseEmissive: number[];
   baseOpacity: number[];
@@ -330,8 +329,21 @@ export class ThreeEnemyRenderer {
   private geoHalo: THREE.TorusGeometry;
   private geoWingPanel: THREE.BufferGeometry;
   private geoBlade: THREE.ConeGeometry;
-  private geoShadowPlane: THREE.PlaneGeometry;
-  private geoCastShadowUnit: THREE.PlaneGeometry;
+  private shadows: SceneShadows;
+  private compiledGltfKeys = new Set<string>();
+  private compilingGltfKeys = new Set<string>();
+  private worldShadersWarmed = false;
+  private preloadedEnemyPaths = [
+    'props/chest_closed.glb',
+    'props/chest_open.glb',
+    'v2/enemies/dire_boar_lod0.glb',
+    'enemies/slime_green.glb',
+    'enemies/wolf_animated.glb',
+    'enemies/raider.glb',
+    'enemies/tiki_treant.glb',
+    'enemies/skeleton_mage.glb'
+  ];
+  private retired = false;
 
   constructor(canvas: HTMLCanvasElement, mobileMode: boolean) {
     this.scene = new THREE.Scene();
@@ -355,11 +367,7 @@ export class ThreeEnemyRenderer {
 
     this.pbrLib = makePbrTextureLibrary();
     this.gltfBank = new ThreeGltfBank();
-    this.gltfBank.preload([
-      'props/chest_closed.glb',
-      'props/chest_open.glb',
-      'v2/enemies/dire_boar_lod0.glb',
-    ]);
+    this.gltfBank.preload(this.preloadedEnemyPaths);
     this.v2Loader = new ThreeV2AssetLoader();
     this.v2Loader.preload(V2_VERTICAL_SLICE_SPECS.player_damage_dealer);
     this.v2Loader.preload(V2_VERTICAL_SLICE_SPECS.player_support);
@@ -409,10 +417,7 @@ export class ThreeEnemyRenderer {
     this.geoGemCore = new THREE.OctahedronGeometry(2.6, 0);
     this.geoHalo = new THREE.TorusGeometry(9.4, 0.68, 7, 26);
     this.geoBlade = new THREE.ConeGeometry(1.25, 12.2, 4);
-    this.geoShadowPlane = new THREE.PlaneGeometry(18, 12);
-    this.geoCastShadowUnit = new THREE.PlaneGeometry(1, 1);
-    this.geoCastShadowUnit.rotateX(-Math.PI / 2);
-    this.geoCastShadowUnit.translate(0.36, 0, 0);
+    this.shadows = new SceneShadows(this.scene, this.pbrLib);
 
     const wA = new THREE.CatmullRomCurve3([new THREE.Vector3(0, 0, 0), new THREE.Vector3(8, 5.5, -1), new THREE.Vector3(15, 2.5, -4)]);
     const wB = new THREE.CatmullRomCurve3([new THREE.Vector3(0, -2, -2), new THREE.Vector3(7, -3.5, -7), new THREE.Vector3(12, -5.5, -10)]);
@@ -688,17 +693,89 @@ export class ThreeEnemyRenderer {
     return g;
   }
 
+  /** Idle async shader warmup for common Standard/Physical/Skinned enemy & prop permutations to avoid mid-flight compile freezes. */
+  private prepareWorldShaders() {
+    if (this.worldShadersWarmed || !this.renderer || this.retired) return;
+    if (!this.preloadedEnemyPaths.every((p) => this.gltfBank.isLoaded(p) || this.gltfBank.isFailed(p))) return;
+    this.worldShadersWarmed = true;
+    const renderer = this.renderer;
+    const run = async () => {
+      if (this.retired || renderer.getContext().isContextLost()) return;
+      // 1. Warm common procedural Standard + Physical (clearcoat) shader variants with PBR texture maps
+      const dummyGeo = new THREE.BoxGeometry(1, 1, 1);
+      const dummyMats: THREE.Material[] = [
+        new THREE.MeshStandardMaterial({ map: this.pbrLib.skinScales.map, bumpMap: this.pbrLib.skinScales.bumpMap, roughnessMap: this.pbrLib.skinScales.roughnessMap }),
+        new THREE.MeshPhysicalMaterial({ map: this.pbrLib.skinScales.map, bumpMap: this.pbrLib.skinScales.bumpMap, roughnessMap: this.pbrLib.skinScales.roughnessMap, clearcoat: 0.8 }),
+        new THREE.MeshPhysicalMaterial({ color: 0x1e293b, emissive: 0x7f1d1d, metalness: 0.9, roughness: 0.1, clearcoat: 1.0 })
+      ];
+      try {
+        for (const mat of dummyMats) {
+          if (this.retired || renderer.getContext().isContextLost()) break;
+          const m = new THREE.Mesh(dummyGeo, mat);
+          await renderer.compileAsync(m, this.camera, this.scene);
+        }
+      } catch {
+        // Fallback: regular rendering compiles on demand
+      } finally {
+        dummyGeo.dispose();
+        for (const mat of dummyMats) mat.dispose();
+      }
+      // 2. Warm preloaded enemy & prop GLB scenes one by one during idle
+      for (const relPath of this.preloadedEnemyPaths) {
+        if (this.retired || renderer.getContext().isContextLost()) return;
+        const sc = this.gltfBank.getCachedScene(relPath);
+        if (!sc) continue;
+        try {
+          await renderer.compileAsync(sc, this.camera, this.scene);
+          this.compiledGltfKeys.add(`glb:${relPath}:o`);
+        } catch {
+          // ignore
+        }
+      }
+    };
+    const trigger = () => void run();
+    if (window.requestIdleCallback) window.requestIdleCallback(trigger, { timeout: 1500 });
+    else window.setTimeout(trigger, 120);
+  }
+
+  private ensureCompiledAsync(cacheKey: string, obj: THREE.Object3D): boolean {
+    if (this.compiledGltfKeys.has(cacheKey)) return true;
+    if (!this.renderer || this.retired || this.renderer.getContext().isContextLost()) {
+      this.compiledGltfKeys.add(cacheKey);
+      return true;
+    }
+    if (!this.compilingGltfKeys.has(cacheKey)) {
+      this.compilingGltfKeys.add(cacheKey);
+      const renderer = this.renderer;
+      void renderer
+        .compileAsync(obj, this.camera, this.scene)
+        .catch(() => {})
+        .finally(() => {
+          this.compilingGltfKeys.delete(cacheKey);
+          this.compiledGltfKeys.add(cacheKey);
+        });
+    }
+    return false;
+  }
+
   private ensureEnemyGltf(rig: RigJoints) {
     if (!rig.v2Rig && rig.v2Spec) {
       const v2 = this.v2Loader.tryCreateRig(rig.v2Spec, 'common');
       if (v2) {
         rig.v2Rig = v2;
         rig.body.add(v2.root);
-        rig.fallbackBody.visible = false;
+        const ready = this.ensureCompiledAsync(`v2:${rig.v2Spec.id}`, v2.root);
+        v2.root.visible = ready;
+        rig.fallbackBody.visible = !ready;
         if (rig.gltf) rig.gltf.root.visible = false;
         rig.materials = v2.materials;
         rig.baseEmissive = v2.baseEmissive;
         rig.baseOpacity = v2.baseOpacity;
+      }
+    } else if (rig.v2Rig && !rig.v2Rig.root.visible && rig.v2Spec) {
+      if (this.ensureCompiledAsync(`v2:${rig.v2Spec.id}`, rig.v2Rig.root)) {
+        rig.v2Rig.root.visible = true;
+        rig.fallbackBody.visible = false;
       }
     }
     if (!rig.v2Rig && !rig.gltf && rig.gltfSpec) {
@@ -706,12 +783,21 @@ export class ThreeEnemyRenderer {
       if (inst) {
         rig.gltf = inst;
         rig.body.add(inst.root);
-        rig.fallbackBody.visible = false;
+        const cKey = `glb:${rig.gltfSpec.path}:${rig.gltfSpec.opts.opacity && rig.gltfSpec.opts.opacity < 0.99 ? 't' : 'o'}`;
+        const ready = this.ensureCompiledAsync(cKey, inst.root);
+        inst.root.visible = ready;
+        rig.fallbackBody.visible = !ready;
         if (inst.materials.length > 0) {
           rig.materials = inst.materials;
           rig.baseEmissive = inst.baseEmissive;
           rig.baseOpacity = inst.baseOpacity;
         }
+      }
+    } else if (!rig.v2Rig && rig.gltf && !rig.gltf.root.visible && rig.gltfSpec) {
+      const cKey = `glb:${rig.gltfSpec.path}:${rig.gltfSpec.opts.opacity && rig.gltfSpec.opts.opacity < 0.99 ? 't' : 'o'}`;
+      if (this.ensureCompiledAsync(cKey, rig.gltf.root)) {
+        rig.gltf.root.visible = true;
+        rig.fallbackBody.visible = false;
       }
     }
     if (!rig.disguiseGltf && rig.disguiseGltfSpec && rig.disguiseGroup) {
@@ -736,29 +822,10 @@ export class ThreeEnemyRenderer {
     const head = new THREE.Group();
     tiltGroup.add(body);
 
-    // HD Dual-Layer Grounded Shadow: Crisp 512px Contact AO + Sun/Moon-Tracking Directional Cast Shadow!
-    const isMajor = spec.family === 'boss' || spec.family === 'ultra' || spec.scaleMult >= 1.5;
-    const shScale = Math.max(0.72, spec.family === 'ultra' ? 1.48 : spec.family === 'boss' ? 1.32 : 1.05);
-    const sh = new THREE.Mesh(
-      this.geoShadowPlane,
-      new THREE.MeshBasicMaterial({ map: this.pbrLib.contactAoTex, transparent: true, depthWrite: false, opacity: isMajor ? 0.88 : 0.78 })
-    );
-    sh.rotation.x = -Math.PI / 2;
-    sh.position.y = 0.24;
-    sh.scale.set(shScale, shScale, 1);
-    sh.renderOrder = -8;
-    const shCast = new THREE.Mesh(
-      this.geoCastShadowUnit,
-      new THREE.MeshBasicMaterial({ map: this.pbrLib.castShadowTex, transparent: true, depthWrite: false, opacity: isMajor ? 0.54 : 0.42 })
-    );
-    shCast.position.y = 0.16;
-    shCast.renderOrder = -9;
-    tiltGroup.add(shCast, sh);
-
     const isBarrowSkel = /^(std|mini|boss)_skeleton$/.test(key);
     const rig: RigJoints = {
       key, spec, root, tiltGroup, body, fallbackBody, head,
-      contactShadow: sh, castShadow: shCast, castScale: shScale,
+      shadow: enemyShadow(tiltGroup, spec.family),
       gltfSpec: resolveEnemyGltf(key, spec),
       v2Spec: isBarrowSkel && V2_VERTICAL_SLICE_SPECS.barrow_skeleton.enabled
         ? V2_VERTICAL_SLICE_SPECS.barrow_skeleton
@@ -1092,6 +1159,7 @@ export class ThreeEnemyRenderer {
     };
     const shadowDistLimit = budget?.shadowDistance ?? 380;
     const aoStrength = budget?.aoStrength ?? 1.0;
+    this.shadows.begin(logicalW, logicalH, activeSolar, shadowDistLimit, aoStrength, redMoonActive);
 
     const ultraSmooth = Boolean(budget?.ultraSmooth);
     const wantEnv = ultraSmooth ? null : this.envTex;
@@ -1202,30 +1270,7 @@ export class ThreeEnemyRenderer {
       rig.root.scale.setScalar(sc);
       rig.tiltGroup.rotation.set(0.5, 0, 0);
 
-      // Update dynamic sun/moon-tracking cast shadow + crisp contact AO
-      if (rig.contactShadow) {
-        (rig.contactShadow.material as THREE.MeshBasicMaterial).opacity = Math.min(0.92, (rig.spec.family === 'boss' || rig.spec.family === 'ultra' ? 0.86 : 0.74) * aoStrength);
-      }
-      if (rig.castShadow) {
-        if (shadowDistLimit <= 0) {
-          rig.castShadow.visible = false;
-        } else {
-          const sd = Math.hypot(e.x - (camX + logicalW * 0.5), e.y - (camY + logicalH * 0.5));
-          const fade = sd > shadowDistLimit * 1.15 ? 0 : sd <= shadowDistLimit * 0.75 ? 1 : Math.max(0, 1 - (sd - shadowDistLimit * 0.75) / (shadowDistLimit * 0.4));
-          rig.castShadow.visible = fade > 0.04;
-          const cSc = rig.castScale ?? 1.0;
-          const hf = rig.spec.family === 'ultra' ? 1.45 : rig.spec.family === 'boss' ? 1.3 : 1.0;
-          rig.castShadow.rotation.y = -activeSolar.shadowAngle;
-          rig.castShadow.scale.set(17.5 * cSc * activeSolar.shadowLength * hf, 1, 12.2 * cSc);
-          const csMat = rig.castShadow.material as THREE.MeshBasicMaterial;
-          const wantTex = redMoonActive ? this.pbrLib.redMoonCastShadowTex : this.pbrLib.castShadowTex;
-          if (csMat.map !== wantTex) {
-            csMat.map = wantTex;
-            csMat.needsUpdate = true;
-          }
-          csMat.opacity = Math.min(0.95, activeSolar.shadowAlpha * (redMoonActive ? 1.25 : 1.0) * fade);
-        }
-      }
+      this.shadows.add(rig.shadow);
 
       // Track closest visible Boss / Ultra Boss for dynamic accent lighting
       if (worldCtx && (e.isUltraMythical || e.rarity === 'elite_boss')) {
@@ -1371,14 +1416,21 @@ export class ThreeEnemyRenderer {
       const d = this.dying[i];
       d.timer += dt;
       const p = Math.min(1, d.timer / d.duration);
-      d.rig.root.position.set(d.x - camX, -(d.y - camY) - p * 4, 0);
-      d.rig.root.scale.setScalar(d.scale * (1 - p * 0.25));
+      const shrink = p > 0.62 ? Math.max(0.01, (1 - (p - 0.62) / 0.38) * 0.85) : 1 - p * 0.24;
+      d.rig.root.position.set(d.x - camX, -(d.y - camY) - p * 6, 0);
+      d.rig.root.scale.setScalar(d.scale * shrink);
       d.rig.tiltGroup.rotation.set(0.5 + (d.rig.v2Rig ? p * 0.35 : p * 1.45), 0, 0);
+      this.shadows.add(d.rig.shadow, true, 1 - p);
       d.rig.body.rotation.y = d.yaw;
       if (d.rig.v2Rig) this.v2Loader.updateAnim(d.rig.v2Rig, 'death', dt);
       for (let m = 0; m < d.rig.materials.length; m++) {
-        d.rig.materials[m].transparent = true;
-        d.rig.materials[m].opacity = d.rig.baseOpacity[m] * (1 - p);
+        // Keep opaque materials opaque during death sink/shrink so Three.js never recompiles transparent shaders mid-combat!
+        if (d.rig.baseOpacity[m] < 0.99) {
+          d.rig.materials[m].opacity = d.rig.baseOpacity[m] * (1 - p);
+        }
+        if (d.rig.baseEmissive[m] > 0) {
+          d.rig.materials[m].emissiveIntensity = d.rig.baseEmissive[m] * (1 - p);
+        }
       }
       if (p >= 1) {
         this.releaseRig(d.rig);
@@ -1392,11 +1444,14 @@ export class ThreeEnemyRenderer {
           worldCtx.heroes, worldCtx.summons, worldCtx.remotePlayers,
           worldCtx.playerX, worldCtx.playerY, camX, camY, logicalW, logicalH,
           time, dt, mobileMode, worldCtx.epochSec, worldCtx.hiddenPropId,
-          activeSolar, shadowDistLimit, aoStrength, redMoonActive,
+          activeSolar, this.shadows,
           budget?.terrainAnimations ?? true, budget?.volumetricPropVfx ?? true, ultraSmooth, worldCtx.terrain
         )
       : 0;
 
+    this.shadows.finish();
+    this.dragonManager.prepareShaders(this.renderer, this.camera);
+    this.prepareWorldShaders();
     const dragonVisCount = this.dragonManager.update(
       dragons, dragonStrikes, camX, camY, logicalW, logicalH, time, dt
     );
@@ -1413,6 +1468,7 @@ export class ThreeEnemyRenderer {
   }
 
   destroy() {
+    this.retired = true;
     this.dragonManager.destroy();
     this.worldManager.destroy();
     for (const list of this.pools.values()) {
@@ -1446,8 +1502,7 @@ export class ThreeEnemyRenderer {
     this.geoHalo.dispose();
     this.geoWingPanel.dispose();
     this.geoBlade.dispose();
-    this.geoShadowPlane.dispose();
-    this.geoCastShadowUnit.dispose();
+    this.shadows.destroy();
     this.scene.environment = null;
     this.envTex?.dispose();
     this.envTex = null;

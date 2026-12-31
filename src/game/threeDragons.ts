@@ -208,6 +208,7 @@ export class ThreeDragonManager {
   private models = new Map<DragonId, THREE.Group>();
   private pool = new Map<string, Flight>();
   private retired = false;
+  private warmupQueued = false;
   private rings = new THREE.InstancedMesh(
     new THREE.RingGeometry(0.91, 1, 40),
     new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, opacity: 0.87 }),
@@ -239,6 +240,30 @@ export class ThreeDragonManager {
       );
     }
   }
+  // All three models share the same shader variants. Compile one hidden rig
+  // (including its breath ribbon) and the strike effects using the world lights.
+  prepareShaders(renderer: THREE.WebGLRenderer, camera: THREE.Camera) {
+    if (this.warmupQueued || !this.models.size) return;
+    const rig = this.pool.values().next().value;
+    if (!rig) return;
+    this.warmupQueued = true;
+    const prepare = async () => {
+      if (this.retired || renderer.getContext().isContextLost()) return;
+      // Instanced color must exist when compiling the strike materials.
+      if (!this.rings.instanceColor) this.rings.setColorAt(0, color);
+      if (!this.bolts.instanceColor) this.bolts.setColorAt(0, color);
+      for (const model of [rig.root, this.rings, this.bolts]) {
+        if (this.retired || renderer.getContext().isContextLost()) return;
+        await renderer.compileAsync(model, camera, this.scene);
+      }
+    };
+    const run = () => void prepare().catch(() => {
+      // Normal rendering will compile any program that was not prepared.
+    });
+    if (window.requestIdleCallback) window.requestIdleCallback(run, { timeout: 1500 });
+    else window.setTimeout(run, 100);
+  }
+
   ready(id: DragonId) {
     return this.models.has(id);
   }

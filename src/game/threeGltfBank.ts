@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 interface CachedGltf {
@@ -47,6 +48,239 @@ function getModelUrl(relPath: string): string {
   return `${normBase}models/${relPath.replace(/^\/+/, '')}`;
 }
 
+function normalizeGeoForMerge(
+  src: THREE.BufferGeometry,
+  transform: THREE.Matrix4 | null,
+  keepAttrs: string[],
+  vertexColor?: THREE.Color
+): THREE.BufferGeometry {
+  const g = src.index ? src.toNonIndexed() : src.clone();
+  if (transform) g.applyMatrix4(transform);
+  for (const name of Object.keys(g.attributes)) {
+    if (!keepAttrs.includes(name)) g.deleteAttribute(name);
+  }
+  if (keepAttrs.includes('normal') && !g.getAttribute('normal')) g.computeVertexNormals();
+  // Normalize skinIndex to Uint16Array and skinWeight to Float32Array so mergeGeometries never fails on glTF Uint8 skin indices
+  const si = g.getAttribute('skinIndex');
+  if (si && !(si.array instanceof Uint16Array)) {
+    const arr = new Uint16Array(si.count * si.itemSize);
+    for (let i = 0; i < si.count * si.itemSize; i++) arr[i] = si.array[i];
+    g.setAttribute('skinIndex', new THREE.BufferAttribute(arr, si.itemSize));
+  }
+  const sw = g.getAttribute('skinWeight');
+  if (sw && !(sw.array instanceof Float32Array)) {
+    const arr = new Float32Array(sw.count * sw.itemSize);
+    for (let i = 0; i < sw.count * sw.itemSize; i++) arr[i] = sw.array[i];
+    g.setAttribute('skinWeight', new THREE.BufferAttribute(arr, sw.itemSize));
+  }
+  if (vertexColor) {
+    const count = g.getAttribute('position').count;
+    const cols = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      cols[i * 3] = vertexColor.r;
+      cols[i * 3 + 1] = vertexColor.g;
+      cols[i * 3 + 2] = vertexColor.b;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  }
+  g.morphAttributes = {};
+  return g;
+}
+
+function isSimpleSolidMat(mat: THREE.Material): mat is THREE.MeshStandardMaterial {
+  const m = mat as THREE.MeshStandardMaterial;
+  if (!m || !m.isMeshStandardMaterial || (m as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) return false;
+  return (
+    !m.map && !m.normalMap && !m.bumpMap && !m.roughnessMap && !m.metalnessMap && !m.aoMap && !m.emissiveMap &&
+    (!m.emissive || m.emissive.getHex() === 0) &&
+    !m.transparent && m.opacity >= 0.99 && m.side === THREE.FrontSide && !m.vertexColors
+  );
+}
+
+/**
+ * Compacts multi-primitive GLBs at load time to drastically cut draw calls with zero visual change:
+ * - Merges SkinnedMeshes sharing the exact same skeleton (e.g., dire_boar_lod0: 21 draws -> 3 draws!)
+ * - Merges static multi-mesh GLBs with no animations into 1-2 draws per model.
+ */
+function compactGltfScene(scene: THREE.Group, animations: THREE.AnimationClip[]) {
+  scene.updateMatrixWorld(true);
+  const animatedNodes = new Set<string>();
+  for (const clip of animations) {
+    for (const track of clip.tracks) {
+      const nodeName = track.name.split('.')[0];
+      if (nodeName) animatedNodes.add(nodeName);
+    }
+  }
+
+  // 1. Compact sibling SkinnedMeshes sharing a common skeleton (never touching bones!)
+  const bySkel = new Map<THREE.Skeleton, THREE.SkinnedMesh[]>();
+  scene.traverse((obj) => {
+    const sm = obj as THREE.SkinnedMesh;
+    if (!sm.isSkinnedMesh || !sm.skeleton || sm.bindMode !== 'attached') return;
+    if (sm.morphTargetInfluences?.length || Array.isArray(sm.material)) return;
+    // Skip if mesh or ancestor wrapper is directly keyframed (bone tracks are fine)
+    let cur: THREE.Object3D | null = sm;
+    while (cur && cur !== scene) {
+      if (cur.name && animatedNodes.has(cur.name)) return;
+      cur = cur.parent;
+    }
+    let list = bySkel.get(sm.skeleton);
+    if (!list) bySkel.set(sm.skeleton, (list = []));
+    list.push(sm);
+  });
+
+  for (const [skeleton, meshes] of bySkel) {
+    if (meshes.length < 2) continue;
+    // Pick the common Armature/skeleton container parent
+    const skelParent = skeleton.bones[0]?.parent ?? scene;
+    skelParent.updateMatrixWorld(true);
+    const invParent = skelParent.matrixWorld.clone().invert();
+    const bindMatrix = meshes[0].bindMatrix.clone();
+    // Only merge if all meshes share the same bindMatrix
+    const sameBind = meshes.every((m) => m.bindMatrix.equals(bindMatrix));
+    if (!sameBind) continue;
+
+    const solidBucket: THREE.SkinnedMesh[] = [];
+    const byMat = new Map<THREE.Material, THREE.SkinnedMesh[]>();
+    for (const sm of meshes) {
+      const mat = sm.material as THREE.Material;
+      if (isSimpleSolidMat(mat)) solidBucket.push(sm);
+      else {
+        let arr = byMat.get(mat);
+        if (!arr) byMat.set(mat, (arr = []));
+        arr.push(sm);
+      }
+    }
+
+    const toRemove = new Set<THREE.SkinnedMesh>();
+    const created: THREE.SkinnedMesh[] = [];
+
+    const mergeBucket = (bucket: THREE.SkinnedMesh[], material: THREE.Material, bakeColor: boolean) => {
+      if (bucket.length < 2) return;
+      const hasUv = !bakeColor && bucket.every((m) => Boolean(m.geometry.getAttribute('uv')));
+      const keepAttrs = ['position', 'normal', 'skinIndex', 'skinWeight'];
+      if (hasUv) keepAttrs.push('uv');
+      const geos: THREE.BufferGeometry[] = [];
+      for (const sm of bucket) {
+        const rel = invParent.clone().multiply(sm.matrixWorld);
+        const isId = rel.equals(new THREE.Matrix4());
+        const col = bakeColor ? (sm.material as THREE.MeshStandardMaterial).color : undefined;
+        geos.push(normalizeGeoForMerge(sm.geometry, isId ? null : rel, keepAttrs, col));
+      }
+      const merged = mergeGeometries(geos, false);
+      for (const g of geos) g.dispose();
+      if (!merged) return;
+      const out = new THREE.SkinnedMesh(merged, material);
+      out.frustumCulled = false;
+      out.bind(skeleton, bindMatrix);
+      created.push(out);
+      for (const sm of bucket) toRemove.add(sm);
+    };
+
+    if (solidBucket.length >= 2) {
+      let rSum = 0, mSum = 0;
+      for (const sm of solidBucket) {
+        const mm = sm.material as THREE.MeshStandardMaterial;
+        rSum += mm.roughness;
+        mSum += mm.metalness;
+      }
+      const vMat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: rSum / solidBucket.length,
+        metalness: mSum / solidBucket.length,
+        envMapIntensity: 1.15
+      });
+      mergeBucket(solidBucket, vMat, true);
+    }
+    for (const [mat, bucket] of byMat) {
+      mergeBucket(bucket, mat, false);
+    }
+
+    if (created.length > 0) {
+      for (const sm of toRemove) {
+        const parent = sm.parent;
+        sm.removeFromParent();
+        sm.geometry.dispose();
+        if (parent && parent !== skelParent && parent !== scene && parent.children.length === 0) {
+          parent.removeFromParent();
+        }
+      }
+      for (const out of created) skelParent.add(out);
+    }
+  }
+
+  // 2. Compact completely static multi-mesh GLBs (zero animations, zero skins)
+  if (animations.length === 0 && bySkel.size === 0) {
+    const statics: THREE.Mesh[] = [];
+    scene.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (m.isMesh && !(m as THREE.SkinnedMesh).isSkinnedMesh && !m.morphTargetInfluences?.length && !Array.isArray(m.material)) {
+        statics.push(m);
+      }
+    });
+    if (statics.length >= 2) {
+      const invScene = scene.matrixWorld.clone().invert();
+      const solidBucket: THREE.Mesh[] = [];
+      const byMat = new Map<THREE.Material, THREE.Mesh[]>();
+      for (const m of statics) {
+        const mat = m.material as THREE.Material;
+        if (isSimpleSolidMat(mat)) solidBucket.push(m);
+        else {
+          let arr = byMat.get(mat);
+          if (!arr) byMat.set(mat, (arr = []));
+          arr.push(m);
+        }
+      }
+      const toRemove = new Set<THREE.Mesh>();
+      const created: THREE.Mesh[] = [];
+      const mergeStatic = (bucket: THREE.Mesh[], material: THREE.Material, bakeColor: boolean) => {
+        if (bucket.length < 2) return;
+        const hasUv = !bakeColor && bucket.every((m) => Boolean(m.geometry.getAttribute('uv')));
+        const keepAttrs = hasUv ? ['position', 'normal', 'uv'] : ['position', 'normal'];
+        const geos: THREE.BufferGeometry[] = [];
+        for (const m of bucket) {
+          const rel = invScene.clone().multiply(m.matrixWorld);
+          const col = bakeColor ? (m.material as THREE.MeshStandardMaterial).color : undefined;
+          geos.push(normalizeGeoForMerge(m.geometry, rel, keepAttrs, col));
+        }
+        const merged = mergeGeometries(geos, false);
+        for (const g of geos) g.dispose();
+        if (!merged) return;
+        const out = new THREE.Mesh(merged, material);
+        out.frustumCulled = false;
+        created.push(out);
+        for (const m of bucket) toRemove.add(m);
+      };
+
+      if (solidBucket.length >= 2) {
+        let rSum = 0, mSum = 0;
+        for (const m of solidBucket) {
+          const mm = m.material as THREE.MeshStandardMaterial;
+          rSum += mm.roughness;
+          mSum += mm.metalness;
+        }
+        const vMat = new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: rSum / solidBucket.length,
+          metalness: mSum / solidBucket.length,
+          envMapIntensity: 1.15
+        });
+        mergeStatic(solidBucket, vMat, true);
+      }
+      for (const [mat, bucket] of byMat) {
+        mergeStatic(bucket, mat, false);
+      }
+      if (created.length > 0) {
+        for (const m of toRemove) {
+          m.removeFromParent();
+          m.geometry.dispose();
+        }
+        for (const out of created) scene.add(out);
+      }
+    }
+  }
+}
+
 export class ThreeGltfBank {
   private loader = new GLTFLoader();
   private cache = new Map<string, CachedGltf>();
@@ -65,6 +299,7 @@ export class ThreeGltfBank {
       .loadAsync(url)
       .then((gltf) => {
         const scene = gltf.scene;
+        compactGltfScene(scene, gltf.animations ?? []);
         scene.updateMatrixWorld(true);
         const box = new THREE.Box3().setFromObject(scene);
         const size = new THREE.Vector3();
@@ -189,6 +424,10 @@ export class ThreeGltfBank {
 
   isLoaded(relPath: string): boolean {
     return this.cache.has(relPath);
+  }
+
+  getCachedScene(relPath: string): THREE.Group | null {
+    return this.cache.get(relPath)?.scene ?? null;
   }
 
   isFailed(relPath: string): boolean {

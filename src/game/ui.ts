@@ -2897,8 +2897,10 @@ export class GameUI {
       const chip = document.createElement('div');
       chip.className = `hotbar-chip ${this.selectedSkill === def.id ? 'selected' : ''}`;
       chip.style.borderColor = def.color;
-      chip.style.position = 'relative';
-      chip.innerHTML = `<span class="hc-key">${SKILL_SLOT_KEYS[idx]}</span><span class="hc-ico"></span><span class="hc-name">${def.name}</span><span class="hc-lv">${linked}/${def.maxSockets}•L${slv}</span>`;
+      chip.title = def.name;
+      chip.innerHTML = `<span class="hc-ico"></span><span class="hc-name">${def.name}</span>
+        <span class="hc-info"><span class="hc-key">${SKILL_SLOT_KEYS[idx]}</span>
+        <span class="hc-lv">${linked}/${def.maxSockets}•L${slv}</span></span>`;
       chip.querySelector('.hc-ico')!.appendChild(this.iconEl(`skill_${def.id}`));
       chip.addEventListener('click', () => {
         this.selectedSkill = def.id;

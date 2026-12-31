@@ -50,20 +50,31 @@ export class ResolutionControl {
   private elapsed = 0;
   private frames = 0;
   private good = 0;
+  private slow = 0;
   sample(seconds: number) {
-    if (seconds <= 0 || seconds >= 1) return false;
+    // Ignore isolated load/shader/GC hitches (>= 200ms) while catching sustained 5..54 FPS GPU load.
+    if (seconds <= 0 || seconds >= 0.2) return false;
     this.elapsed += seconds;
     this.frames++;
     if (this.elapsed < 0.5) return false;
     const windowTime = this.elapsed;
     const fps = this.frames / this.elapsed;
     this.elapsed = this.frames = 0;
-    this.good = fps >= 59 ? this.good + windowTime : 0;
     const previous = this.scale;
-    if (fps < 55) this.scale = Math.max(0.55, this.scale - (fps < 40 ? 0.225 : 0.15));
-    if (this.good >= 6) {
-      this.scale = Math.min(1, this.scale + 0.05);
+    if (fps < 53) {
       this.good = 0;
+      this.slow++;
+      // Require 2 consecutive slow windows (~1s sustained load) before stepping down resolution.
+      if (this.slow >= 2) {
+        this.scale = Math.max(0.55, this.scale - (fps < 40 ? 0.225 : 0.12));
+      }
+    } else {
+      this.slow = 0;
+      this.good = fps >= 57.5 ? this.good + windowTime : 0;
+      if (this.good >= 2) {
+        this.scale = Math.min(1, +(this.scale + 0.05).toFixed(2));
+        this.good = 0;
+      }
     }
     return previous !== this.scale;
   }

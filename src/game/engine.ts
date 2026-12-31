@@ -535,6 +535,7 @@ export class GameEngine {
     return Math.max(Math.min(0.5, ratio), ratio * this.resolution.scale);
   }
   private fpsSmoothed = 60;
+  private perfWarmupTimer = 1.5;
   private meter?: HTMLDivElement;
   private meterFrames: number[] = [];
 
@@ -709,7 +710,7 @@ export class GameEngine {
           // Empty server: wake boss/ultra-boss timers ONLY when first player enters!
           this.startEmptyServerSpawnTimers();
           if (isRelogin) {
-            resetMapServerState(mapId, shardId).catch(() => {});
+            if (this.isAuthenticated) resetMapServerState(mapId, shardId).catch(() => {});
             this.sessionShardStates.delete(key);
             this.onToast(
               this.enteredNewServerOnLogin
@@ -932,8 +933,8 @@ export class GameEngine {
 
     if (new URLSearchParams(location.search).get('perf') === '1') {
       this.meter = document.createElement('div');
-      this.meter.style.cssText = 'position:fixed;left:50%;top:52px;transform:translateX(-50%);z-index:5000;background:#07111cdd;color:#c5f9d5;padding:4px 8px;border-radius:5px;pointer-events:none;font:11px monospace;white-space:nowrap';
-      document.body.appendChild(this.meter);
+      this.meter.id = 'perf-meter';
+      document.querySelector('#hud-topleft .topleft-pills-row')!.after(this.meter);
     }
     this.bindEvents();
     this.handleResize();
@@ -1544,7 +1545,8 @@ export class GameEngine {
     this.sessionShardStates.set(`${this.world.id}:${this.serverShard}`, state);
     if (this.net.online) {
       this.net.broadcastWorldDelta(delta);
-      saveMapServerState(this.world.id, this.serverShard, state).catch(() => {});
+      // Guests can broadcast live changes, but cannot persist public shard state.
+      if (this.isAuthenticated) saveMapServerState(this.world.id, this.serverShard, state).catch(() => {});
     }
   }
 
@@ -1631,7 +1633,7 @@ export class GameEngine {
         hp: boss.hp, maxHp: boss.maxHp, level: boss.level, damage: boss.damage,
         mapId: this.world.id, nextUltraBossAt: nextAt
       });
-      saveMapServerState(this.world.id, this.serverShard, this.getLocalWorldState()).catch(() => {});
+      if (this.isAuthenticated) saveMapServerState(this.world.id, this.serverShard, this.getLocalWorldState()).catch(() => {});
     }
     this.onStateChange();
   }
@@ -2379,7 +2381,7 @@ export class GameEngine {
     const ts = this.world.tileSize;
     const isClear = (wx: number, wy: number) => {
       if (!isTileWalkable(this.world, Math.floor(wx / ts), Math.floor(wy / ts), false)) return false;
-      for (const p of this.world.props) {
+      for (const p of this.propGrid.query(this.world.props, wx - 48, wy - 48, wx + 48, wy + 48)) {
         if (!p.solid) continue;
         if (Math.abs(p.x - wx) > 48 || Math.abs(p.y - wy) > 48) continue;
         if (Math.hypot(p.x - wx, p.y - wy) < p.radius + 5) return false;
@@ -6971,7 +6973,7 @@ export class GameEngine {
       }
       if (this.net.online && !this.soloServerMode) {
         this.net.broadcastEnemyKill(e.id, true, undefined, nextAt);
-        saveMapServerState(this.world.id, this.serverShard, this.getLocalWorldState()).catch(() => {});
+        if (this.isAuthenticated) saveMapServerState(this.world.id, this.serverShard, this.getLocalWorldState()).catch(() => {});
       }
       this.tryDropVoidShard(e.x, e.y, true);
       this.tryDropVoidShard(e.x, e.y, true);
@@ -7438,11 +7440,15 @@ export class GameEngine {
   // ================= Loop =================
   private loop = (ts: number) => {
     const elapsed = Math.max(0, (ts - this.lastTs) / 1000);
-    if (this.started && !document.hidden && this.resolution.sample(elapsed)) {
-      this.threeEnemies.resize(this.cssW, this.cssH, this.mobileMode, this.renderRatio());
-      this.applyLogicalSize();
-    }
     const dt = Math.min(0.05, elapsed);
+    if (this.started && !document.hidden) {
+      if (this.perfWarmupTimer > 0) {
+        this.perfWarmupTimer = Math.max(0, this.perfWarmupTimer - dt);
+      } else if (this.resolution.sample(elapsed)) {
+        this.threeEnemies.resize(this.cssW, this.cssH, this.mobileMode, this.renderRatio());
+        this.applyLogicalSize();
+      }
+    }
     this.lastFrameDt = dt;
     this.lastTs = ts;
     this.time += dt;
