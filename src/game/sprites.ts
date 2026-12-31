@@ -1,5 +1,5 @@
 import { buildSpookyHdFlaskIcon, buildSpookyHdSkillIcon } from './hdIcons';
-import { SKILLS, SKILL_ORDER } from './skills';
+import { SKILLS } from './skills';
 import { SUMMON_ORDER, SUMMON_SKILLS } from './summons';
 import { CritterKind, EnemyArchetype, PropType, SkillDef, SummonSkillId } from './types';
 
@@ -1151,9 +1151,7 @@ export class SpriteBank {
     this.icons['flask_life'] = buildSpookyHdFlaskIcon('flask_life');
     this.icons['flask_mana'] = buildSpookyHdFlaskIcon('flask_mana');
     this.icons['flask_quick'] = buildSpookyHdFlaskIcon('flask_quick');
-    for (const sid of SKILL_ORDER) {
-      this.icons[`skill_${sid}`] = buildSpookyHdSkillIcon(SKILLS[sid]);
-    }
+
     // Ensure ALL 18 summon races have sharp colored jewel icons
     for (const sid of SUMMON_ORDER) {
       const k = `summon_${sid}`;
@@ -1167,7 +1165,17 @@ export class SpriteBank {
     }
   }
 
+  private urls = new Map<string,string>();
   iconDataUrl(key: string): string {
-    return this.icons[key]?.toDataURL() ?? '';
+    if (key.startsWith('dragon_')) key = 'mount_'+key.slice(7,-2);
+    const cached = this.urls.get(key);
+    if (cached) return cached;
+    if (key.startsWith('skill_')) {
+      const def = SKILLS[key.slice(6) as keyof typeof SKILLS];
+      if (def) this.icons[key] ??= buildSpookyHdSkillIcon(def);
+    }
+    const url = this.icons[key]?.toDataURL() ?? '';
+    if (url) this.urls.set(key,url);
+    return url;
   }
 }

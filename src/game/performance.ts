@@ -19,14 +19,16 @@ export class PropGrid {
       props.forEach((p, i) => {
         const key = Math.floor(p.y / 128) * 65536 + Math.floor(p.x / 128);
         let cell = this.cells.get(key);
-        if (!cell) this.cells.set(key, cell = []);
+        if (!cell) this.cells.set(key, (cell = []));
         cell.push(p);
         this.order.set(p, i);
       });
     }
-    const x0 = Math.floor(left / 128), x1 = Math.floor(right / 128);
-    const y0 = Math.floor(top / 128), y1 = Math.floor(bottom / 128);
-    const key = [x0,y0,x1,y1].join(',');
+    const x0 = Math.floor(left / 128),
+      x1 = Math.floor(right / 128);
+    const y0 = Math.floor(top / 128),
+      y1 = Math.floor(bottom / 128);
+    const key = [x0, y0, x1, y1].join(',');
     const cached = this.ranges.get(key);
     if (cached) return cached;
     const result: WorldProp[] = [];
@@ -36,7 +38,7 @@ export class PropGrid {
         if (cell) result.push(...cell);
       }
     }
-    result.sort((a,b) => this.order.get(a)! - this.order.get(b)!);
+    result.sort((a, b) => this.order.get(a)! - this.order.get(b)!);
     if (this.ranges.size >= 256) this.ranges.clear();
     this.ranges.set(key, result);
     return result;
@@ -49,15 +51,16 @@ export class ResolutionControl {
   private frames = 0;
   private good = 0;
   sample(seconds: number) {
-    if (seconds <= 0 || seconds > 0.25) return false;
+    if (seconds <= 0 || seconds >= 1) return false;
     this.elapsed += seconds;
     this.frames++;
-    if (this.elapsed < 1) return false;
+    if (this.elapsed < 0.5) return false;
+    const windowTime = this.elapsed;
     const fps = this.frames / this.elapsed;
     this.elapsed = this.frames = 0;
-    this.good = fps >= 59 ? this.good + 1 : 0;
+    this.good = fps >= 59 ? this.good + windowTime : 0;
     const previous = this.scale;
-    if (fps < 55) this.scale = Math.max(0.55, this.scale - 0.15);
+    if (fps < 55) this.scale = Math.max(0.55, this.scale - (fps < 40 ? 0.225 : 0.15));
     if (this.good >= 6) {
       this.scale = Math.min(1, this.scale + 0.05);
       this.good = 0;

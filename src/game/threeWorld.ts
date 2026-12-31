@@ -1,3 +1,4 @@
+import { Wildlands } from './wildlands';
 import * as THREE from 'three';
 import { SolarLunarState } from './lighting';
 import { getBiomeHazardEpochPhase, isGroundLayerHazard } from './worldThreats';
@@ -139,7 +140,7 @@ function makePbrMat(
       clearcoat: opts.clearcoat,
       clearcoatRoughness: 0.22,
       emissive: opts.emissive ?? 0x000000,
-      emissiveMap: opts.emissive ? set.emissiveMap : undefined,
+      emissiveMap: opts.emissive ? set.emissiveMap ?? null : null,
       emissiveIntensity: opts.emissiveIntensity ?? 0,
       side: opts.side ?? THREE.FrontSide,
       transparent: opts.transparent ?? false,
@@ -155,7 +156,7 @@ function makePbrMat(
     roughness: opts?.roughness ?? 0.72,
     metalness: opts?.metalness ?? 0.08,
     emissive: opts?.emissive ?? 0x000000,
-    emissiveMap: opts?.emissive ? set.emissiveMap : undefined,
+    emissiveMap: opts?.emissive ? set.emissiveMap ?? null : null,
     emissiveIntensity: opts?.emissiveIntensity ?? 0,
     side: opts?.side ?? THREE.FrontSide,
     transparent: opts?.transparent ?? false,
@@ -390,8 +391,10 @@ export class ThreeWorldManager {
   private geoLightPoolUnit: THREE.PlaneGeometry;
   private geoLightConeUnit: THREE.CylinderGeometry;
 
+  private wildlands: Wildlands;
   constructor(scene: THREE.Scene, lib: PbrTextureLibrary, gltfBank: ThreeGltfBank, v2Loader?: ThreeV2AssetLoader) {
     this.scene = scene;
+    this.wildlands = new Wildlands(scene,lib.contactAoTex);
     this.lib = lib;
     this.gltfBank = gltfBank;
     this.v2Loader = v2Loader;
@@ -1613,7 +1616,8 @@ export class ThreeWorldManager {
     redMoonActive = false,
     terrainAnimations = true,
     volumetricPropVfx = true,
-    ultraSmooth = false
+    ultraSmooth = false,
+    terrain?: import('./types').WorldMap
   ): number {
     this.flameShader.uniforms.uTime.value = terrainAnimations ? time : 0;
     this.portalMapShader.uniforms.uTime.value = time;
@@ -1659,7 +1663,13 @@ export class ThreeWorldManager {
       visProps.length = maxProps;
     }
 
+    this.wildlands.begin();
+    if (terrain && !ultraSmooth) count += this.wildlands.cliffs(terrain,camX,camY,logicalW,logicalH);
     for (const { p } of visProps) {
+      if (this.wildlands.prop(p,p.x-camX,camY-p.y,depthZ(p.y),terrainAnimations?time:0)) {
+        count++;
+        continue;
+      }
       const spec = getPropGltfSpec(p.type, p.variant);
       const vc = spec ? spec.variantCount : 2;
       const key = `${p.type}_${Math.abs(p.variant) % vc}`;
@@ -1853,6 +1863,16 @@ export class ThreeWorldManager {
       visCrits.length = maxCrit;
     }
     for (const { c } of visCrits) {
+      let yaw = this.critterYawCache.get(c.id) ?? c.yaw ?? (c.facing < 0 ? -Math.PI/2 : Math.PI/2);
+      if (Math.hypot(c.vx,c.vy)>1.2) {
+        const delta = Math.atan2(c.vx,c.vy)-yaw;
+        yaw += Math.atan2(Math.sin(delta),Math.cos(delta))*(1-Math.exp(-dt*11));
+      }
+      if (this.wildlands.animal(c,c.x-camX,camY-c.y,depthZ(c.y),yaw)) {
+        this.critterYawCache.set(c.id,yaw);
+        count++;
+        continue;
+      }
       const key = `${c.kind}_${c.id % 2}`;
       const o = this.acquire(this.critterPools, key, () => this.buildCritter(c.kind, c.id));
       this.ensureGltfAttached(o);
@@ -1923,6 +1943,8 @@ export class ThreeWorldManager {
         }
       }
     }
+
+    this.wildlands.finish();
 
     // 4. Ground Heroes (FIXED! Rigged Knight & Royal Cleric GLB)
     for (const h of heroes) {
@@ -2077,6 +2099,7 @@ export class ThreeWorldManager {
   }
 
   destroy() {
+    this.wildlands.destroy();
     for (const map of [this.propPools, this.critterPools, this.hazardPools, this.heroPools, this.summonPools]) {
       for (const list of map.values()) {
         for (const item of list) {

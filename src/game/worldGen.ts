@@ -21,8 +21,54 @@ import {
 } from './types';
 import { getMapBiomeHazards, makeOpThreatEntity } from './worldThreats';
 
-export const CHUNK_TILES = 32;
-const MAX_CACHED_CHUNKS = 20;
+export const CHUNK_TILES = 16;
+const MAX_CACHED_CHUNKS = 48; // 48 MiB of RGBA tiles at 2x
+const textured = new WeakSet<WorldMap>();
+let atlas: HTMLImageElement | undefined;
+let pending = false;
+let latestView = '';
+let queuedWorld: WorldMap | undefined;
+const ahead: [number,number][] = [];
+
+function cacheChunk(world: WorldMap, x:number, y:number) {
+  const cache = world.terrainChunks!;
+  const key = x+','+y;
+  const canvas = bakeTerrainChunk(world,x,y);
+  cache.set(key,canvas);
+  if (cache.size > MAX_CACHED_CHUNKS) {
+    const first = cache.keys().next().value;
+    if (first !== undefined) {
+      const old = cache.get(first);
+      if (old) {
+        old.width = 0;
+        old.height = 0;
+      }
+      cache.delete(first);
+    }
+  }
+  return canvas;
+}
+
+// Schedule at most one neighboring chunk per idle callback. A changed view
+// replaces the queue so a portal jump cannot finish baking the old map.
+function warmEdge() {
+  if (pending || !ahead.length || !window.requestIdleCallback) return;
+  pending = true;
+  window.requestIdleCallback(deadline => {
+    pending = false;
+    const world = queuedWorld;
+    if (!world?.terrainChunks) return;
+    if (deadline.timeRemaining() > 3) {
+      while (ahead.length) {
+        const [x,y] = ahead.pop()!;
+        if (world.terrainChunks.has(x+','+y)) continue;
+        cacheChunk(world,x,y);
+        break;
+      }
+    }
+    warmEdge();
+  });
+}
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -259,6 +305,50 @@ function bakeTerrainChunk(world: WorldMap, cx: number, cy: number): HTMLCanvasEl
       const tile = tiles[idx(tx, ty)];
       const px = lx * ts;
       const py = ly * ts;
+      if (atlas?.naturalWidth && (tile==='ground'||tile==='cliff'||tile==='road'||tile==='ruin_floor')) {
+        const rock=tile==='cliff', road=tile==='road', ruin=tile==='ruin_floor';
+        const block=atlas.naturalWidth/2;
+        const step=(block-6)/CHUNK_TILES;
+        const u=(road||ruin?block:0)+3+lx*step;
+        const v=(rock||ruin?block:0)+3+ly*step;
+        // Round only the exposed corners of path tiles, leaving the walk grid intact.
+        if (road) {
+          const top=!isRoadLike(tx,ty-1), bottom=!isRoadLike(tx,ty+1);
+          const left=!isRoadLike(tx-1,ty), right=!isRoadLike(tx+1,ty);
+          const radius = ts*.48;
+          tctx.drawImage(atlas,u-block,v,step,step,px,py,ts,ts);
+          tctx.fillStyle=tDef.groundColors[0];
+          tctx.globalAlpha=.45;
+          tctx.fillRect(px,py,ts,ts);
+          tctx.globalAlpha=1;
+          tctx.save();
+          tctx.beginPath();
+          tctx.roundRect(px,py,ts,ts,[left&&top?radius:0,right&&top?radius:0,
+            right&&bottom?radius:0,left&&bottom?radius:0]);
+          tctx.clip();
+        }
+        tctx.drawImage(atlas,u,v,step,step,px,py,ts,ts);
+        // Keep regional palettes, including the snow and ash biomes.
+        tctx.fillStyle=rock?tDef.cliffFace:road?tDef.roadColor:ruin?tDef.ruinFloor??'#666668':tDef.groundColors[0];
+        tctx.globalAlpha=(road||rock||ruin?.22:.40)+.13*valueNoise(tx,ty,6.5,seed+41);
+        tctx.fillRect(px,py,ts,ts);
+        tctx.globalAlpha=1;
+        if (rock) {
+          tctx.fillStyle='rgba(10,7,14,.48)';
+          tctx.fillRect(px,py+ts*.61,ts,ts*.39);
+          tctx.fillStyle='rgba(255,235,190,.26)';
+          tctx.fillRect(px,py,ts,2);
+        }
+        if (road) {
+          tctx.fillStyle='rgba(26,16,10,.38)';
+          if(!isRoadLike(tx,ty-1)) tctx.fillRect(px,py,ts,3);
+          if(!isRoadLike(tx,ty+1)) tctx.fillRect(px,py+ts-3,ts,3);
+          if(!isRoadLike(tx-1,ty)) tctx.fillRect(px,py,3,ts);
+          if(!isRoadLike(tx+1,ty)) tctx.fillRect(px+ts-3,py,3,ts);
+          tctx.restore();
+        }
+        continue;
+      }
       const nMacro = valueNoise(tx, ty, 6.5, seed + 41);
       const nMid = valueNoise(tx, ty, 2.8, seed + 97);
 
@@ -422,6 +512,15 @@ export function drawWorldTerrain(
   viewH: number
 ) {
   if (!world.terrainChunks) world.terrainChunks = new Map();
+  if (!atlas) {
+    atlas = new Image();
+    atlas.src = import.meta.env.BASE_URL+'earth.webp';
+  }
+  if (atlas.naturalWidth && !textured.has(world)) {
+    world.terrainChunks.clear();
+    textured.add(world);
+    latestView = '';
+  }
   const ts = world.tileSize;
   const chunkPx = CHUNK_TILES * ts;
   const cx0 = Math.max(0, Math.floor(camX / chunkPx));
@@ -429,24 +528,31 @@ export function drawWorldTerrain(
   const cx1 = Math.min(Math.ceil(world.width / CHUNK_TILES) - 1, Math.floor((camX + viewW) / chunkPx));
   const cy1 = Math.min(Math.ceil(world.height / CHUNK_TILES) - 1, Math.floor((camY + viewH) / chunkPx));
 
-  for (let cy = cy0; cy <= cy1; cy++) {
-    for (let cx = cx0; cx <= cx1; cx++) {
-      const key = `${cx},${cy}`;
-      let chunk = world.terrainChunks.get(key);
-      if (!chunk) {
-        chunk = bakeTerrainChunk(world, cx, cy);
-        world.terrainChunks.set(key, chunk);
-        if (world.terrainChunks.size > MAX_CACHED_CHUNKS) {
-          const oldestKey = world.terrainChunks.keys().next().value;
-          if (oldestKey !== undefined) world.terrainChunks.delete(oldestKey);
-        }
-      } else {
-        // Refresh LRU order
-        world.terrainChunks.delete(key);
-        world.terrainChunks.set(key, chunk);
-      }
-      ctx.drawImage(chunk, cx * chunkPx - camX, cy * chunkPx - camY, chunkPx, chunkPx);
+  const view = [cx0,cy0,cx1,cy1].join(',');
+  if (queuedWorld!==world || view!==latestView) {
+    queuedWorld=world;
+    latestView=view;
+    ahead.length=0;
+    for(let y=cy0-1;y<=cy1+1;y++) for(let x=cx0-1;x<=cx1+1;x++){
+      if(x<0||y<0||x*CHUNK_TILES>=world.width||y*CHUNK_TILES>=world.height) continue;
+      if(x>=cx0&&x<=cx1&&y>=cy0&&y<=cy1) continue;
+      if (!world.terrainChunks.has(x+','+y)) ahead.push([x,y]);
     }
+    warmEdge();
+  }
+  for (let cy=cy0;cy<=cy1;cy++) for(let cx=cx0;cx<=cx1;cx++) {
+    const key=cx+','+cy;
+    let chunk=world.terrainChunks.get(key);
+    if(!chunk) chunk=cacheChunk(world,cx,cy);
+    else if (world.terrainChunks.size>=MAX_CACHED_CHUNKS) {
+      world.terrainChunks.delete(key);
+      world.terrainChunks.set(key,chunk);
+    }
+    const x=cx*chunkPx-camX, y=cy*chunkPx-camY;
+    const sx=ctx.canvas.width/viewW, sy=ctx.canvas.height/viewH;
+    const dx=Math.round(x*sx), dy=Math.round(y*sy);
+    ctx.drawImage(chunk,dx/sx,dy/sy,(Math.round((x+chunk.width/2)*sx)-dx)/sx,
+      (Math.round((y+chunk.height/2)*sy)-dy)/sy);
   }
 }
 

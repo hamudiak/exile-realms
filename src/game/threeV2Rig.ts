@@ -56,11 +56,7 @@ export const V2_VERTICAL_SLICE_SPECS: Record<V2UnitSpec['id'], V2UnitSpec> = {
   player_damage_dealer: {
     id: 'player_damage_dealer',
     enabled: true,
-    lodPaths: {
-      lod0: 'v2/player/player_damage_dealer_lod0.glb',
-      lod1: 'v2/player/player_damage_dealer_lod1.glb',
-      lod2: 'v2/player/player_damage_dealer_lod2.glb'
-    },
+    lodPaths: { lod0: 'forge/player_damage_dealer.glb' },
     targetHeight: 24.5,
     yawOffset: 0,
     skinMaps: {}
@@ -68,11 +64,7 @@ export const V2_VERTICAL_SLICE_SPECS: Record<V2UnitSpec['id'], V2UnitSpec> = {
   player_support: {
     id: 'player_support',
     enabled: true,
-    lodPaths: {
-      lod0: 'v2/player/player_support_lod0.glb',
-      lod1: 'v2/player/player_support_lod1.glb',
-      lod2: 'v2/player/player_support_lod2.glb'
-    },
+    lodPaths: { lod0: 'forge/player_support.glb' },
     targetHeight: 24.5,
     yawOffset: 0,
     skinMaps: {}
@@ -80,32 +72,10 @@ export const V2_VERTICAL_SLICE_SPECS: Record<V2UnitSpec['id'], V2UnitSpec> = {
   barrow_skeleton: {
     id: 'barrow_skeleton',
     enabled: true,
-    lodPaths: {
-      lod0: 'v2/enemies/barrow_skeleton_lod0.glb',
-      lod1: 'v2/enemies/barrow_skeleton_lod1.glb',
-      lod2: 'v2/enemies/barrow_skeleton_lod2.glb'
-    },
+    lodPaths: { lod0: 'forge/barrow_skeleton.glb' },
     targetHeight: 21.0,
     yawOffset: 0,
-    targetSkinMaterial: 'Mat_SkeletonBone',
-    skinMaps: {
-      common: {
-        baseColor: 'v2/enemies/skins/common/baseColor.jpg',
-        normal: 'v2/enemies/skins/common/normal.jpg',
-        orm: 'v2/enemies/skins/common/orm.jpg'
-      },
-      rare: {
-        baseColor: 'v2/enemies/skins/rare/baseColor.jpg',
-        normal: 'v2/enemies/skins/rare/normal.jpg',
-        orm: 'v2/enemies/skins/rare/orm.jpg'
-      },
-      legendary: {
-        baseColor: 'v2/enemies/skins/legendary/baseColor.jpg',
-        normal: 'v2/enemies/skins/legendary/normal.jpg',
-        orm: 'v2/enemies/skins/legendary/orm.jpg',
-        emissive: 'v2/enemies/skins/legendary/emissive.jpg'
-      }
-    }
+    skinMaps: {}
   }
 };
 
@@ -446,7 +416,14 @@ export class ThreeV2AssetLoader {
     for (let i = 0; i < inst.materials.length; i++) {
       const mat = inst.materials[i];
       const name = mat.name || '';
-      if (spec.id === 'barrow_skeleton') {
+      if (name.includes('Forge')) {
+        mat.color.setHex(tier === 'legendary' ? 0xffcd8b : tier === 'rare' ? 0xaddcff : 0xffffff);
+        mat.metalness = tier === 'common' ? inst.baseMetalness[i] : 0.45;
+        mat.emissive.setHex(tier === 'legendary' ? 0x562108 : tier === 'rare' ? 0x102548 : 0);
+        mat.emissiveIntensity = tier === 'common' ? 0 : 0.32;
+        inst.baseEmissive[i] = mat.emissiveIntensity;
+        inst.baseEmissiveColors[i] = mat.emissive.getHex();
+      } else if (spec.id === 'barrow_skeleton') {
         if (name.includes('Mat_EyeEmber')) {
           const hex = tier === 'legendary' ? 0xff5a1f : tier === 'rare' ? 0x67e8f9 : 0x4fd1c5;
           const emI = tier === 'legendary' ? 3.2 : tier === 'rare' ? 2.8 : 2.2;

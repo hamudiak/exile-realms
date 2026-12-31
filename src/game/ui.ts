@@ -1,3 +1,4 @@
+import { applySkillArt } from './skillArt';
 import { MAPS, MAP_ORDER, SAGA_INFO, TERRITORIES } from './biomes';
 import { DRAGONS, DRAGON_ORDER, MYTHICAL_GEAR_CATALOG, drawMountedDragon, getDragonStats } from './dragons';
 import { GameEngine, HudSnapshot } from './engine';
@@ -106,6 +107,8 @@ export class GameUI {
   private lastHudSnap: HudSnapshot | null = null;
   private closeQuickWheelFn: (() => void) | null = null;
   private voicePanelOpen: 'none' | 'spk' | 'mic' = 'none';
+  private statusMarkup = '';
+  private questMarkup = '';
   private lastVoiceSnap: VoiceHudSnapshot | null = null;
   private draggingVoicePeerId: string | null = null;
 
@@ -216,8 +219,8 @@ export class GameUI {
 
   private iconEl(key: string): HTMLImageElement {
     const img = document.createElement('img');
-    img.src = this.engine.sprites.iconDataUrl(key);
     img.style.width = '100%'; img.style.height = '100%'; img.style.imageRendering = 'pixelated'; img.draggable = false;
+    applySkillArt(img,key,()=>this.engine.sprites.iconDataUrl(key));
     return img;
   }
 
@@ -1206,9 +1209,10 @@ export class GameUI {
     // Right-side live status icons with live-refreshing tooltips!
     this.lastStatusIcons = snap.statusIcons;
     const sbBar = document.getElementById('status-icons-bar')!;
-    sbBar.innerHTML = snap.statusIcons
+    const statusHtml = snap.statusIcons
       .map((s) => `<div class="status-chip" data-status-id="${s.id}" style="border-color:${s.color};color:${s.color}"><span>${s.icon}</span><span>${s.label}</span></div>`)
       .join('');
+    if (statusHtml !== this.statusMarkup) sbBar.innerHTML = this.statusMarkup = statusHtml;
     if (this.hoveredStatusId) this.refreshStatusTooltip();
 
     document.getElementById('tree-badge')!.classList.toggle('hidden', snap.unspentPassives <= 0);
@@ -1220,10 +1224,11 @@ export class GameUI {
 
     const qtHead = document.querySelector('#quest-tracker .qt-head span');
     if (qtHead) qtHead.textContent = `Quests • T${snap.questTier}`;
-    document.getElementById('qt-list')!.innerHTML = snap.activeQuests.length === 0
+    const questHtml = snap.activeQuests.length === 0
       ? `<div class="qt-row done"><span>Ascend to Tier ${snap.questTier + 1}!</span><span>CLAIM</span></div>`
       : snap.activeQuests.map((q) => `<div class="qt-row ${q.complete ? 'done' : ''}"><span>${q.title}</span><span>${q.complete ? 'CLAIM' : `${q.progress}/${q.target}`}</span></div>`).join('');
 
+    if (questHtml !== this.questMarkup) document.getElementById('qt-list')!.innerHTML = this.questMarkup = questHtml;
     document.getElementById('xp-bar-fill')!.style.width = `${(snap.xp / Math.max(1, snap.xpNeeded)) * 100}%`;
     document.getElementById('xp-text')!.textContent = `${snap.xp} / ${snap.xpNeeded} XP • Vaal ${snap.vaalSouls}/100`;
 
@@ -1259,7 +1264,7 @@ export class GameUI {
         const dKey = `dragon_${snap.equippedMount.dragonId}_${s.slotIndex}`;
         if (ico.getAttribute('data-sid') !== dKey) {
           ico.innerHTML = '';
-          ico.appendChild(this.iconEl(`mount_${snap.equippedMount.dragonId}`));
+          ico.appendChild(this.iconEl(dKey));
           ico.setAttribute('data-sid', dKey);
           se.setAttribute('data-tip-title', `🐉 ${ds.name} (${s.keyLabel})`);
           se.setAttribute('data-tip-body', ds.description);
@@ -1269,7 +1274,8 @@ export class GameUI {
         se.classList.remove('vaal-ready');
         if (dcd > 0.12) { ce.classList.remove('hidden'); ce.textContent = dcd.toFixed(1); }
         else ce.classList.add('hidden');
-        sk.innerHTML = '';
+        if (sk.firstChild) sk.replaceChildren();
+        delete sk.dataset.sockets;
         return;
       }
 
@@ -1290,6 +1296,9 @@ export class GameUI {
         if (s.cd > 0.12) { ce.classList.remove('hidden'); ce.textContent = s.cd.toFixed(1); }
         else ce.classList.add('hidden');
       }
+      const sockets = def.maxSockets + '/' + s.gems.length;
+      if (sk.dataset.sockets === sockets) return;
+      sk.dataset.sockets = sockets;
       sk.innerHTML = Array.from({ length: def.maxSockets }).map((_, idx) => `<span class="socket-pip ${idx < s.gems.length ? 'filled' : ''}"></span>`).join('');
     });
 
@@ -1737,19 +1746,19 @@ export class GameUI {
           <div class="gfx-preset-row">
             <button type="button" class="gfx-preset-btn ${s.quality === 'ultra_smooth' ? 'active' : ''}" data-gfx-q="ultra_smooth">
               <span class="gfx-preset-name">Ultra Smooth</span>
-              <span class="gfx-preset-sub">Max 60 FPS • Low-poly props (all visible on zoom-out), no shadows/IBL/fog/bloom</span>
+              <span class="gfx-preset-sub">Minimal lighting and terrain animation</span>
             </button>
             <button type="button" class="gfx-preset-btn ${s.quality === 'low' ? 'active' : ''}" data-gfx-q="low">
               <span class="gfx-preset-name">Low</span>
-              <span class="gfx-preset-sub">Fast • Light night shroud, 1 3D light, no fog/bloom</span>
+              <span class="gfx-preset-sub">Light night shading without fog or bloom</span>
             </button>
             <button type="button" class="gfx-preset-btn ${s.quality === 'medium' ? 'active' : ''}" data-gfx-q="medium">
               <span class="gfx-preset-name">Medium</span>
-              <span class="gfx-preset-sub">Balanced • Soft halos, fog, cutouts &amp; 3 3D lights</span>
+              <span class="gfx-preset-sub">Soft halos, drifting fog and light around torches</span>
             </button>
             <button type="button" class="gfx-preset-btn ${s.quality === 'high' ? 'active' : ''}" data-gfx-q="high">
               <span class="gfx-preset-name">High</span>
-              <span class="gfx-preset-sub">Crisp • Soft bloom, full fog, max shadows &amp; 4 lights</span>
+              <span class="gfx-preset-sub">Sharper detail, stronger glow and longer shadows</span>
             </button>
           </div>
         </div>
@@ -1770,7 +1779,7 @@ export class GameUI {
           </div>
         </div>
         <div class="gfx-note">
-          Phase 1 Lighting active: sun &amp; moon orbit smoothly across dawn, day, dusk &amp; night, casting rotating soft shadows with solid contact AO. Enemies, hazards &amp; attack warnings always stay sharp above fog and bloom.
+          The game adjusts resolution, fog and shadow detail during heavy scenes. Your selected preset sets the upper limit. For live frame times, add ?perf=1 to the game URL.
         </div>
       </div>
     `;
@@ -1881,20 +1890,23 @@ export class GameUI {
       this.shopThreePreview = new ThreeDragonShopPreview();
       const use3dShop = this.shopThreePreview.isActive();
       const startMs = performance.now();
+      let previousPreview = -Infinity;
       const animatePreviews = (now: number) => {
         if (this.activeModal !== 'shop' || this.shopTab !== 'dragons') {
           this.shopPreviewRafId = 0;
           if (this.shopThreePreview) { this.shopThreePreview.destroy(); this.shopThreePreview = null; }
           return;
         }
+        if (now - previousPreview < 32) {
+          this.shopPreviewRafId = requestAnimationFrame(animatePreviews);
+          return;
+        }
+        previousPreview = now;
         const t = (now - startMs) / 1000;
         for (const p of previews) {
           const breathOn = p.hovered || (t % 4.6) > 3.1;
           const tailWhip = p.hovered ? 0.65 : 0;
-          if (use3dShop && this.shopThreePreview) {
-            this.shopThreePreview.renderToCanvas(p.canvas, p.dragonId, t, breathOn, tailWhip);
-            continue;
-          }
+          if (use3dShop && this.shopThreePreview?.renderToCanvas(p.canvas, p.dragonId, t, breathOn, tailWhip)) continue;
           const c = p.ctx;
           const w = p.canvas.width, h = p.canvas.height;
           c.clearRect(0, 0, w, h);

@@ -535,6 +535,8 @@ export class GameEngine {
     return Math.max(Math.min(0.5, ratio), ratio * this.resolution.scale);
   }
   private fpsSmoothed = 60;
+  private meter?: HTMLDivElement;
+  private meterFrames: number[] = [];
 
   chatBubbles = new Map<string, { text: string; createdAt: number; duration: number; isQuick: boolean }>();
   quickWheelOpen = false;
@@ -549,6 +551,9 @@ export class GameEngine {
     this.octx = overlayCanvas.getContext('2d')!;
     this.minimapCanvas = minimapCanvas;
     this.mctx = minimapCanvas.getContext('2d')!;
+    this.mobileMode = window.matchMedia('(pointer: coarse)').matches ||
+      (navigator.maxTouchPoints > 0 && (/iPhone|iPad|iPod|Android|Mobile|Tablet/i.test(navigator.userAgent) ||
+        window.innerHeight <= 600 || window.innerWidth <= 1024));
     const threeEl = document.getElementById('three-canvas') as HTMLCanvasElement | null;
     this.threeEnemies = new ThreeEnemyRenderer(threeEl ?? document.createElement('canvas'), this.mobileMode);
     this.gfxSettings = loadGraphicsSettings(this.mobileMode);
@@ -925,6 +930,11 @@ export class GameEngine {
     this.recordTerritoryDiscovery(t0);
     this.seedAmbientParticles();
 
+    if (new URLSearchParams(location.search).get('perf') === '1') {
+      this.meter = document.createElement('div');
+      this.meter.style.cssText = 'position:fixed;left:50%;top:52px;transform:translateX(-50%);z-index:5000;background:#07111cdd;color:#c5f9d5;padding:4px 8px;border-radius:5px;pointer-events:none;font:11px monospace;white-space:nowrap';
+      document.body.appendChild(this.meter);
+    }
     this.bindEvents();
     this.handleResize();
     this.lastTs = performance.now();
@@ -3480,7 +3490,7 @@ export class GameEngine {
   handleResize = () => {
     this.cssW = Math.max(320, window.innerWidth);
     this.cssH = Math.max(240, window.innerHeight);
-    const dpr = Math.min(window.devicePixelRatio || 1, this.mobileMode ? 1.25 : 1.75);
+    const dpr = Math.min(window.devicePixelRatio || 1, this.mobileMode ? 1.2 : 1.5, Math.sqrt(3400000/(this.cssW*this.cssH)));
     this.overlayCanvas.width = Math.round(this.cssW * dpr);
     this.overlayCanvas.height = Math.round(this.cssH * dpr);
     this.overlayCanvas.style.width = `${this.cssW}px`;
@@ -3514,13 +3524,18 @@ export class GameEngine {
     const aspect = Math.max(1.2, Math.min(2.35, this.cssW / Math.max(1, this.cssH)));
     const nextH = Math.round(this.baseLogicalH / this.currentZoom);
     const nextW = Math.round(nextH * aspect);
-    if (this.canvas.width !== nextW || this.canvas.height !== nextH) {
-      this.logicalH = nextH;
-      this.logicalW = nextW;
-      this.canvas.width = nextW;
-      this.canvas.height = nextH;
-      this.ctx.imageSmoothingEnabled = false;
+    this.logicalH = nextH;
+    this.logicalW = nextW;
+    // Keep the backing store stable while zooming. Reallocating both axes on
+    // every pinch frame used to repeatedly flush the browser's canvas buffers.
+    const ceiling = this.mobileMode ? 850 : 1120;
+    const w = Math.min(this.cssW, Math.round(ceiling * (this.resolution.scale < .75 ? .66 : 1)));
+    const h = Math.round(w * this.cssH / this.cssW);
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w;
+      this.canvas.height = h;
     }
+    this.ctx.setTransform(w/nextW,0,0,h/nextH,0,0);
   }
 
   private resetEnemyStatusEffects(e: Enemy) {
@@ -7345,7 +7360,7 @@ export class GameEngine {
 
   private burstParticles(x: number, y: number, color: string, count: number) {
     const budget = getQualityBudget(this.gfxSettings.quality, this.mobileMode);
-    const cap = Math.round((this.mobileMode ? 75 : 170) * budget.particleScale);
+    const cap = Math.round((this.mobileMode ? 75 : 170) * budget.particleScale * this.resolution.scale);
     const adjCount = Math.max(2, Math.round(count * (this.mobileMode ? 0.58 : 1.0) * budget.particleScale));
     if (this.particles.length >= cap) {
       this.particles.splice(0, Math.min(adjCount, this.particles.length));
@@ -7425,13 +7440,14 @@ export class GameEngine {
     const elapsed = Math.max(0, (ts - this.lastTs) / 1000);
     if (this.started && !document.hidden && this.resolution.sample(elapsed)) {
       this.threeEnemies.resize(this.cssW, this.cssH, this.mobileMode, this.renderRatio());
+      this.applyLogicalSize();
     }
     const dt = Math.min(0.05, elapsed);
     this.lastFrameDt = dt;
     this.lastTs = ts;
     this.time += dt;
-    if (dt > 0.001) {
-      this.fpsSmoothed = this.fpsSmoothed * 0.92 + Math.min(144, 1 / dt) * 0.08;
+    if (elapsed > 0.001 && elapsed < 2) {
+      this.fpsSmoothed = 1 / (0.92 / this.fpsSmoothed + elapsed * 0.08);
     }
 
     // Smooth scrollwheel zoom interpolation even when viewing world
@@ -7445,6 +7461,16 @@ export class GameEngine {
     this.update(dt);
     this.render();
 
+    if (this.meter && this.started && !document.hidden && elapsed>0 && elapsed<2) {
+      this.meterFrames.push(elapsed*1000);
+      if (this.meterFrames.length>=30) {
+        const ms=this.meterFrames.sort((a,b)=>a-b);
+        const fps=30000/ms.reduce((a,b)=>a+b);
+        const calls=this.threeEnemies.drawCalls();
+        this.meter.textContent = `${fps.toFixed(0)} FPS · p95 ${ms[28].toFixed(1)} ms · ${calls} draws · ${Math.round(this.resolution.scale*100)}%`;
+        ms.length=0;
+      }
+    }
     this.hudEmitTimer += dt;
     if (this.hudEmitTimer >= 0.08) {
       this.hudEmitTimer = 0;
@@ -7465,8 +7491,8 @@ export class GameEngine {
     // Camera smoothly centered
     const targetCamX = this.player.x - this.logicalW / 2;
     const targetCamY = this.player.y - this.logicalH / 2;
-    this.camX += (targetCamX - this.camX) * Math.min(1, dt * 8.5);
-    this.camY += (targetCamY - this.camY) * Math.min(1, dt * 8.5);
+    this.camX += (targetCamX - this.camX) * (1 - Math.exp(-dt * 8.5));
+    this.camY += (targetCamY - this.camY) * (1 - Math.exp(-dt * 8.5));
     this.camX = Math.max(0, Math.min(Math.max(0, this.world.width * 16 - this.logicalW), this.camX));
     this.camY = Math.max(0, Math.min(Math.max(0, this.world.height * 16 - this.logicalH), this.camY));
     this.mouse.wx = this.mouse.sx + this.camX;
@@ -9858,7 +9884,7 @@ export class GameEngine {
       const toSX = (wx: number) => ((wx - cx) / this.logicalW) * w;
       const toSY = (wy: number) => ((wy - cy) / this.logicalH) * h;
       const scaleX = w / Math.max(1, this.logicalW);
-      if (budget.ultraSmooth) {
+      if (budget.ultraSmooth || this.resolution.scale < .75) {
         // Ultra Smooth: single flat tint pass with zero canvas gradients or mask compositing!
         octx.fillStyle = `rgba(4, 7, 22, ${(0.48 * ni).toFixed(2)})`;
         octx.fillRect(0, 0, w, h);
@@ -9957,7 +9983,7 @@ export class GameEngine {
     }
 
     // 5. Subtle Cinematic Color Grade (skipped in Ultra Smooth)
-    if (!budget.ultraSmooth && solar.gradeAlpha > 0.005) {
+    if (this.resolution.scale >= .75 && !budget.ultraSmooth && solar.gradeAlpha > 0.005) {
       octx.save();
       octx.fillStyle = solar.gradeTint;
       octx.fillRect(0, 0, w, h);
@@ -10001,6 +10027,18 @@ export class GameEngine {
     const ctx = this.ctx;
     const octx = this.octx;
     const frameBudget = getQualityBudget(this.gfxSettings.quality, this.mobileMode);
+    // Shed optional compositing before compromising gameplay cues or actor counts.
+    if (this.resolution.scale < .89) {
+      frameBudget.volumetricFog = false;
+      frameBudget.bloom = false;
+      frameBudget.volumetricPropVfx = false;
+      frameBudget.maxTerrainLights = Math.min(6, frameBudget.maxTerrainLights);
+      if (this.resolution.scale<.75) {
+        frameBudget.terrainAnimations=false;
+        frameBudget.shadowDistance=0;
+        frameBudget.nightLightCutouts=false;
+      }
+    }
     ctx.imageSmoothingEnabled = !frameBudget.ultraSmooth;
     octx.clearRect(0, 0, this.cssW, this.cssH);
 
@@ -10008,8 +10046,11 @@ export class GameEngine {
     const sy = this.shakeTime > 0 ? Math.round((Math.random() - 0.5) * this.shakeMag * 2) : 0;
     const nX = this.playerDebuffs.nausea > 0 ? Math.round(Math.sin(this.time * 5.2) * 3.5) : 0;
     const nY = this.playerDebuffs.nausea > 0 ? Math.round(Math.cos(this.time * 4.4) * 3.0) : 0;
-    const cx = Math.floor(this.camX) + sx + nX;
-    const cy = Math.floor(this.camY) + sy + nY;
+    // Align chunk seams to backing pixels, including during pinch zoom.
+    const gridX = this.canvas.width/this.logicalW;
+    const gridY = this.canvas.height/this.logicalH;
+    const cx = Math.round((this.camX + sx + nX)*gridX)/gridX;
+    const cy = Math.round((this.camY + sy + nY)*gridY)/gridY;
 
     const toScreenX = (wx: number) => ((wx - cx) / this.logicalW) * this.cssW;
     const toScreenY = (wy: number) => ((wy - cy) / this.logicalH) * this.cssH;
@@ -10647,6 +10688,7 @@ export class GameEngine {
         this.time, this.lastFrameDt, dnState.nightIntensity, this.mobileMode,
         threeDragons, threeStrikes,
         {
+          terrain: this.resolution.scale >= .75 ? this.world : undefined,
           props: this.propGrid.query(this.world.props, cx-56, cy-56, cx+this.logicalW+56, cy+this.logicalH+56),
           critters: this.world.critters,
           hazards: this.world.worldHazards,
@@ -10851,7 +10893,7 @@ export class GameEngine {
     ctx.restore();
 
     // Phase 3: Keyframed Skill VFX Bursts (steam vents, phantom train, ice walls, tendrils, spiders, debris & secondary bursts!)
-    this.skillVfx.renderBursts(ctx, cx, cy, this.logicalW, this.logicalH, this.time);
+    this.skillVfx.renderBursts(ctx, cx, cy, this.logicalW, this.logicalH, this.time, frameBudget.ultraSmooth || this.resolution.scale < .75);
 
     // (Legacy flat 2D circular prop glow pass replaced with real 3D WebGL volumetric light shaders in threeWorld.ts!)
 
@@ -10903,7 +10945,7 @@ export class GameEngine {
             octx.lineWidth = 1.5;
             octx.beginPath(); octx.arc(0, -10, 25, 0, Math.PI * 2); octx.stroke();
           }
-          if (!useThreeDragons) {
+          if (!this.threeEnemies.dragonReady(rp.mountedDragonId!)) {
             if (rp.hitFlash > 0) octx.filter = 'brightness(2.2)';
             drawMountedDragon(
               octx, 0, 0, dragonAng, this.time, rp.mountedDragonId!, rp.mountLevel ?? 1,
@@ -10969,7 +11011,7 @@ export class GameEngine {
               octx.scale(0.45 + p * 0.55, 1.35 - p * 0.35);
             }
           }
-          if (!useThreeDragons) {
+          if (!this.threeEnemies.dragonReady(localEqMount.dragonId)) {
             if (this.player.hitFlash > 0) octx.filter = 'brightness(2.2)';
             drawMountedDragon(
               octx, 0, 0, dragonAng, this.time, localEqMount.dragonId, localEqMount.level, moving,
@@ -13412,6 +13454,7 @@ export class GameEngine {
 
   destroy() {
     cancelAnimationFrame(this.rafId);
+    this.meter?.remove();
     this.threeEnemies.destroy();
   }
 }

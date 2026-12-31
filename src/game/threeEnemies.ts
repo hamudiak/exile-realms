@@ -18,6 +18,7 @@ import { BossMusicTheme, Critter, Enemy, EnemyArchetype, MapSaga, RemotePlayer, 
 
 export interface ThreeWorldContext {
   props: WorldProp[];
+  terrain?: import('./types').WorldMap;
   critters: Critter[];
   hazards?: WorldHazard[];
   heroes: HeroRenderEntry[];
@@ -300,7 +301,7 @@ export class ThreeEnemyRenderer {
   private playerTorchLight: THREE.PointLight;
   private bossAccentLight: THREE.PointLight;
   private dynamicPointLights: THREE.PointLight[] = [];
-  private static readonly MAX_DYNAMIC_LIGHTS = 4;
+  private static readonly MAX_DYNAMIC_LIGHTS = 2;
   private pbrLib: PbrTextureLibrary;
   private gltfBank: ThreeGltfBank;
   private v2Loader: ThreeV2AssetLoader;
@@ -355,16 +356,9 @@ export class ThreeEnemyRenderer {
     this.pbrLib = makePbrTextureLibrary();
     this.gltfBank = new ThreeGltfBank();
     this.gltfBank.preload([
-      'heroes/knight_hero.glb',
-      'heroes/royal_cleric.glb',
       'props/chest_closed.glb',
       'props/chest_open.glb',
-      'v2/trees/conifer_v0.glb',
-      'v2/trees/oak_v0.glb',
-      'v2/trees/dead_tree_v0.glb',
       'v2/enemies/dire_boar_lod0.glb',
-      'nature/rock_1.glb',
-      'critters/cat_tabby.glb'
     ]);
     this.v2Loader = new ThreeV2AssetLoader();
     this.v2Loader.preload(V2_VERTICAL_SLICE_SPECS.player_damage_dealer);
@@ -428,7 +422,7 @@ export class ThreeEnemyRenderer {
       this.renderer = new THREE.WebGLRenderer({
         canvas,
         alpha: true,
-        antialias: !mobileMode,
+        antialias: false,
         powerPreference: 'high-performance'
       });
       this.renderer.setClearColor(0x000000, 0);
@@ -442,6 +436,14 @@ export class ThreeEnemyRenderer {
       this.renderer = null;
       this.enabled = false;
     }
+  }
+
+  dragonReady(id: DragonRenderEntry['dragonId']) {
+    return this.isActive() && this.dragonManager.ready(id);
+  }
+
+  drawCalls() {
+    return this.hadVisible ? this.renderer?.info.render.calls ?? 0 : 0;
   }
 
   isActive(): boolean {
@@ -594,12 +596,12 @@ export class ThreeEnemyRenderer {
     const texSet = opts?.texSet;
     const matOpts = {
       color,
-      map: texSet?.map,
-      bumpMap: texSet?.bumpMap,
+      map: texSet?.map ?? null,
+      bumpMap: texSet?.bumpMap ?? null,
       bumpScale: 0.85,
-      roughnessMap: texSet?.roughnessMap,
+      roughnessMap: texSet?.roughnessMap ?? null,
       emissive: opts?.emissive ?? 0x000000,
-      emissiveMap: opts?.emissive ? texSet?.emissiveMap : undefined,
+      emissiveMap: opts?.emissive ? texSet?.emissiveMap ?? null : null,
       emissiveIntensity: opts?.emissiveIntensity ?? 0,
       metalness: opts?.metalness ?? 0.2,
       roughness: opts?.roughness ?? 0.56,
@@ -1119,7 +1121,7 @@ export class ThreeEnemyRenderer {
     }
 
     // Assign closest/highest-priority visible dynamic world & skill lights to the pooled PointLight bank!
-    const maxPool = Math.min(ThreeEnemyRenderer.MAX_DYNAMIC_LIGHTS, budget?.max3DPointLights ?? 5);
+    const maxPool = Math.min(ThreeEnemyRenderer.MAX_DYNAMIC_LIGHTS, budget?.max3DPointLights ?? 2);
     // Keep the shader light count stable within each graphics preset.
     this.dynamicPointLights.forEach((light, i) => light.visible = i < maxPool);
     this.rimLight.visible = this.playerTorchLight.visible = this.bossAccentLight.visible = !ultraSmooth;
@@ -1391,7 +1393,7 @@ export class ThreeEnemyRenderer {
           worldCtx.playerX, worldCtx.playerY, camX, camY, logicalW, logicalH,
           time, dt, mobileMode, worldCtx.epochSec, worldCtx.hiddenPropId,
           activeSolar, shadowDistLimit, aoStrength, redMoonActive,
-          budget?.terrainAnimations ?? true, budget?.volumetricPropVfx ?? true, ultraSmooth
+          budget?.terrainAnimations ?? true, budget?.volumetricPropVfx ?? true, ultraSmooth, worldCtx.terrain
         )
       : 0;
 

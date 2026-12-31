@@ -269,7 +269,7 @@ export class SkillVfxManager {
       b.life -= dt;
       if (b.kind === 'debris_chunk') {
         b.x += b.vx * dt;
-        b.y += b.vy * dt;
+        b.y += b.vy * dt + 77.5*dt*dt;
         b.vy += 155 * dt;
         b.angle += 6.5 * dt;
       } else if (b.kind === 'rail_train') {
@@ -361,7 +361,7 @@ export class SkillVfxManager {
     ctx.restore();
   }
 
-  renderBursts(ctx: CanvasRenderingContext2D, cx: number, cy: number, w: number, h: number, time: number) {
+  renderBursts(ctx: CanvasRenderingContext2D, cx: number, cy: number, w: number, h: number, time: number, reduced = false) {
     if (this.bursts.length === 0) return;
     ctx.save();
     for (const b of this.bursts) {
@@ -379,7 +379,34 @@ export class SkillVfxManager {
         ctx.lineWidth = 2;
         ctx.beginPath(); ctx.ellipse(bx, by, r, r * 0.72, 0, 0, Math.PI * 2); ctx.stroke();
       } else if (b.kind === 'impact' || b.kind === 'secondary_burst') {
-        const r = b.radius * (0.28 + p * 0.82);
+        // Exponential expansion, then a thin fading wavefront. Position each
+        // shard from its initial seed and normalized age, without spawning particles.
+        const r = b.radius * (0.14 + .96 * (1 - Math.pow(fade, 2.6)));
+        if (!reduced && b.kind === 'impact') {
+          ctx.save();
+          ctx.translate(bx,by);
+          ctx.scale(1,.72);
+          ctx.rotate(b.angle + b.seed + p*.22);
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalAlpha = .86*fade*fade;
+          ctx.fillStyle = b.accent;
+          ctx.beginPath();
+          for (let i=0;i<10;i++) {
+            const reach = r*(.78+.29*Math.sin(i*8.4+b.seed));
+            ctx.moveTo(reach*.52,0);
+            ctx.lineTo(reach,1.5*fade);
+            ctx.lineTo(reach+7*fade,0);
+            ctx.lineTo(reach,-1.5*fade);
+            ctx.closePath();
+            ctx.rotate(Math.PI/5);
+          }
+          ctx.fill();
+          ctx.fillStyle=b.core;
+          ctx.beginPath();
+          ctx.arc(0,0,Math.min(13,b.radius*.26)*fade**3,0,Math.PI*2);
+          ctx.fill();
+          ctx.restore();
+        }
         ctx.globalCompositeOperation = 'lighter';
         ctx.globalAlpha = fade * 0.9;
         ctx.strokeStyle = b.color;
@@ -486,7 +513,13 @@ export class SkillVfxManager {
         ctx.rotate(b.angle);
         ctx.globalAlpha = fade * 0.9;
         ctx.fillStyle = b.color;
-        ctx.fillRect(-b.radius * 0.6, -b.radius * 0.6, b.radius * 1.2, b.radius * 1.2);
+        ctx.beginPath();
+        ctx.moveTo(-b.radius,0);
+        ctx.lineTo(0,-b.radius*.64);
+        ctx.lineTo(b.radius*.75,0);
+        ctx.lineTo(b.radius*.2,b.radius);
+        ctx.closePath();
+        ctx.fill();
         ctx.fillStyle = b.accent;
         ctx.fillRect(-b.radius * 0.25, -b.radius * 0.25, b.radius * 0.5, b.radius * 0.5);
       }
