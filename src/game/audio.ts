@@ -182,9 +182,19 @@ export class SoundEngine {
   }
 
   private preloadDragonSfx() {
-    for (const key of Object.keys(DRAGON_SFX_URLS)) {
-      void this.loadDragonBuffer(key);
-    }
+    // Stagger background decode across idle ticks so unlocking audio never creates a frame hitch!
+    const keys = Object.keys(DRAGON_SFX_URLS);
+    keys.forEach((key, idx) => {
+      setTimeout(() => { void this.loadDragonBuffer(key); }, 180 + idx * 160);
+    });
+  }
+
+  /** Eagerly warm the 2 audio clips for a specific dragon when equipped or mounted. */
+  warmDragonSfx(dragonId: DragonId) {
+    const pair = DRAGON_SFX_MAP[dragonId];
+    if (!pair) return;
+    void this.loadDragonBuffer(pair[0]);
+    void this.loadDragonBuffer(pair[1]);
   }
 
   private loadDragonBuffer(key: string): Promise<AudioBuffer | null> {
@@ -211,8 +221,9 @@ export class SoundEngine {
             const rmsList: number[] = [];
             for (let i = 0; i + win <= maxScan; i += win) {
               let sum = 0;
-              for (let j = i; j < i + win; j++) sum += data[j] * data[j];
-              const rms = Math.sqrt(sum / win);
+              let samples = 0;
+              for (let j = i; j < i + win; j += 16) { sum += data[j] * data[j]; samples++; }
+              const rms = Math.sqrt(sum / Math.max(1, samples));
               rmsList.push(rms);
               if (rms > maxRms) maxRms = rms;
             }

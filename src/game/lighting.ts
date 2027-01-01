@@ -1,9 +1,18 @@
-export type GraphicsQuality = 'ultra_smooth' | 'low' | 'medium' | 'high';
+import type { WaterQuality } from './threeWater';
+
+export type GraphicsQuality = 'ultra_smooth' | 'low' | 'medium' | 'high' | 'ultra_hd' | 'auto';
+export type ShadowQuality = 'off' | 'low' | 'medium' | 'high';
 
 export interface GraphicsSettings {
   quality: GraphicsQuality;
   shakeIntensity: number; // 0..1
   flashIntensity: number; // 0..1
+  renderScale?: number; // 0.6..1.25 independent resolution multiplier
+  waterQuality?: WaterQuality;
+  shadowQuality?: ShadowQuality;
+  particleDensity?: number; // 0.25..1.25
+  foliageAnim?: boolean;
+  bloomEnabled?: boolean;
 }
 
 export interface QualityBudget {
@@ -23,6 +32,8 @@ export interface QualityBudget {
   terrainAnimations: boolean;
   volumetricPropVfx: boolean;
   ultraSmooth: boolean;
+  waterQuality: WaterQuality;
+  shadowQuality: ShadowQuality;
 }
 
 export interface DynamicLightSource {
@@ -83,6 +94,22 @@ export function smoothstep(t: number): number {
   return c * c * (3 - 2 * c);
 }
 
+const VALID_QUALITIES = new Set<GraphicsQuality>(['ultra_smooth', 'low', 'medium', 'high', 'ultra_hd', 'auto']);
+const VALID_LEVELS = new Set<WaterQuality>(['off', 'low', 'medium', 'high']);
+
+export function resolveAutoQuality(mobileMode: boolean): Exclude<GraphicsQuality, 'auto'> {
+  const nav = typeof navigator !== 'undefined' ? (navigator as Navigator & { deviceMemory?: number }) : null;
+  const cores = nav?.hardwareConcurrency ?? 4;
+  const mem = nav?.deviceMemory ?? 4;
+  if (mobileMode) {
+    if (cores <= 4 || mem <= 3) return 'low';
+    return 'medium';
+  }
+  if (cores >= 8 && mem >= 8) return 'high';
+  if (cores <= 4) return 'medium';
+  return 'high';
+}
+
 export function loadGraphicsSettings(mobileMode: boolean): GraphicsSettings {
   const defaults: GraphicsSettings = {
     quality: mobileMode ? 'medium' : 'high',
@@ -93,16 +120,25 @@ export function loadGraphicsSettings(mobileMode: boolean): GraphicsSettings {
     const raw = localStorage.getItem(GFX_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<GraphicsSettings>;
-    const q = parsed.quality === 'ultra_smooth' || parsed.quality === 'low' || parsed.quality === 'medium' || parsed.quality === 'high'
-      ? parsed.quality
-      : defaults.quality;
+    const q = parsed.quality && VALID_QUALITIES.has(parsed.quality) ? parsed.quality : defaults.quality;
     const shake = typeof parsed.shakeIntensity === 'number' && Number.isFinite(parsed.shakeIntensity)
       ? clamp(parsed.shakeIntensity, 0, 1)
       : 1.0;
     const flash = typeof parsed.flashIntensity === 'number' && Number.isFinite(parsed.flashIntensity)
       ? clamp(parsed.flashIntensity, 0, 1)
       : 1.0;
-    return { quality: q, shakeIntensity: shake, flashIntensity: flash };
+    const out: GraphicsSettings = { quality: q, shakeIntensity: shake, flashIntensity: flash };
+    if (typeof parsed.renderScale === 'number' && Number.isFinite(parsed.renderScale)) {
+      out.renderScale = clamp(parsed.renderScale, 0.6, 1.25);
+    }
+    if (parsed.waterQuality && VALID_LEVELS.has(parsed.waterQuality)) out.waterQuality = parsed.waterQuality;
+    if (parsed.shadowQuality && VALID_LEVELS.has(parsed.shadowQuality)) out.shadowQuality = parsed.shadowQuality;
+    if (typeof parsed.particleDensity === 'number' && Number.isFinite(parsed.particleDensity)) {
+      out.particleDensity = clamp(parsed.particleDensity, 0.25, 1.25);
+    }
+    if (typeof parsed.foliageAnim === 'boolean') out.foliageAnim = parsed.foliageAnim;
+    if (typeof parsed.bloomEnabled === 'boolean') out.bloomEnabled = parsed.bloomEnabled;
+    return out;
   } catch {
     return defaults;
   }
@@ -113,16 +149,28 @@ export function saveGraphicsSettings(s: GraphicsSettings): void {
     localStorage.setItem(GFX_KEY, JSON.stringify({
       quality: s.quality,
       shakeIntensity: clamp(s.shakeIntensity, 0, 1),
-      flashIntensity: clamp(s.flashIntensity, 0, 1)
+      flashIntensity: clamp(s.flashIntensity, 0, 1),
+      renderScale: s.renderScale,
+      waterQuality: s.waterQuality,
+      shadowQuality: s.shadowQuality,
+      particleDensity: s.particleDensity,
+      foliageAnim: s.foliageAnim,
+      bloomEnabled: s.bloomEnabled
     }));
   } catch {
     // ignore storage quota errors
   }
 }
 
-export function getQualityBudget(quality: GraphicsQuality, mobileMode: boolean): QualityBudget {
-  if (quality === 'ultra_smooth') {
-    return {
+export function getQualityBudget(
+  quality: GraphicsQuality,
+  mobileMode: boolean,
+  overrides?: Partial<GraphicsSettings>
+): QualityBudget {
+  const effQuality = quality === 'auto' ? resolveAutoQuality(mobileMode) : quality;
+  let base: QualityBudget;
+  if (effQuality === 'ultra_smooth') {
+    base = {
       quality,
       pixelRatioCap: mobileMode ? 0.65 : 0.78,
       bloom: false,
@@ -138,11 +186,12 @@ export function getQualityBudget(quality: GraphicsQuality, mobileMode: boolean):
       aoStrength: 0.55,
       terrainAnimations: false,
       volumetricPropVfx: false,
-      ultraSmooth: true
+      ultraSmooth: true,
+      waterQuality: 'off',
+      shadowQuality: 'off'
     };
-  }
-  if (quality === 'low') {
-    return {
+  } else if (effQuality === 'low') {
+    base = {
       quality,
       pixelRatioCap: mobileMode ? 0.85 : 1.0,
       bloom: false,
@@ -158,11 +207,12 @@ export function getQualityBudget(quality: GraphicsQuality, mobileMode: boolean):
       aoStrength: 0.78,
       terrainAnimations: true,
       volumetricPropVfx: false,
-      ultraSmooth: false
+      ultraSmooth: false,
+      waterQuality: 'low',
+      shadowQuality: 'low'
     };
-  }
-  if (quality === 'medium') {
-    return {
+  } else if (effQuality === 'medium') {
+    base = {
       quality,
       pixelRatioCap: mobileMode ? 1.05 : 1.15,
       bloom: true,
@@ -178,27 +228,79 @@ export function getQualityBudget(quality: GraphicsQuality, mobileMode: boolean):
       aoStrength: 0.95,
       terrainAnimations: true,
       volumetricPropVfx: true,
-      ultraSmooth: false
+      ultraSmooth: false,
+      waterQuality: 'medium',
+      shadowQuality: 'medium'
+    };
+  } else if (effQuality === 'ultra_hd') {
+    base = {
+      quality,
+      pixelRatioCap: mobileMode ? 1.35 : 1.75,
+      bloom: true,
+      bloomStrength: 0.24,
+      volumetricShafts: true,
+      shaftCount: mobileMode ? 2 : 3,
+      volumetricFog: true,
+      max3DPointLights: mobileMode ? 2 : 3,
+      maxTerrainLights: 32,
+      nightLightCutouts: true,
+      shadowDistance: 560,
+      particleScale: 1.15,
+      aoStrength: 1.15,
+      terrainAnimations: true,
+      volumetricPropVfx: true,
+      ultraSmooth: false,
+      waterQuality: 'high',
+      shadowQuality: 'high'
+    };
+  } else {
+    base = {
+      quality,
+      pixelRatioCap: mobileMode ? 1.2 : 1.4,
+      bloom: true,
+      bloomStrength: 0.20,
+      volumetricShafts: false,
+      shaftCount: 0,
+      volumetricFog: true,
+      max3DPointLights: mobileMode ? 1 : 2,
+      maxTerrainLights: 24,
+      nightLightCutouts: true,
+      shadowDistance: 440,
+      particleScale: 1.0,
+      aoStrength: 1.05,
+      terrainAnimations: true,
+      volumetricPropVfx: true,
+      ultraSmooth: false,
+      waterQuality: 'high',
+      shadowQuality: 'high'
     };
   }
-  return {
-    quality,
-    pixelRatioCap: mobileMode ? 1.2 : 1.4,
-    bloom: true,
-    bloomStrength: 0.20,
-    volumetricShafts: false,
-    shaftCount: 0,
-    volumetricFog: true,
-    max3DPointLights: mobileMode ? 1 : 2,
-    maxTerrainLights: 24,
-    nightLightCutouts: true,
-    shadowDistance: 440,
-    particleScale: 1.0,
-    aoStrength: 1.05,
-    terrainAnimations: true,
-    volumetricPropVfx: true,
-    ultraSmooth: false
-  };
+
+  if (!overrides) return base;
+  if (typeof overrides.renderScale === 'number') {
+    base.pixelRatioCap = clamp(base.pixelRatioCap * overrides.renderScale, 0.55, 2.0);
+  }
+  if (overrides.waterQuality) base.waterQuality = overrides.waterQuality;
+  if (overrides.shadowQuality) {
+    base.shadowQuality = overrides.shadowQuality;
+    base.shadowDistance =
+      overrides.shadowQuality === 'off' ? 0
+      : overrides.shadowQuality === 'low' ? 200
+      : overrides.shadowQuality === 'medium' ? 320
+      : 480;
+  }
+  if (typeof overrides.particleDensity === 'number') {
+    base.particleScale = clamp(overrides.particleDensity, 0.25, 1.25);
+  }
+  if (typeof overrides.foliageAnim === 'boolean') {
+    base.terrainAnimations = overrides.foliageAnim;
+  }
+  if (typeof overrides.bloomEnabled === 'boolean') {
+    base.bloom = overrides.bloomEnabled;
+    if (!overrides.bloomEnabled) base.bloomStrength = 0;
+    else if (base.bloomStrength <= 0) base.bloomStrength = 0.16;
+  }
+  return base;
 }
 
 function lerpNum(a: number, b: number, t: number): number {

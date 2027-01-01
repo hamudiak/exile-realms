@@ -1728,41 +1728,93 @@ export class GameUI {
 
   private renderGfxModal() {
     const s = this.engine.getGraphicsSettings();
+    const b = this.engine.getActiveQualityBudget();
     const fps = this.engine.getLiveFps();
+    const resPct = this.engine.getRenderScalePct();
     const fpsCls = fps >= 50 ? '' : fps >= 32 ? 'warn' : 'low';
+    const curRenderScale = Math.round((s.renderScale ?? 1.0) * 100);
+    const curParticlePct = Math.round((s.particleDensity ?? b.particleScale) * 100);
+    const curWater = s.waterQuality ?? b.waterQuality;
+    const curShadow = s.shadowQuality ?? b.shadowQuality;
+    const curFoliage = s.foliageAnim ?? b.terrainAnimations;
+    const curBloom = s.bloomEnabled ?? b.bloom;
     this.modalTitle.textContent = 'Graphics & VFX Settings';
-    this.modalSubtitle.textContent = 'Lighting, Shadows, Volumetric Fog, Bloom & Comfort Options';
+    this.modalSubtitle.textContent = 'Presets, Water Shader, Shadows, Resolution & Comfort Controls';
     this.modalBody.innerHTML = `
       <div class="gfx-panel">
         <div class="gfx-top-row">
           <div>
             <div style="font-weight:700;color:#fef3c7;font-size:13.5px">Target: 60 FPS Cross-Play</div>
-            <div style="font-size:11px;color:#94a3b8">Changes apply live and save automatically.</div>
+            <div style="font-size:11px;color:#94a3b8">Dynamic 3D scale: ${resPct}% • Changes apply live and save automatically.</div>
           </div>
           <span class="gfx-fps-badge ${fpsCls}" id="gfx-fps-badge">${fps} FPS</span>
         </div>
         <div>
           <div class="gfx-section-label">Visual Quality Preset</div>
-          <div class="gfx-preset-row">
+          <div class="gfx-preset-row" style="grid-template-columns:repeat(3,minmax(0,1fr));gap:6px">
+            <button type="button" class="gfx-preset-btn ${s.quality === 'auto' ? 'active' : ''}" data-gfx-q="auto">
+              <span class="gfx-preset-name">Auto</span>
+              <span class="gfx-preset-sub">Hardware-aware adaptive quality</span>
+            </button>
             <button type="button" class="gfx-preset-btn ${s.quality === 'ultra_smooth' ? 'active' : ''}" data-gfx-q="ultra_smooth">
               <span class="gfx-preset-name">Ultra Smooth</span>
-              <span class="gfx-preset-sub">Minimal lighting and terrain animation</span>
+              <span class="gfx-preset-sub">Max FPS, no water/foliage anim</span>
             </button>
             <button type="button" class="gfx-preset-btn ${s.quality === 'low' ? 'active' : ''}" data-gfx-q="low">
               <span class="gfx-preset-name">Low</span>
-              <span class="gfx-preset-sub">Light night shading without fog or bloom</span>
+              <span class="gfx-preset-sub">Fast lighting, low water &amp; shadows</span>
             </button>
             <button type="button" class="gfx-preset-btn ${s.quality === 'medium' ? 'active' : ''}" data-gfx-q="medium">
               <span class="gfx-preset-name">Medium</span>
-              <span class="gfx-preset-sub">Soft halos, drifting fog and light around torches</span>
+              <span class="gfx-preset-sub">Balanced ripples, fog &amp; shadows</span>
             </button>
             <button type="button" class="gfx-preset-btn ${s.quality === 'high' ? 'active' : ''}" data-gfx-q="high">
               <span class="gfx-preset-name">High</span>
-              <span class="gfx-preset-sub">Sharper detail, stronger glow and longer shadows</span>
+              <span class="gfx-preset-sub">High water, bloom &amp; full shadows</span>
+            </button>
+            <button type="button" class="gfx-preset-btn ${s.quality === 'ultra_hd' ? 'active' : ''}" data-gfx-q="ultra_hd">
+              <span class="gfx-preset-name">Ultra HD</span>
+              <span class="gfx-preset-sub">Max resolution, shafts &amp; VFX</span>
             </button>
           </div>
         </div>
-        <div class="gfx-slider-card">
+        <div class="gfx-slider-card" style="gap:10px">
+          <div>
+            <div class="gfx-slider-head">
+              <span>Render Resolution Scale</span>
+              <span class="gfx-slider-val" id="gfx-res-val">${curRenderScale}%</span>
+            </div>
+            <input class="gfx-slider" id="gfx-res-slider" type="range" min="60" max="125" step="5" value="${curRenderScale}" />
+          </div>
+          <div>
+            <div class="gfx-slider-head">
+              <span>Particle &amp; Spell Density</span>
+              <span class="gfx-slider-val" id="gfx-part-val">${curParticlePct}%</span>
+            </div>
+            <input class="gfx-slider" id="gfx-part-slider" type="range" min="25" max="125" step="5" value="${curParticlePct}" />
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
+            <div>
+              <div class="gfx-slider-head" style="margin-bottom:4px"><span>Water Shader Quality</span></div>
+              <div style="display:flex;gap:4px">
+                ${(['off', 'low', 'medium', 'high'] as const).map((lv) => `<button type="button" class="gfx-preset-btn ${curWater === lv ? 'active' : ''}" style="padding:4px 6px;flex:1;align-items:center;text-align:center" data-gfx-water="${lv}"><span style="font-size:11px;font-weight:700;text-transform:capitalize">${lv}</span></button>`).join('')}
+              </div>
+            </div>
+            <div>
+              <div class="gfx-slider-head" style="margin-bottom:4px"><span>Shadow Quality</span></div>
+              <div style="display:flex;gap:4px">
+                ${(['off', 'low', 'medium', 'high'] as const).map((lv) => `<button type="button" class="gfx-preset-btn ${curShadow === lv ? 'active' : ''}" style="padding:4px 6px;flex:1;align-items:center;text-align:center" data-gfx-shadow="${lv}"><span style="font-size:11px;font-weight:700;text-transform:capitalize">${lv}</span></button>`).join('')}
+              </div>
+            </div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+            <button type="button" class="gfx-preset-btn ${curFoliage ? 'active' : ''}" style="padding:6px 10px;flex:1" id="gfx-foliage-btn">
+              <span style="font-size:11.5px;font-weight:700">Foliage &amp; Wind Anim: ${curFoliage ? 'ON' : 'OFF'}</span>
+            </button>
+            <button type="button" class="gfx-preset-btn ${curBloom ? 'active' : ''}" style="padding:6px 10px;flex:1" id="gfx-bloom-btn">
+              <span style="font-size:11.5px;font-weight:700">Bloom Glow: ${curBloom ? 'ON' : 'OFF'}</span>
+            </button>
+          </div>
           <div>
             <div class="gfx-slider-head">
               <span>Screen Shake Intensity</span>
@@ -1779,17 +1831,53 @@ export class GameUI {
           </div>
         </div>
         <div class="gfx-note">
-          The game adjusts resolution, fog and shadow detail during heavy scenes. Your selected preset sets the upper limit. For live frame times, add ?perf=1 to the game URL.
+          HUD and text always remain native crisp resolution independently of 3D scale. Add ?perf=1 to the URL for live frame-time telemetry.
         </div>
       </div>
     `;
     this.modalBody.querySelectorAll<HTMLButtonElement>('[data-gfx-q]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const q = btn.dataset.gfxQ as 'ultra_smooth' | 'low' | 'medium' | 'high';
-        this.engine.setGraphicsSettings({ quality: q });
+        const q = btn.dataset.gfxQ as 'auto' | 'ultra_smooth' | 'low' | 'medium' | 'high' | 'ultra_hd';
+        this.engine.setGraphicsSettings({ quality: q }, true);
         this.showToast(`Graphics preset set to ${q.replace('_', ' ').toUpperCase()}`);
         this.renderGfxModal();
       });
+    });
+    this.modalBody.querySelectorAll<HTMLButtonElement>('[data-gfx-water]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const lv = btn.dataset.gfxWater as 'off' | 'low' | 'medium' | 'high';
+        this.engine.setGraphicsSettings({ waterQuality: lv });
+        this.renderGfxModal();
+      });
+    });
+    this.modalBody.querySelectorAll<HTMLButtonElement>('[data-gfx-shadow]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const lv = btn.dataset.gfxShadow as 'off' | 'low' | 'medium' | 'high';
+        this.engine.setGraphicsSettings({ shadowQuality: lv });
+        this.renderGfxModal();
+      });
+    });
+    document.getElementById('gfx-foliage-btn')?.addEventListener('click', () => {
+      this.engine.setGraphicsSettings({ foliageAnim: !curFoliage });
+      this.renderGfxModal();
+    });
+    document.getElementById('gfx-bloom-btn')?.addEventListener('click', () => {
+      this.engine.setGraphicsSettings({ bloomEnabled: !curBloom });
+      this.renderGfxModal();
+    });
+    const resEl = document.getElementById('gfx-res-slider') as HTMLInputElement | null;
+    const resVal = document.getElementById('gfx-res-val');
+    resEl?.addEventListener('input', () => {
+      const pct = Number(resEl.value);
+      if (resVal) resVal.textContent = `${pct}%`;
+      this.engine.setGraphicsSettings({ renderScale: pct / 100 });
+    });
+    const partEl = document.getElementById('gfx-part-slider') as HTMLInputElement | null;
+    const partVal = document.getElementById('gfx-part-val');
+    partEl?.addEventListener('input', () => {
+      const pct = Number(partEl.value);
+      if (partVal) partVal.textContent = `${pct}%`;
+      this.engine.setGraphicsSettings({ particleDensity: pct / 100 });
     });
     const shakeEl = document.getElementById('gfx-shake-slider') as HTMLInputElement | null;
     const shakeVal = document.getElementById('gfx-shake-val');

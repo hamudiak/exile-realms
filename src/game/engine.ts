@@ -537,7 +537,7 @@ export class GameEngine {
   private propGrid = new PropGrid();
   private resolution = new ResolutionControl();
   private renderRatio() {
-    const cap = getQualityBudget(this.gfxSettings.quality, this.mobileMode).pixelRatioCap;
+    const cap = getQualityBudget(this.gfxSettings.quality, this.mobileMode, this.gfxSettings).pixelRatioCap;
     const pixels = this.mobileMode ? 1100000 : 2400000;
     const ratio = Math.min(window.devicePixelRatio || 1, cap, Math.sqrt(pixels / (this.cssW * this.cssH)));
     return Math.max(Math.min(0.5, ratio), ratio * this.resolution.scale);
@@ -2479,6 +2479,7 @@ export class GameEngine {
     const m = this.ownedMounts.find((x) => x.id === mountId);
     if (!m) return;
     this.equippedMountId = m.id;
+    this.audio.warmDragonSfx(m.dragonId);
     this.recomputeStats();
     this.audio.playClick();
     this.onToast(`Equipped ${m.name} (Lv.${m.level}) in Mount Slot! Press [H] or 🐉 to fly.`, 'level');
@@ -3651,16 +3652,33 @@ export class GameEngine {
     return { ...this.gfxSettings };
   }
 
-  setGraphicsSettings(partial: Partial<GraphicsSettings>) {
-    this.gfxSettings = {
-      quality: partial.quality ?? this.gfxSettings.quality,
-      shakeIntensity: Math.max(0, Math.min(1, partial.shakeIntensity ?? this.gfxSettings.shakeIntensity)),
-      flashIntensity: Math.max(0, Math.min(1, partial.flashIntensity ?? this.gfxSettings.flashIntensity))
-    };
+  setGraphicsSettings(partial: Partial<GraphicsSettings>, clearOverrides = false) {
+    const base: GraphicsSettings = clearOverrides
+      ? {
+          quality: partial.quality ?? this.gfxSettings.quality,
+          shakeIntensity: Math.max(0, Math.min(1, partial.shakeIntensity ?? this.gfxSettings.shakeIntensity)),
+          flashIntensity: Math.max(0, Math.min(1, partial.flashIntensity ?? this.gfxSettings.flashIntensity))
+        }
+      : {
+          ...this.gfxSettings,
+          ...partial,
+          quality: partial.quality ?? this.gfxSettings.quality,
+          shakeIntensity: Math.max(0, Math.min(1, partial.shakeIntensity ?? this.gfxSettings.shakeIntensity)),
+          flashIntensity: Math.max(0, Math.min(1, partial.flashIntensity ?? this.gfxSettings.flashIntensity))
+        };
+    this.gfxSettings = base;
     saveGraphicsSettings(this.gfxSettings);
-    const budget = getQualityBudget(this.gfxSettings.quality, this.mobileMode);
+    const budget = getQualityBudget(this.gfxSettings.quality, this.mobileMode, this.gfxSettings);
     this.threeEnemies.applyQuality(this.cssW, this.cssH, { ...budget, pixelRatioCap: this.renderRatio() });
     this.onStateChange();
+  }
+
+  getActiveQualityBudget() {
+    return getQualityBudget(this.gfxSettings.quality, this.mobileMode, this.gfxSettings);
+  }
+
+  getRenderScalePct(): number {
+    return Math.round(this.resolution.scale * 100);
   }
 
   getLiveFps(): number {
@@ -7548,7 +7566,7 @@ export class GameEngine {
   }
 
   private burstParticles(x: number, y: number, color: string, count: number) {
-    const budget = getQualityBudget(this.gfxSettings.quality, this.mobileMode);
+    const budget = getQualityBudget(this.gfxSettings.quality, this.mobileMode, this.gfxSettings);
     const cap = Math.round((this.mobileMode ? 75 : 170) * budget.particleScale * this.resolution.scale);
     const adjCount = Math.max(2, Math.round(count * (this.mobileMode ? 0.58 : 1.0) * budget.particleScale));
     if (this.particles.length >= cap) {
@@ -7694,7 +7712,7 @@ export class GameEngine {
     if (this.shakeTime > 0) this.shakeTime = Math.max(0, this.shakeTime - dt);
 
     // Ambient particles & drifting tree leaves (skipped in Ultra Smooth mode for max mobile FPS!)
-    const animBudget = getQualityBudget(this.gfxSettings.quality, this.mobileMode);
+    const animBudget = getQualityBudget(this.gfxSettings.quality, this.mobileMode, this.gfxSettings);
     if (animBudget.terrainAnimations) {
       this.ambientTimer += dt;
       if (this.ambientTimer > 0.14) {
@@ -10290,7 +10308,7 @@ export class GameEngine {
   private render() {
     const ctx = this.ctx;
     const octx = this.octx;
-    const frameBudget = getQualityBudget(this.gfxSettings.quality, this.mobileMode);
+    const frameBudget = getQualityBudget(this.gfxSettings.quality, this.mobileMode, this.gfxSettings);
     // Shed optional compositing before compromising gameplay cues or actor counts.
     if (this.resolution.scale < .89) {
       frameBudget.volumetricFog = false;
