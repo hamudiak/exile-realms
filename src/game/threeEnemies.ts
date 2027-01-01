@@ -1454,7 +1454,9 @@ export class ThreeEnemyRenderer {
           worldCtx.playerX, worldCtx.playerY, camX, camY, logicalW, logicalH,
           time, dt, mobileMode, worldCtx.epochSec, worldCtx.hiddenPropId,
           activeSolar, this.shadows,
-          budget?.terrainAnimations ?? true, budget?.volumetricPropVfx ?? true, ultraSmooth, worldCtx.terrain
+          budget?.terrainAnimations ?? true, budget?.volumetricPropVfx ?? true, ultraSmooth,
+          worldCtx.terrain, worldCtx.riverStyle,
+          (budget as { waterQuality?: import('./threeWater').WaterQuality } | undefined)?.waterQuality ?? (ultraSmooth ? 'off' : 'high')
         )
       : 0;
 

@@ -1,5 +1,6 @@
 import { SceneShadows, ShadowShape, worldShadow } from './threeShadows';
 import { Wildlands } from './wildlands';
+import { WaterQuality, WaterRenderer } from './threeWater';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { SolarLunarState } from './lighting';
@@ -459,9 +460,11 @@ export class ThreeWorldManager {
   private geoLightConeUnit: THREE.CylinderGeometry;
 
   private wildlands: Wildlands;
+  private waterRenderer: WaterRenderer;
   constructor(scene: THREE.Scene, lib: PbrTextureLibrary, gltfBank: ThreeGltfBank, v2Loader?: ThreeV2AssetLoader) {
     this.scene = scene;
     this.wildlands = new Wildlands(scene,lib.contactAoTex);
+    this.waterRenderer = new WaterRenderer(scene);
     this.lib = lib;
     this.gltfBank = gltfBank;
     this.v2Loader = v2Loader;
@@ -1594,7 +1597,9 @@ export class ThreeWorldManager {
     terrainAnimations = true,
     volumetricPropVfx = true,
     ultraSmooth = false,
-    terrain?: import('./types').WorldMap
+    terrain?: import('./types').WorldMap,
+    riverStyle?: string,
+    waterQuality: WaterQuality = 'high'
   ): number {
     this.flameShader.uniforms.uTime.value = terrainAnimations ? time : 0;
     this.portalMapShader.uniforms.uTime.value = time;
@@ -1642,6 +1647,15 @@ export class ThreeWorldManager {
 
     this.wildlands.begin();
     if (terrain && !ultraSmooth) count += this.wildlands.cliffs(terrain,camX,camY,logicalW,logicalH);
+    const effWaterQ: WaterQuality = ultraSmooth ? 'off' : mobileMode && waterQuality === 'high' ? 'medium' : waterQuality;
+    if (terrain) {
+      this.waterRenderer.update(
+        terrain, camX, camY, logicalW, logicalH, time, solar,
+        riverStyle, localX, localY, effWaterQ, terrainAnimations
+      );
+    } else {
+      this.waterRenderer.update(undefined, camX, camY, logicalW, logicalH, time, solar, riverStyle, localX, localY, 'off', false);
+    }
     for (const { p } of visProps) {
       if (this.wildlands.prop(p,p.x-camX,camY-p.y,depthZ(p.y),terrainAnimations?time:0)) {
         count++;
@@ -2221,6 +2235,7 @@ export class ThreeWorldManager {
 
   destroy() {
     this.wildlands.destroy();
+    this.waterRenderer.destroy();
     for (const map of [this.propPools, this.critterPools, this.hazardPools, this.heroPools, this.summonPools]) {
       for (const list of map.values()) {
         for (const item of list) {

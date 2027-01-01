@@ -340,12 +340,35 @@ function bakeTerrainChunk(world: WorldMap, cx: number, cy: number): HTMLCanvasEl
           tctx.fillRect(px,py,ts,2);
         }
         if (road) {
-          tctx.fillStyle='rgba(26,16,10,.38)';
+          tctx.fillStyle='rgba(26,16,10,.30)';
           if(!isRoadLike(tx,ty-1)) tctx.fillRect(px,py,ts,3);
           if(!isRoadLike(tx,ty+1)) tctx.fillRect(px,py+ts-3,ts,3);
           if(!isRoadLike(tx-1,ty)) tctx.fillRect(px,py,3,ts);
           if(!isRoadLike(tx+1,ty)) tctx.fillRect(px+ts-3,py,3,ts);
           tctx.restore();
+        }
+        // Soft cliff-base contact AO & shoreline wet-bank feathering to eliminate harsh square borders!
+        if (!rock) {
+          if (ty > 0 && tiles[idx(tx, ty - 1)] === 'cliff') {
+            const ao = tctx.createLinearGradient(px, py, px, py + ts * 0.48);
+            ao.addColorStop(0, 'rgba(8,6,14,0.44)');
+            ao.addColorStop(1, 'rgba(8,6,14,0)');
+            tctx.fillStyle = ao;
+            tctx.fillRect(px, py, ts, ts * 0.48);
+          }
+          const nearWaterL = tx > 0 && tiles[idx(tx - 1, ty)] === 'water';
+          const nearWaterR = tx < width - 1 && tiles[idx(tx + 1, ty)] === 'water';
+          const nearWaterT = ty > 0 && tiles[idx(tx, ty - 1)] === 'water';
+          const nearWaterB = ty < height - 1 && tiles[idx(tx, ty + 1)] === 'water';
+          if (nearWaterL || nearWaterR || nearWaterT || nearWaterB) {
+            tctx.fillStyle = mapDef.waterBank;
+            tctx.globalAlpha = 0.42;
+            if (nearWaterL) tctx.fillRect(px, py, 6, ts);
+            if (nearWaterR) tctx.fillRect(px + ts - 6, py, 6, ts);
+            if (nearWaterT) tctx.fillRect(px, py, ts, 6);
+            if (nearWaterB) tctx.fillRect(px, py + ts - 6, ts, 6);
+            tctx.globalAlpha = 1;
+          }
         }
         continue;
       }
@@ -460,6 +483,18 @@ function bakeTerrainChunk(world: WorldMap, cx: number, cy: number): HTMLCanvasEl
           tctx.fillStyle = mapDef.waterBank; tctx.fillRect(px + ts - 7, py, 7, ts);
           tctx.fillStyle = mapDef.waterFoam; tctx.globalAlpha = 0.72;
           tctx.fillRect(px + ts - 9.2, py + ((ty + 1) % 2) * 9, 2.2, 14);
+          tctx.globalAlpha = 1;
+        }
+        if (ty > 0 && tiles[idx(tx, ty - 1)] !== 'water' && tiles[idx(tx, ty - 1)] !== 'bridge') {
+          tctx.fillStyle = mapDef.waterBank; tctx.fillRect(px, py, ts, 6);
+          tctx.fillStyle = mapDef.waterFoam; tctx.globalAlpha = 0.65;
+          tctx.fillRect(px + (tx % 2) * 7, py + 6, 14, 2.2);
+          tctx.globalAlpha = 1;
+        }
+        if (ty < height - 1 && tiles[idx(tx, ty + 1)] !== 'water' && tiles[idx(tx, ty + 1)] !== 'bridge') {
+          tctx.fillStyle = mapDef.waterBank; tctx.fillRect(px, py + ts - 6, ts, 6);
+          tctx.fillStyle = mapDef.waterFoam; tctx.globalAlpha = 0.65;
+          tctx.fillRect(px + ((tx + 1) % 2) * 7, py + ts - 8.2, 14, 2.2);
           tctx.globalAlpha = 1;
         }
       } else if (tile === 'bridge') {

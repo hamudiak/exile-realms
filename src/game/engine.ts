@@ -8351,24 +8351,53 @@ export class GameEngine {
           if (Math.abs(dirX) > Math.abs(dirY)) this.player.facing = dirX < 0 ? 1 : 2;
           else this.player.facing = dirY < 0 ? 3 : 0;
         }
-        // Sync stride animation & footstep dust strictly to true ground speed (zero wall-moonwalking!)
+        // Sync stride animation & footstep dust / water-wake mist strictly to true ground speed!
         if (actualSpeed > 4) {
           this.player.anim += (actualSpeed / 84) * dt * 11;
           this.player.stepDustTimer -= dt;
-          if (this.player.stepDustTimer <= 0 && !this.isMounted) {
-            this.player.stepDustTimer = Math.max(0.08, Math.min(0.42, 0.22 * (84 / Math.max(24, actualSpeed))));
-            const nx = -Math.cos(this.playerMoveAngle);
-            const ny = -Math.sin(this.playerMoveAngle);
-            this.particles.push({
-              x: this.player.x + (Math.random() - 0.5) * 6,
-              y: this.player.y,
-              vx: nx * Math.min(28, actualSpeed * 0.14),
-              vy: ny * Math.min(18, actualSpeed * 0.08) - 4,
-              size: 2,
-              color: 'rgba(210,198,175,0.65)',
-              life: 0.35,
-              maxLife: 0.35
-            });
+          if (this.player.stepDustTimer <= 0) {
+            const ptx = Math.floor(this.player.x / this.world.tileSize);
+            const pty = Math.floor(this.player.y / this.world.tileSize);
+            const underTile =
+              ptx >= 0 && pty >= 0 && ptx < this.world.width && pty < this.world.height
+                ? this.world.tiles[pty * this.world.width + ptx]
+                : 'ground';
+            if (this.isMounted && underTile === 'water') {
+              // Subtle aerodynamic water-spray wake when skimming low over rivers/lava/void on a dragon!
+              this.player.stepDustTimer = 0.12;
+              const rs = MAPS[this.world.id]?.riverStyle ?? 'water';
+              const isVoidMap = this.world.id === 'void_sanctum' || MAPS[this.world.id]?.bossMusic === 'void';
+              const sprayCol = rs === 'lava' ? 'rgba(255,165,65,0.72)' : isVoidMap ? 'rgba(216,180,254,0.68)' : 'rgba(210,244,255,0.68)';
+              const nx = -Math.cos(this.playerMoveAngle);
+              const ny = -Math.sin(this.playerMoveAngle);
+              for (const side of [-1, 1]) {
+                this.particles.push({
+                  x: this.player.x + side * -ny * 7,
+                  y: this.player.y + side * nx * 7,
+                  vx: nx * 18 + side * -ny * 22,
+                  vy: ny * 14 + side * nx * 18 - 6,
+                  size: 2,
+                  color: sprayCol,
+                  life: 0.34,
+                  maxLife: 0.34,
+                  glow: rs === 'lava' || isVoidMap
+                });
+              }
+            } else if (!this.isMounted) {
+              this.player.stepDustTimer = Math.max(0.08, Math.min(0.42, 0.22 * (84 / Math.max(24, actualSpeed))));
+              const nx = -Math.cos(this.playerMoveAngle);
+              const ny = -Math.sin(this.playerMoveAngle);
+              this.particles.push({
+                x: this.player.x + (Math.random() - 0.5) * 6,
+                y: this.player.y,
+                vx: nx * Math.min(28, actualSpeed * 0.14),
+                vy: ny * Math.min(18, actualSpeed * 0.08) - 4,
+                size: 2,
+                color: 'rgba(210,198,175,0.65)',
+                life: 0.35,
+                maxLife: 0.35
+              });
+            }
           }
           this.revealFog();
         } else {
