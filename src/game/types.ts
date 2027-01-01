@@ -457,6 +457,8 @@ export interface Enemy {
   facing: number;
   bossPhaseTimer?: number;
   bossPattern?: number;
+  bossPhaseReached?: number;
+  vulnerableTimer?: number;
   aiStateTimer: number;
   dead?: boolean;
   lastHitSkillId?: SkillId;

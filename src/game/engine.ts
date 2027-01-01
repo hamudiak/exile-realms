@@ -60,7 +60,7 @@ import { VoiceChatManager } from './voice';
 import { PASSIVE_MAP, canAllocateNode } from './passives';
 import { QUESTS, getQuestTierInfo, getScaledQuest } from './quests';
 import { DEFAULT_EQUIPPED_SKILLS, SKILLS, SKILL_ORDER, SKILL_SLOT_KEYS, getDefaultSkillsForClass, isUsageLeveledSkill } from './skills';
-import { SkillVfxManager, THEME_PALETTES, resolveSkillTheme } from './skillVfx';
+import { SkillVfxManager, THEME_PALETTES, getSkillVfxProfile, resolveSkillTheme } from './skillVfx';
 import { SpriteBank } from './sprites';
 import { SUMMON_DECAY_SEC, SUMMON_ORDER, SUMMON_POST_CD_SEC, SUMMON_SKILLS, getSummonStats } from './summons';
 import { DragonRenderEntry, DragonStrikeEntry } from './threeDragons';
@@ -5408,13 +5408,9 @@ export class GameEngine {
     const dx = authAim.worldX - this.player.x;
     const dy = authAim.worldY - (this.player.y - 6);
     const angle = authAim.angle;
+    const vfxProf = getSkillVfxProfile(skillId, def);
     this.aimEngageTimer = Math.max(this.aimEngageTimer, 0.85);
-    this.castAnimState =
-      def.category === 'spell' || def.category === 'support' || def.category === 'area' || def.category === 'vaal'
-        ? 'cast'
-        : def.category === 'aoe'
-        ? 'attack_2'
-        : 'attack_1';
+    this.castAnimState = vfxProf.castGesture;
     if (Math.abs(dx) > Math.abs(dy)) this.player.facing = dx < 0 ? 1 : 2;
     else this.player.facing = dy < 0 ? 3 : 0;
     const launch = this.getProjectileLaunch(angle, authAim.worldX, authAim.worldY, 0, this.castAnimState);
@@ -5442,21 +5438,21 @@ export class GameEngine {
     const prevTeleLen = this.telegraphs.length;
     const prevZoneLen = this.groundZones.length;
 
-    // Phase 3: 3-stage Skill VFX Anticipation + Hero Cast Keyframe Pose across ALL 81 skills!
-    const vfxTheme = resolveSkillTheme(skillId, def);
+    // Complete 81-skill VFX Anticipation + Shape-Distinct Impact + Hero Cast Keyframe Pose!
+    const vfxTheme = vfxProf.theme;
     const vfxPal = THEME_PALETTES[vfxTheme];
     this.castPoseDur = def.category === 'aoe' || def.category === 'vaal' ? 0.30 : 0.22;
     this.castPoseTimer = this.castPoseDur;
-    this.skillVfx.spawnCastAnticipation(this.player.x, this.player.y - 4, angle, vfxTheme, Math.min(34, (def.radius ?? 32) * 0.48));
+    this.skillVfx.spawnCastAnticipation(launch.x, launch.y, angle, vfxTheme, Math.min(34, (def.radius ?? 32) * 0.48), vfxProf.shape);
     if (def.category === 'aoe' || def.category === 'vaal' || def.category === 'area') {
       const impactX = def.mechanism === 'aoe_nova' || def.mechanism === 'aoe_waves' ? this.player.x : txCur;
       const impactY = def.mechanism === 'aoe_nova' || def.mechanism === 'aoe_waves' ? this.player.y : tyCur;
       const impR = (def.radius ?? 68) * aoeMult;
       const isHeavy = def.category === 'vaal' || impR >= 60;
-      this.skillVfx.spawnSkillImpact(impactX, impactY, angle, vfxTheme, impR, isHeavy);
+      this.skillVfx.spawnSkillImpact(impactX, impactY, angle, vfxTheme, impR, isHeavy, vfxProf.shape);
       if (isHeavy) {
         this.skillVfx.spawnSecondaryBursts(impactX, impactY, vfxPal.primary, vfxPal.core, impR, def.category === 'vaal' ? 6 : 4);
-        this.hitStopTimer = Math.max(this.hitStopTimer, vfxPal.hitStopHeavy * 0.65);
+        this.hitStopTimer = Math.max(this.hitStopTimer, vfxProf.hitStop * 0.72);
       }
     }
 
@@ -7002,9 +6998,46 @@ export class GameEngine {
         ? (e.ultraPassives?.includes('juggernaut_hide') && e.hp > e.maxHp * 0.5 ? 0.75 : 1) *
           ((e.ultraShieldTimer ?? 0) > 0 ? 0.5 : 1)
         : 1;
-    const mod = (e.shockTimer > 0 ? 1.2 : 1) * (e.opThreatKind === 'weeping_statue' && e.frozenByGaze ? 0.35 : 1) * ultraMit;
+    const vulnMult = (e.vulnerableTimer ?? 0) > 0 ? 1.25 : 1;
+    const mod = (e.shockTimer > 0 ? 1.2 : 1) * vulnMult * (e.opThreatKind === 'weeping_statue' && e.frozenByGaze ? 0.35 : 1) * ultraMit;
     const finalDmg = Math.max(1, Math.round(dmg * mod));
     e.hp -= finalDmg;
+    // Multi-phase Boss Transitions (65% -> Phase II, 30% -> Phase III) with readable stagger & vulnerability window!
+    if (e.hp > 0 && e.behavior === 'boss' && (e.rarity === 'elite_boss' || e.isUltraMythical || e.archetype === 'boss_azathul')) {
+      const curPhase = e.bossPhaseReached ?? 1;
+      const hpPct = e.hp / Math.max(1, e.maxHp);
+      const nextPhase = hpPct <= 0.30 ? 3 : hpPct <= 0.65 ? 2 : 1;
+      if (nextPhase > curPhase) {
+        e.bossPhaseReached = nextPhase;
+        e.vulnerableTimer = 1.6;
+        e.specialAnim = 1.0;
+        const isVoidB = this.world.id === 'void_sanctum' || e.archetype === 'boss_azathul';
+        const pCol = isVoidB ? '#d946ef' : nextPhase === 3 ? '#ff3d00' : '#f59e0b';
+        this.audio.playBossRoar();
+        this.addShake(0.32, 3.6);
+        this.skillVfx.spawnSkillImpact(e.x, e.y, 0, isVoidB ? 'cursed_captain' : 'flaming_destroyer', 96, true, isVoidB ? 'void_rift' : 'nova_ring');
+        this.spawnFloat(
+          e.x,
+          e.y - 44,
+          nextPhase === 3 ? `☠ ${e.name.toUpperCase()} — FINAL PHASE! (+25% VULN)` : `⚡ ${e.name.toUpperCase()} — PHASE II! (+25% VULN)`,
+          pCol,
+          1.22
+        );
+        // Fair, telegraphed phase transition shockwave ring (dodgeable!)
+        this.telegraphs.push({
+          id: this.nextEntityId++,
+          kind: 'boss_nova',
+          x: e.x,
+          y: e.y,
+          radius: isVoidB ? 115 : 98,
+          timer: 0,
+          duration: 1.15,
+          color: pCol,
+          damage: Math.round(e.damage * (nextPhase === 3 ? 1.25 : 0.95)),
+          fromPlayer: false
+        });
+      }
+    }
     if (e.isUltraMythical && !sourceSummon && !this.isGuiUntargetable && !this.dead) {
       if (e.ultraPassives?.includes('thorns_carapace') && Math.hypot(e.x - this.player.x, e.y - this.player.y) <= 240) {
         const ref = Math.min(Math.round(this.player.maxHp * 0.14), Math.max(4, Math.round(finalDmg * 0.12)));
@@ -8754,13 +8787,20 @@ export class GameEngine {
     this.enemyBatchTimer += dt;
     const shouldSendBatch = syncActive && this.enemyBatchTimer >= 0.1;
 
+    const aiFrameIdx = Math.floor(this.time * 60);
     for (const e of this.world.enemies) {
       if (e.dead || e.dormant) continue;
       if (Math.abs(this.player.x - e.x) > 560 || Math.abs(this.player.y - e.y) > 560) continue;
+      const dSqFast = (this.player.x - e.x) * (this.player.x - e.x) + (this.player.y - e.y) * (this.player.y - e.y);
+      // Distance-based AI simulation throttling for far non-boss wildlife/packs (> 390px) to save CPU in crowded maps!
+      if (dSqFast > 152100 && e.behavior !== 'boss' && e.rarity === 'normal' && ((e.id + aiFrameIdx) % 3 !== 0)) {
+        continue;
+      }
       e.animTimer += dt * 4;
       e.hitFlash = Math.max(0, e.hitFlash - dt);
       e.chillTimer = Math.max(0, e.chillTimer - dt);
       e.shockTimer = Math.max(0, e.shockTimer - dt);
+      if (e.vulnerableTimer && e.vulnerableTimer > 0) e.vulnerableTimer = Math.max(0, e.vulnerableTimer - dt);
       if (e.attackAnim && e.attackAnim > 0) e.attackAnim = Math.max(0, e.attackAnim - dt * 2.4);
       if (e.specialAnim && e.specialAnim > 0) e.specialAnim = Math.max(0, e.specialAnim - dt * 1.4);
 
@@ -8988,6 +9028,38 @@ export class GameEngine {
             if (isUltra && e.ultraActives?.length && (e.bossPattern % 2 === 1)) {
               const techIdx = Math.floor(e.bossPattern / 2) % e.ultraActives.length;
               this.executeUltraBossActiveTechnique(e, e.ultraActives[techIdx], focus, focusList, activeFighters, poisonDps);
+            } else if (isVoidBoss && !isUltra && (e.bossPattern === 6 || e.bossPattern === 7)) {
+              // Void Boss Exclusive Signature Mechanics: Gravitational Singularity Pull & Rotating Spatial Rift Cross!
+              if (e.bossPattern === 6) {
+                this.skillVfx.spawnSkillImpact(focus.x, focus.y, 0, 'cursed_captain', 86, true, 'void_rift');
+                this.spawnFloat(e.x, e.y - 38, '✦ GRAVITY SINGULARITY!', '#d946ef', 1.2);
+                this.groundZones.push({
+                  id: this.nextEntityId++, kind: 'gravity', x: focus.x, y: focus.y,
+                  radius: 82, life: 3.2, maxLife: 3.2, tickTimer: 0.25,
+                  color: '#a855f7', accent: '#f0abfc', damage: 0, pullStrength: 34
+                });
+                this.telegraphs.push({
+                  id: this.nextEntityId++, kind: 'void_beam', x: focus.x, y: focus.y,
+                  radius: 62, timer: 0, duration: 1.25, color: '#e879f9',
+                  damage: Math.round(e.damage * 1.22), fromPlayer: false,
+                  affliction: { kind: 'dizziness', duration: 2.5 }
+                });
+              } else {
+                const rotBase = this.time * 0.9;
+                this.spawnFloat(e.x, e.y - 38, '✦ SPATIAL RIFT CROSS!', '#c084fc', 1.2);
+                for (let arm = 0; arm < 4; arm++) {
+                  const a = rotBase + (arm * Math.PI) / 2;
+                  for (let step = 1; step <= 4; step++) {
+                    this.telegraphs.push({
+                      id: this.nextEntityId++, kind: 'void_beam',
+                      x: e.x + Math.cos(a) * step * 38, y: e.y + Math.sin(a) * step * 38,
+                      radius: 24, timer: 0, duration: 0.85 + step * 0.12, color: '#c084fc',
+                      damage: Math.round(e.damage * 1.15), fromPlayer: false
+                    });
+                  }
+                }
+                e.vulnerableTimer = Math.max(e.vulnerableTimer ?? 0, 1.3);
+              }
             } else if (e.bossPattern >= 8 && isUltra) {
               // 4 Exclusive Ultra Mythical Boss Patterns (2× Void Boss Power!)
               const ubDef = ULTRA_BOSS_CATALOG[e.ultraBossId ?? 'blob_annihilation'];

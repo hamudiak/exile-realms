@@ -77,6 +77,164 @@ export const THEME_PALETTES: Record<SkillVisualTheme, ThemePalette> = {
   }
 };
 
+export type ElementalVfxFamily =
+  | 'fire'
+  | 'ice'
+  | 'lightning'
+  | 'void'
+  | 'poison'
+  | 'holy'
+  | 'physical'
+  | 'ranged';
+
+export type VfxShapeKind =
+  | 'arrow_volley'
+  | 'slash_arc'
+  | 'nova_ring'
+  | 'meteor_drop'
+  | 'lightning_fork'
+  | 'frost_shatter'
+  | 'void_rift'
+  | 'poison_cloud'
+  | 'holy_sigil'
+  | 'beam_lance'
+  | 'dash_trail'
+  | 'zone_field'
+  | 'dragon_breath'
+  | 'dragon_cataclysm';
+
+export interface SkillVfxProfile {
+  family: ElementalVfxFamily;
+  shape: VfxShapeKind;
+  theme: SkillVisualTheme;
+  castGesture: 'attack_1' | 'attack_2' | 'cast';
+  decal: DecalKind;
+  shake: number;
+  hitStop: number;
+}
+
+const mkProf = (
+  family: ElementalVfxFamily,
+  shape: VfxShapeKind,
+  theme: SkillVisualTheme,
+  castGesture: 'attack_1' | 'attack_2' | 'cast',
+  decal: DecalKind,
+  shake = 1.0,
+  hitStop = 0.024
+): SkillVfxProfile => ({ family, shape, theme, castGesture, decal, shake, hitStop });
+
+/**
+ * Explicit VFX coverage registry for ALL 81 active skills + ALL 6 mounted dragon abilities.
+ * Drives elemental anticipation, cast gestures, shape-distinct impacts, ground decals & aftermath.
+ */
+export const SKILL_VFX_PROFILES: Record<string, SkillVfxProfile> = {
+  // Core & Positional
+  split_arrow: mkProf('ranged', 'arrow_volley', 'sharpshooter', 'attack_1', 'crater', 0.55, 0.014),
+  arc_shot: mkProf('lightning', 'lightning_fork', 'electrode', 'cast', 'lightning_burn', 0.9, 0.022),
+  whirling_dash: mkProf('physical', 'dash_trail', 'sharpshooter', 'attack_1', 'crater', 0.75, 0.018),
+  rain_of_arrows: mkProf('ranged', 'meteor_drop', 'sharpshooter', 'attack_2', 'crater', 1.1, 0.026),
+  vaal_tempest: mkProf('ranged', 'nova_ring', 'flaming_destroyer', 'cast', 'scorch', 1.35, 0.038),
+  phantom_backstab: mkProf('void', 'slash_arc', 'cursed_captain', 'attack_2', 'shadow_rift', 1.15, 0.034),
+  longshot_snipe: mkProf('ranged', 'beam_lance', 'sharpshooter', 'attack_1', 'crater', 0.95, 0.028),
+  point_blank_blast: mkProf('fire', 'slash_arc', 'flaming_destroyer', 'attack_2', 'scorch', 1.25, 0.034),
+  flank_crescent: mkProf('physical', 'slash_arc', 'sharpshooter', 'attack_2', 'crater', 1.05, 0.028),
+  executioners_lunge: mkProf('physical', 'dash_trail', 'blood_drinker', 'attack_2', 'blood_pool', 1.2, 0.036),
+  orbital_glaives: mkProf('ice', 'nova_ring', 'cold_heart', 'attack_1', 'frost_crack', 0.95, 0.024),
+  ricochet_barrage: mkProf('ranged', 'arrow_volley', 'sharpshooter', 'attack_1', 'crater', 0.85, 0.02),
+  vanguard_impale: mkProf('physical', 'beam_lance', 'blood_drinker', 'attack_2', 'blood_pool', 1.15, 0.034),
+  // AoE Skills
+  meteor_cataclysm: mkProf('fire', 'meteor_drop', 'flaming_destroyer', 'cast', 'scorch', 1.4, 0.044),
+  glacial_nova: mkProf('ice', 'frost_shatter', 'cold_heart', 'cast', 'frost_crack', 1.15, 0.034),
+  blood_maelstrom: mkProf('void', 'nova_ring', 'blood_drinker', 'attack_2', 'blood_pool', 1.25, 0.036),
+  supernova_burst: mkProf('fire', 'nova_ring', 'flaming_destroyer', 'cast', 'scorch', 1.35, 0.042),
+  seismic_rupture: mkProf('physical', 'nova_ring', 'railmaster', 'attack_2', 'crater', 1.45, 0.046),
+  void_singularity: mkProf('void', 'void_rift', 'cursed_captain', 'cast', 'shadow_rift', 1.3, 0.038),
+  lightning_tempest_ring: mkProf('lightning', 'lightning_fork', 'electrode', 'cast', 'lightning_burn', 1.25, 0.034),
+  plague_eruption: mkProf('poison', 'poison_cloud', 'bane', 'cast', 'venom_stain', 1.15, 0.03),
+  // Spells
+  fireball_barrage: mkProf('fire', 'arrow_volley', 'forged', 'cast', 'scorch', 0.95, 0.022),
+  frostbolt_volley: mkProf('ice', 'frost_shatter', 'cold_heart', 'cast', 'frost_crack', 0.85, 0.022),
+  arcane_missiles: mkProf('holy', 'arrow_volley', 'dusk_mage', 'cast', 'radiant_rune', 0.75, 0.018),
+  chaos_bolt: mkProf('void', 'void_rift', 'cursed_captain', 'cast', 'shadow_rift', 1.15, 0.03),
+  chain_plasma: mkProf('lightning', 'lightning_fork', 'electrode', 'cast', 'lightning_burn', 1.05, 0.026),
+  soul_drain_beam: mkProf('void', 'beam_lance', 'blood_drinker', 'cast', 'blood_pool', 0.9, 0.024),
+  starfall_shards: mkProf('holy', 'meteor_drop', 'dusk_mage', 'cast', 'radiant_rune', 1.1, 0.03),
+  venom_spires: mkProf('poison', 'arrow_volley', 'bane', 'cast', 'venom_stain', 0.85, 0.022),
+  // Ground Zones
+  consecrated_ground: mkProf('holy', 'holy_sigil', 'dusk_mage', 'cast', 'radiant_rune', 0.75, 0.018),
+  blizzard_zone: mkProf('ice', 'frost_shatter', 'cold_heart', 'cast', 'frost_crack', 0.95, 0.026),
+  magma_fissure: mkProf('fire', 'zone_field', 'flaming_destroyer', 'cast', 'scorch', 1.15, 0.032),
+  toxic_miasma: mkProf('poison', 'poison_cloud', 'bane', 'cast', 'venom_stain', 0.9, 0.022),
+  storm_totem_field: mkProf('lightning', 'lightning_fork', 'electrode', 'cast', 'lightning_burn', 1.05, 0.026),
+  abyssal_vortex: mkProf('void', 'void_rift', 'cursed_captain', 'cast', 'shadow_rift', 1.15, 0.032),
+  thorn_bramble_patch: mkProf('poison', 'zone_field', 'bane', 'cast', 'venom_stain', 0.95, 0.024),
+  sanctum_rune_circle: mkProf('holy', 'holy_sigil', 'dusk_mage', 'cast', 'radiant_rune', 0.85, 0.02),
+  // Utility & Buffs
+  divine_aegis: mkProf('holy', 'holy_sigil', 'dusk_mage', 'cast', 'radiant_rune', 0.7, 0.016),
+  healing_wave: mkProf('holy', 'holy_sigil', 'dusk_mage', 'cast', 'radiant_rune', 0.65, 0.016),
+  purify_cleanse: mkProf('holy', 'holy_sigil', 'dusk_mage', 'cast', 'radiant_rune', 0.7, 0.016),
+  battle_cry_fury: mkProf('physical', 'nova_ring', 'forged', 'attack_2', 'scorch', 1.05, 0.026),
+  arcane_clarity: mkProf('holy', 'holy_sigil', 'dusk_mage', 'cast', 'radiant_rune', 0.65, 0.016),
+  blink_step: mkProf('void', 'dash_trail', 'cursed_captain', 'cast', 'shadow_rift', 0.65, 0.016),
+  time_dilation: mkProf('ice', 'nova_ring', 'cold_heart', 'cast', 'frost_crack', 0.95, 0.024),
+  vampiric_pact: mkProf('void', 'nova_ring', 'blood_drinker', 'cast', 'blood_pool', 0.9, 0.022),
+  // Vaal Ultimates
+  vaal_supernova: mkProf('fire', 'nova_ring', 'flaming_destroyer', 'cast', 'scorch', 1.55, 0.048),
+  vaal_frost_epoch: mkProf('ice', 'frost_shatter', 'cold_heart', 'cast', 'frost_crack', 1.45, 0.044),
+  vaal_blood_eclipse: mkProf('void', 'void_rift', 'blood_drinker', 'cast', 'blood_pool', 1.5, 0.046),
+  vaal_legion_call: mkProf('holy', 'holy_sigil', 'dusk_mage', 'cast', 'radiant_rune', 1.35, 0.04),
+  // Support Class 17 Skills
+  radiant_bolt: mkProf('holy', 'arrow_volley', 'dusk_mage', 'attack_1', 'radiant_rune', 0.6, 0.016),
+  sanctuary_heal: mkProf('holy', 'holy_sigil', 'dusk_mage', 'cast', 'radiant_rune', 0.7, 0.016),
+  bloom_of_renewal: mkProf('holy', 'holy_sigil', 'dusk_mage', 'cast', 'radiant_rune', 0.75, 0.016),
+  soul_mend_chain: mkProf('holy', 'lightning_fork', 'dusk_mage', 'cast', 'radiant_rune', 0.75, 0.018),
+  aegis_dome: mkProf('holy', 'zone_field', 'dusk_mage', 'cast', 'radiant_rune', 0.95, 0.024),
+  banner_of_precision: mkProf('holy', 'holy_sigil', 'forged', 'cast', 'radiant_rune', 0.85, 0.02),
+  zephyr_hymn: mkProf('lightning', 'nova_ring', 'electrode', 'cast', 'radiant_rune', 0.75, 0.018),
+  celestial_chorus: mkProf('holy', 'holy_sigil', 'dusk_mage', 'cast', 'radiant_rune', 0.95, 0.024),
+  kinetic_barrier: mkProf('ice', 'holy_sigil', 'cold_heart', 'cast', 'frost_crack', 0.75, 0.018),
+  thorn_aegis_shield: mkProf('void', 'nova_ring', 'cursed_captain', 'cast', 'shadow_rift', 0.8, 0.02),
+  elemental_ward_shield: mkProf('holy', 'holy_sigil', 'dusk_mage', 'cast', 'radiant_rune', 0.8, 0.018),
+  sacred_bulwark_shield: mkProf('holy', 'nova_ring', 'railmaster', 'cast', 'radiant_rune', 0.9, 0.022),
+  truesight_ward: mkProf('void', 'holy_sigil', 'cursed_captain', 'cast', 'shadow_rift', 0.75, 0.018),
+  sanctuary_tether: mkProf('holy', 'beam_lance', 'dusk_mage', 'cast', 'radiant_rune', 0.8, 0.018),
+  phantom_veil: mkProf('void', 'dash_trail', 'cursed_captain', 'cast', 'shadow_rift', 0.65, 0.016),
+  shadow_sanctuary: mkProf('void', 'zone_field', 'cursed_captain', 'cast', 'shadow_rift', 0.85, 0.02),
+  immortal_sanctum: mkProf('holy', 'holy_sigil', 'dusk_mage', 'cast', 'radiant_rune', 1.25, 0.036),
+  // 5 Mythical Shop Skills
+  volcanic_cataclysm: mkProf('fire', 'meteor_drop', 'flaming_destroyer', 'cast', 'scorch', 1.5, 0.046),
+  draconic_roar: mkProf('fire', 'nova_ring', 'forged', 'attack_2', 'scorch', 1.4, 0.042),
+  crypton_nova: mkProf('fire', 'nova_ring', 'flaming_destroyer', 'cast', 'scorch', 1.5, 0.046),
+  abyssal_wing_slash: mkProf('void', 'slash_arc', 'cursed_captain', 'attack_2', 'shadow_rift', 1.35, 0.04),
+  phoenix_rebirth: mkProf('fire', 'holy_sigil', 'flaming_destroyer', 'cast', 'scorch', 1.4, 0.042),
+  // 10 Signature Class & Relic Subclass Skills
+  forged_furnace_blast: mkProf('fire', 'slash_arc', 'forged', 'attack_2', 'scorch', 1.3, 0.04),
+  railmaster_phantom_train: mkProf('physical', 'beam_lance', 'railmaster', 'attack_2', 'rail_tracks', 1.45, 0.046),
+  dusk_harmonic_convergence: mkProf('holy', 'holy_sigil', 'dusk_mage', 'cast', 'radiant_rune', 1.15, 0.032),
+  sharpshooter_ghost_vis: mkProf('ranged', 'dash_trail', 'sharpshooter', 'attack_1', 'crater', 0.95, 0.024),
+  cursed_cannon_barrage: mkProf('void', 'meteor_drop', 'cursed_captain', 'cast', 'shadow_rift', 1.3, 0.038),
+  flaming_molten_cleave: mkProf('fire', 'slash_arc', 'flaming_destroyer', 'attack_2', 'scorch', 1.35, 0.042),
+  electrode_storm_cloud: mkProf('lightning', 'lightning_fork', 'electrode', 'cast', 'lightning_burn', 1.2, 0.032),
+  cold_crystal_barricade: mkProf('ice', 'frost_shatter', 'cold_heart', 'cast', 'frost_crack', 1.15, 0.034),
+  blood_siphon_tendrils: mkProf('void', 'beam_lance', 'blood_drinker', 'cast', 'blood_pool', 1.15, 0.034),
+  bane_venom_brood: mkProf('poison', 'poison_cloud', 'bane', 'cast', 'venom_stain', 1.1, 0.03),
+  // 6 Mounted Dragon Abilities
+  fire_charge: mkProf('fire', 'dragon_breath', 'flaming_destroyer', 'cast', 'scorch', 1.3, 0.032),
+  abomination: mkProf('fire', 'dragon_cataclysm', 'flaming_destroyer', 'attack_2', 'scorch', 1.55, 0.046),
+  solar_blaze: mkProf('fire', 'dragon_breath', 'forged', 'cast', 'scorch', 1.25, 0.03),
+  cinder_cataclysm: mkProf('fire', 'dragon_cataclysm', 'forged', 'attack_2', 'scorch', 1.45, 0.042),
+  frost_torrent: mkProf('ice', 'dragon_breath', 'cold_heart', 'cast', 'frost_crack', 1.25, 0.03),
+  nemesis_maelstrom: mkProf('ice', 'dragon_cataclysm', 'cold_heart', 'attack_2', 'frost_crack', 1.45, 0.042)
+};
+
+export function getSkillVfxProfile(skillId: string, def?: SkillDef): SkillVfxProfile {
+  const exact = SKILL_VFX_PROFILES[skillId];
+  if (exact) return exact;
+  const theme = resolveSkillTheme(skillId as SkillId, def);
+  const pal = THEME_PALETTES[theme];
+  return mkProf('physical', 'nova_ring', theme, 'cast', pal.decalKind, pal.shakeMult, pal.hitStopHeavy);
+}
+
 export function resolveSkillTheme(skillId: SkillId, def?: SkillDef): SkillVisualTheme {
   switch (skillId) {
     case 'forged_furnace_blast': return 'forged';
@@ -136,6 +294,7 @@ export type BurstKind =
 
 export interface SkillVfxBurst {
   kind: BurstKind;
+  shape?: VfxShapeKind;
   x: number;
   y: number;
   tx: number;
@@ -178,20 +337,20 @@ export class SkillVfxManager {
     this.bursts.push(b);
   }
 
-  spawnCastAnticipation(x: number, y: number, angle: number, theme: SkillVisualTheme, radius = 26) {
+  spawnCastAnticipation(x: number, y: number, angle: number, theme: SkillVisualTheme, radius = 26, shape?: VfxShapeKind) {
     const pal = THEME_PALETTES[theme];
     this.pushBurst({
-      kind: 'anticipation', x, y, tx: x, ty: y, vx: 0, vy: 0,
+      kind: 'anticipation', shape, x, y, tx: x, ty: y, vx: 0, vy: 0,
       radius, angle, life: 0.22, maxLife: 0.22,
       color: pal.primary, accent: pal.secondary, core: pal.core, lightHex: pal.lightHex,
       seed: Math.random() * 50
     });
   }
 
-  spawnSkillImpact(x: number, y: number, angle: number, theme: SkillVisualTheme, radius = 42, heavy = false) {
+  spawnSkillImpact(x: number, y: number, angle: number, theme: SkillVisualTheme, radius = 42, heavy = false, shape?: VfxShapeKind) {
     const pal = THEME_PALETTES[theme];
     this.pushBurst({
-      kind: 'impact', x, y, tx: x, ty: y, vx: 0, vy: 0,
+      kind: 'impact', shape, x, y, tx: x, ty: y, vx: 0, vy: 0,
       radius, angle, life: heavy ? 0.42 : 0.28, maxLife: heavy ? 0.42 : 0.28,
       color: pal.primary, accent: pal.secondary, core: pal.core, lightHex: pal.lightHex,
       seed: Math.random() * 50
@@ -374,40 +533,140 @@ export class SkillVfxManager {
       ctx.save();
       if (b.kind === 'anticipation') {
         const r = b.radius * (1.2 - p * 0.75);
-        ctx.globalAlpha = fade * 0.8;
-        ctx.strokeStyle = b.core;
-        ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.ellipse(bx, by, r, r * 0.72, 0, 0, Math.PI * 2); ctx.stroke();
+        ctx.globalAlpha = fade * 0.85;
+        if (b.shape === 'slash_arc') {
+          ctx.translate(bx, by);
+          ctx.rotate(b.angle);
+          ctx.strokeStyle = b.color;
+          ctx.lineWidth = 3.2 * fade;
+          ctx.beginPath();
+          ctx.arc(0, 0, Math.max(10, r * 1.15), -0.95, 0.95);
+          ctx.stroke();
+        } else if (b.shape === 'arrow_volley' || b.shape === 'beam_lance') {
+          ctx.translate(bx, by);
+          ctx.rotate(b.angle);
+          ctx.strokeStyle = b.core;
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.moveTo(r * 0.55, -r * 0.42);
+          ctx.lineTo(r * 1.15, 0);
+          ctx.lineTo(r * 0.55, r * 0.42);
+          ctx.stroke();
+        } else if (b.shape === 'holy_sigil') {
+          ctx.translate(bx, by);
+          ctx.scale(1, 0.72);
+          ctx.rotate(b.seed + p * 1.4);
+          ctx.strokeStyle = b.color;
+          ctx.lineWidth = 1.8;
+          ctx.strokeRect(-r * 0.65, -r * 0.65, r * 1.3, r * 1.3);
+          ctx.rotate(Math.PI / 4);
+          ctx.strokeStyle = b.core;
+          ctx.strokeRect(-r * 0.65, -r * 0.65, r * 1.3, r * 1.3);
+        } else if (b.shape === 'void_rift') {
+          ctx.translate(bx, by);
+          ctx.scale(1, 0.72);
+          ctx.rotate(-p * 2.6 + b.seed);
+          ctx.strokeStyle = b.color;
+          ctx.lineWidth = 2.2;
+          for (let k = 0; k < 3; k++) {
+            const a0 = (k / 3) * Math.PI * 2;
+            ctx.beginPath();
+            ctx.arc(0, 0, r * (0.65 + k * 0.14), a0, a0 + 1.2);
+            ctx.stroke();
+          }
+        } else {
+          ctx.strokeStyle = b.core;
+          ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.ellipse(bx, by, r, r * 0.72, 0, 0, Math.PI * 2); ctx.stroke();
+        }
       } else if (b.kind === 'impact' || b.kind === 'secondary_burst') {
-        // Exponential expansion, then a thin fading wavefront. Position each
-        // shard from its initial seed and normalized age, without spawning particles.
+        // Exponential expansion with shape-distinct elemental geometry (lightning forks, frost prisms,
+        // void singularity spirals, holy geometric sigils, toxic bubbles, weapon slash arcs).
         const r = b.radius * (0.14 + .96 * (1 - Math.pow(fade, 2.6)));
+        ctx.globalCompositeOperation = 'lighter';
         if (!reduced && b.kind === 'impact') {
           ctx.save();
-          ctx.translate(bx,by);
-          ctx.scale(1,.72);
-          ctx.rotate(b.angle + b.seed + p*.22);
-          ctx.globalCompositeOperation = 'lighter';
-          ctx.globalAlpha = .86*fade*fade;
-          ctx.fillStyle = b.accent;
-          ctx.beginPath();
-          for (let i=0;i<10;i++) {
-            const reach = r*(.78+.29*Math.sin(i*8.4+b.seed));
-            ctx.moveTo(reach*.52,0);
-            ctx.lineTo(reach,1.5*fade);
-            ctx.lineTo(reach+7*fade,0);
-            ctx.lineTo(reach,-1.5*fade);
-            ctx.closePath();
-            ctx.rotate(Math.PI/5);
+          ctx.translate(bx, by);
+          ctx.scale(1, 0.72);
+          if (b.shape === 'lightning_fork') {
+            ctx.globalAlpha = fade * 0.92;
+            ctx.strokeStyle = b.core;
+            ctx.lineWidth = 2.0 * fade;
+            for (let f = 0; f < 6; f++) {
+              const fa = b.seed + (f / 6) * Math.PI * 2;
+              const mid = r * 0.52;
+              const zig = (f % 2 === 0 ? 1 : -1) * 0.24;
+              ctx.beginPath();
+              ctx.moveTo(0, 0);
+              ctx.lineTo(Math.cos(fa + zig) * mid, Math.sin(fa + zig) * mid);
+              ctx.lineTo(Math.cos(fa) * r, Math.sin(fa) * r);
+              ctx.stroke();
+            }
+          } else if (b.shape === 'frost_shatter') {
+            ctx.rotate(b.seed + p * 0.35);
+            ctx.globalAlpha = fade * 0.9;
+            ctx.fillStyle = b.color;
+            for (let f = 0; f < 8; f++) {
+              ctx.rotate(Math.PI / 4);
+              ctx.beginPath();
+              ctx.moveTo(r * 0.32, 0);
+              ctx.lineTo(r * 0.72, 3.2 * fade);
+              ctx.lineTo(r * 1.05, 0);
+              ctx.lineTo(r * 0.72, -3.2 * fade);
+              ctx.closePath();
+              ctx.fill();
+            }
+          } else if (b.shape === 'void_rift') {
+            ctx.rotate(-p * 3.8 + b.seed);
+            ctx.globalAlpha = fade * 0.88;
+            ctx.strokeStyle = b.color;
+            ctx.lineWidth = 3.2 * fade;
+            for (let arm = 0; arm < 4; arm++) {
+              const a0 = (arm / 4) * Math.PI * 2;
+              ctx.beginPath();
+              ctx.arc(0, 0, r * (0.45 + arm * 0.14), a0, a0 + 1.35);
+              ctx.stroke();
+            }
+          } else if (b.shape === 'holy_sigil') {
+            ctx.rotate(b.seed + p * 0.8);
+            ctx.globalAlpha = fade * 0.9;
+            ctx.strokeStyle = b.color;
+            ctx.lineWidth = 2.4 * fade;
+            ctx.strokeRect(-r * 0.68, -r * 0.68, r * 1.36, r * 1.36);
+            ctx.rotate(Math.PI / 4);
+            ctx.strokeStyle = b.core;
+            ctx.strokeRect(-r * 0.68, -r * 0.68, r * 1.36, r * 1.36);
+          } else if (b.shape === 'poison_cloud') {
+            ctx.globalAlpha = fade * 0.72;
+            ctx.fillStyle = b.color;
+            for (let k = 0; k < 6; k++) {
+              const ka = b.seed + (k / 6) * Math.PI * 2;
+              ctx.beginPath();
+              ctx.arc(Math.cos(ka) * r * 0.52, Math.sin(ka) * r * 0.52, r * 0.34, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          } else {
+            ctx.rotate(b.angle + b.seed + p * 0.22);
+            ctx.globalAlpha = 0.86 * fade * fade;
+            ctx.fillStyle = b.accent;
+            ctx.beginPath();
+            for (let i = 0; i < 10; i++) {
+              const reach = r * (0.78 + 0.29 * Math.sin(i * 8.4 + b.seed));
+              ctx.moveTo(reach * 0.52, 0);
+              ctx.lineTo(reach, 1.5 * fade);
+              ctx.lineTo(reach + 7 * fade, 0);
+              ctx.lineTo(reach, -1.5 * fade);
+              ctx.closePath();
+              ctx.rotate(Math.PI / 5);
+            }
+            ctx.fill();
+            ctx.fillStyle = b.core;
+            ctx.beginPath();
+            ctx.arc(0, 0, Math.min(13, b.radius * 0.26) * fade ** 3, 0, Math.PI * 2);
+            ctx.fill();
           }
-          ctx.fill();
-          ctx.fillStyle=b.core;
-          ctx.beginPath();
-          ctx.arc(0,0,Math.min(13,b.radius*.26)*fade**3,0,Math.PI*2);
-          ctx.fill();
           ctx.restore();
         }
-        ctx.globalCompositeOperation = 'lighter';
         ctx.globalAlpha = fade * 0.9;
         ctx.strokeStyle = b.color;
         ctx.lineWidth = Math.max(1.2, 4.5 * fade);
