@@ -14,7 +14,7 @@ import {
   makePbrTextureLibrary,
   makeWebbedWing
 } from './threePbrLib';
-import { HeroRenderEntry, SummonRenderEntry, ThreeWorldManager } from './threeWorld';
+import { HeroAimDebugState, HeroRenderEntry, SummonRenderEntry, ThreeWorldManager } from './threeWorld';
 import { BossMusicTheme, Critter, Enemy, EnemyArchetype, MapSaga, RemotePlayer, WorldHazard, WorldProp } from './types';
 
 export interface ThreeWorldContext {
@@ -1465,6 +1465,25 @@ export class ThreeEnemyRenderer {
     }
     this.hadVisible = true;
     this.renderer.render(this.scene, this.camera);
+  }
+
+  syncHeroAimImmediate(
+    heroId: string,
+    moveAngle: number,
+    aimAngle: number,
+    aimActive: boolean,
+    isMoving: boolean,
+    castAnim?: 'attack_1' | 'attack_2' | 'cast' | null
+  ) {
+    return this.worldManager.syncHeroAimImmediate(heroId, moveAngle, aimAngle, aimActive, isMoving, castAnim);
+  }
+
+  getHeroWeaponSocketWorldOffset(heroId: string) {
+    return this.worldManager.getHeroWeaponSocketWorldOffset(heroId);
+  }
+
+  getHeroAimDebugState(heroId: string): HeroAimDebugState | null {
+    return this.worldManager.getHeroAimDebugState(heroId);
   }
 
   destroy() {

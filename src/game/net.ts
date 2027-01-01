@@ -630,6 +630,12 @@ export class NetManager {
         existing.mountedDragonId = payload.mountedDragonId ?? null;
         existing.mountLevel = payload.mountLevel ?? 1;
         existing.moveAngle = typeof payload.moveAngle === 'number' ? payload.moveAngle : existing.moveAngle;
+        if (typeof payload.aimAngle === 'number') {
+          existing.targetAimAngle = payload.aimAngle;
+          if (existing.aimAngle === undefined) existing.aimAngle = payload.aimAngle;
+        }
+        existing.aimActive = !!payload.aimActive;
+        existing.castAnim = payload.castAnim ?? null;
         existing.faceLeft = typeof payload.faceLeft === 'boolean' ? payload.faceLeft : existing.faceLeft;
         existing.dragonBreathing = !!payload.dragonBreathing;
         if (payload.dragonBreathing) {
@@ -667,6 +673,10 @@ export class NetManager {
           mountedDragonId: payload.mountedDragonId ?? null,
           mountLevel: payload.mountLevel ?? 1,
           moveAngle: typeof payload.moveAngle === 'number' ? payload.moveAngle : undefined,
+          aimAngle: typeof payload.aimAngle === 'number' ? payload.aimAngle : undefined,
+          targetAimAngle: typeof payload.aimAngle === 'number' ? payload.aimAngle : undefined,
+          aimActive: !!payload.aimActive,
+          castAnim: payload.castAnim ?? null,
           faceLeft: typeof payload.faceLeft === 'boolean' ? payload.faceLeft : (payload.facing === 1),
           dragonBreathing: !!payload.dragonBreathing,
           dragonBreathAngle: payload.dragonBreathAngle ?? 0,
@@ -1039,7 +1049,9 @@ export class NetManager {
     hp: number; maxHp: number; mana: number; maxMana: number; shield: number;
     level: number; pvpProtected: boolean; alive: boolean;
     mountedDragonId?: DragonId | null; mountLevel?: number;
-    moveAngle?: number; faceLeft?: boolean;
+    moveAngle?: number; aimAngle?: number; aimActive?: boolean;
+    castAnim?: 'attack_1' | 'attack_2' | 'cast' | null;
+    faceLeft?: boolean;
     dragonBreathing?: boolean; dragonBreathAngle?: number; dragonTailWhip?: number;
   }, force = false) {
     if (!this.channel || !this.online) return;
@@ -1320,6 +1332,13 @@ export class NetManager {
           const want = Math.atan2(stepY, stepX);
           const diff = Math.atan2(Math.sin(want - p.moveAngle), Math.cos(want - p.moveAngle));
           p.moveAngle += diff * Math.min(1, dt * 12);
+        }
+      }
+      if (typeof p.targetAimAngle === 'number') {
+        if (typeof p.aimAngle !== 'number') p.aimAngle = p.targetAimAngle;
+        else {
+          const adiff = Math.atan2(Math.sin(p.targetAimAngle - p.aimAngle), Math.cos(p.targetAimAngle - p.aimAngle));
+          p.aimAngle += adiff * Math.min(1, dt * 18);
         }
       }
       if ((p.actualSpeed ?? 0) > 5) p.anim += ((p.actualSpeed ?? 0) / 84) * dt * 11;

@@ -35,6 +35,9 @@ export interface HeroRenderEntry {
   x: number;
   y: number;
   angle: number;
+  aimAngle?: number;
+  aimActive?: boolean;
+  castAnim?: 'attack_1' | 'attack_2' | 'cast' | null;
   moving: boolean;
   speed?: number;
   anim: number;
@@ -54,6 +57,17 @@ export interface HeroRenderEntry {
   hasWard?: boolean;
   wardColor?: number;
   skinTier?: V2SkinTier;
+}
+
+export interface HeroAimDebugState {
+  lowerYaw: number;
+  aimYaw: number;
+  torsoTwist: number;
+  effectiveWeaponYaw: number;
+  isBackpedal: boolean;
+  weaponDx: number;
+  weaponDy: number;
+  hasSocket: boolean;
 }
 
 export interface SummonRenderEntry {
@@ -391,8 +405,19 @@ export class ThreeWorldManager {
   private activeHazards = new Map<number, PooledObj>();
   private activeHeroes = new Map<string, PooledObj>();
   private activeSummons = new Map<string, PooledObj>();
-  private heroYawCache = new Map<string, { x: number; y: number; yaw: number }>();
+  private heroYawCache = new Map<string, {
+    x: number;
+    y: number;
+    yaw: number;
+    torsoTwist: number;
+    aimYaw: number;
+    isBackpedal: boolean;
+    weaponDx: number;
+    weaponDy: number;
+    hasSocket: boolean;
+  }>();
   private critterYawCache = new Map<number, number>();
+  private tmpSocketVec = new THREE.Vector3();
 
   // Shared materials & geometries
   private flameShader: THREE.ShaderMaterial;
@@ -1899,7 +1924,7 @@ export class ThreeWorldManager {
 
     this.wildlands.finish();
 
-    // 4. Ground Heroes (FIXED! Rigged Knight & Royal Cleric GLB)
+    // 4. Ground Heroes (FIXED! Layered upper/lower-body 360° aiming + socket sync!)
     for (const h of heroes) {
       if (h.x < camX - 48 || h.x > camX + logicalW + 48 || h.y < camY - 56 || h.y > camY + logicalH + 56) continue;
       const o = this.acquire(this.heroPools, h.characterClass, () => this.buildHero(h.characterClass));
@@ -1909,31 +1934,61 @@ export class ThreeWorldManager {
       o.root.position.set(h.x - camX, -(h.y - camY), depthZ(h.y));
       shadows.add(o.shadow);
 
+      const spd = h.speed ?? (h.moving ? 84 : 0);
+      const isActuallyMoving = spd > 4;
+      const aimAng = h.aimAngle ?? h.angle;
+      const aimActive = !!h.aimActive;
+      const solved = ThreeWorldManager.solveHeroAimPose(h.angle, aimAng, aimActive, isActuallyMoving);
+
       let hy = this.heroYawCache.get(h.id);
       if (!hy) {
-        hy = { x: h.x, y: h.y, yaw: Math.atan2(Math.cos(h.angle), Math.sin(h.angle)) };
+        hy = {
+          x: h.x,
+          y: h.y,
+          yaw: solved.wantLower,
+          torsoTwist: solved.wantTorso,
+          aimYaw: solved.aimYaw,
+          isBackpedal: solved.isBackpedal,
+          weaponDx: Math.cos(aimAng) * 10,
+          weaponDy: -10 + Math.sin(aimAng) * 8,
+          hasSocket: false
+        };
         this.heroYawCache.set(h.id, hy);
       }
-      const ty = Math.atan2(Math.cos(h.angle), Math.sin(h.angle));
-      const diff = Math.atan2(Math.sin(ty - hy.yaw), Math.cos(ty - hy.yaw));
-      hy.yaw += diff * Math.min(1, dt * 16);
+      const lowerRate = aimActive ? 22 : 16;
+      const diff = Math.atan2(Math.sin(solved.wantLower - hy.yaw), Math.cos(solved.wantLower - hy.yaw));
+      hy.yaw = Math.atan2(
+        Math.sin(hy.yaw + diff * Math.min(1, dt * lowerRate)),
+        Math.cos(hy.yaw + diff * Math.min(1, dt * lowerRate))
+      );
+      const twistTarget = o.v2Rig?.upperBody ? solved.wantTorso : 0;
+      hy.torsoTwist += (twistTarget - hy.torsoTwist) * Math.min(1, dt * 26);
+      // Fallback for non-V2 meshes without separate upper body: orient whole rig to aimYaw when aiming
+      if (!o.v2Rig?.upperBody && aimActive) {
+        const aimDiff = Math.atan2(Math.sin(solved.aimYaw - hy.yaw), Math.cos(solved.aimYaw - hy.yaw));
+        hy.yaw = Math.atan2(
+          Math.sin(hy.yaw + aimDiff * Math.min(1, dt * 24)),
+          Math.cos(hy.yaw + aimDiff * Math.min(1, dt * 24))
+        );
+      }
+      hy.aimYaw = solved.aimYaw;
+      hy.isBackpedal = solved.isBackpedal;
       hy.x = h.x;
       hy.y = h.y;
 
-      const spd = h.speed ?? (h.moving ? 84 : 0);
-      const isActuallyMoving = spd > 4;
       if (o.animA) {
         o.animA.rotation.order = 'YXZ';
         o.animA.rotation.y = hy.yaw;
-        // Real speed-scaled forward momentum lean, turn banking & Phase 3 cast anticipation/punch!
+        // Real speed-scaled forward/backpedal momentum lean, turn banking & Phase 3 cast anticipation/punch!
         const castP = h.castPose ?? 0;
-        const castLean = castP > 0 ? Math.sin(castP * Math.PI) * 0.26 - (castP > 0.72 ? 0.16 : 0) : 0;
-        const targetPitch = (isActuallyMoving ? Math.min(0.20, spd / 720) : 0) + castLean;
+        const castLean = castP > 0 ? Math.sin(castP * Math.PI) * 0.24 - (castP > 0.72 ? 0.14 : 0) : 0;
+        const leanSign = solved.isBackpedal ? -0.55 : 1.0;
+        const targetPitch = (isActuallyMoving ? Math.min(0.20, spd / 720) * leanSign : 0) + castLean;
         const targetBank = isActuallyMoving ? Math.max(-0.14, Math.min(0.14, -diff * 0.28)) : 0;
         o.animA.rotation.x += (targetPitch - o.animA.rotation.x) * Math.min(1, dt * 14);
         o.animA.rotation.z += (targetBank - o.animA.rotation.z) * Math.min(1, dt * 12);
         const bob = isActuallyMoving && !o.gltf?.mixer && !o.v2Rig?.mixer ? Math.abs(Math.sin(h.anim * 2.2)) * 1.6 : 0;
-        o.animA.position.y = bob + (castP > 0 ? Math.sin(castP * Math.PI) * 2.2 : 0);
+        o.animA.position.y = bob + (castP > 0 ? Math.sin(castP * Math.PI) * 2.0 : 0);
         const squash = castP > 0 ? 1 + Math.sin(castP * Math.PI) * 0.08 : 1;
         o.animA.scale.set((h.scaleX ?? 1) * squash, (h.scaleY ?? 1) * (1 - (squash - 1) * 0.5), 1);
       }
@@ -1943,23 +1998,33 @@ export class ThreeWorldManager {
           void this.v2Loader.applySkin(o.v2Rig, o.v2Spec, nextSkin);
         }
         this.v2Loader.setLodLevel(o.v2Rig, ultraSmooth ? 2 : mobileMode && h.id !== 'local_player' ? 1 : 0);
-        const v2State =
-          h.recoil && h.recoil > 0.05
-            ? 'attack_1'
-            : !isActuallyMoving
-            ? 'idle'
-            : spd < 105
-            ? 'walk'
-            : 'run';
+        const isAttacking = (h.recoil && h.recoil > 0.04) || (h.castPose && h.castPose > 0.04);
+        const v2State = isAttacking
+          ? (h.castAnim ?? 'attack_1')
+          : !isActuallyMoving
+          ? 'idle'
+          : spd < 105
+          ? 'walk'
+          : 'run';
+        const dirSign = solved.isBackpedal && (v2State === 'walk' || v2State === 'run') ? -1 : 1;
         const v2Scale =
-          v2State === 'attack_1'
-            ? 1.25
+          isAttacking
+            ? 1.28
             : v2State === 'walk'
-            ? Math.max(0.52, Math.min(1.58, spd / 62))
+            ? dirSign * Math.max(0.52, Math.min(1.58, spd / 62))
             : v2State === 'run'
-            ? Math.max(0.95, Math.min(2.65, spd / 86))
+            ? dirSign * Math.max(0.95, Math.min(2.65, spd / 86))
             : 1.0;
         this.v2Loader.updateAnim(o.v2Rig, v2State, dt, v2Scale);
+        // Apply anatomical upper-body aiming twist + cape wind/momentum sway AFTER mixer update!
+        const capeSwayX = isActuallyMoving ? Math.min(0.28, spd / 420) + Math.sin(time * 7.5 + h.anim) * 0.06 : Math.sin(time * 2.4) * 0.04;
+        const capeSwayY = -hy.torsoTwist * 0.35 + Math.max(-0.22, Math.min(0.22, -diff * 0.4));
+        this.v2Loader.applyUpperBodyAim(o.v2Rig, hy.torsoTwist, solved.wantHead, capeSwayX, capeSwayY);
+        if (this.v2Loader.getWeaponSocketLocalOffset(o.v2Rig, o.root, this.tmpSocketVec)) {
+          hy.weaponDx = this.tmpSocketVec.x;
+          hy.weaponDy = -this.tmpSocketVec.y;
+          hy.hasSocket = true;
+        }
       } else if (o.gltf?.mixer) {
         const animState = h.recoil && h.recoil > 0.05 ? 'attack' : isActuallyMoving ? 'move' : 'idle';
         const moveScale = isActuallyMoving ? Math.max(0.55, Math.min(2.5, spd / 72)) : 1.0;
@@ -2049,6 +2114,109 @@ export class ThreeWorldManager {
     }
 
     return count;
+  }
+
+  /** Compute anatomically clamped lower-body yaw + upper-body twist so weapon always points at aimAngle without 180° torso twisting. */
+  private static solveHeroAimPose(
+    moveAngle: number,
+    aimAngle: number,
+    aimActive: boolean,
+    isMoving: boolean
+  ): { wantLower: number; wantTorso: number; wantHead: number; isBackpedal: boolean; aimYaw: number } {
+    const moveYaw = Math.atan2(Math.cos(moveAngle), Math.sin(moveAngle));
+    const aimYaw = Math.atan2(Math.cos(aimAngle), Math.sin(aimAngle));
+    if (!aimActive) {
+      return { wantLower: moveYaw, wantTorso: 0, wantHead: 0, isBackpedal: false, aimYaw };
+    }
+    if (!isMoving) {
+      return { wantLower: aimYaw, wantTorso: 0, wantHead: 0, isBackpedal: false, aimYaw };
+    }
+    const delta = Math.atan2(Math.sin(aimYaw - moveYaw), Math.cos(aimYaw - moveYaw));
+    const MAX_TORSO_TWIST = 1.05; // ~60 deg anatomical upper-body rotation limit
+    if (Math.abs(delta) <= MAX_TORSO_TWIST) {
+      return { wantLower: moveYaw, wantTorso: delta, wantHead: 0, isBackpedal: false, aimYaw };
+    }
+    const backDelta = Math.atan2(Math.sin(moveYaw + Math.PI - aimYaw), Math.cos(moveYaw + Math.PI - aimYaw));
+    if (Math.abs(backDelta) <= 0.96) {
+      // Backpedaling while shooting behind: hips orient toward target, torso adds <=24 deg, legs stride in reverse
+      const wantLower = Math.atan2(Math.sin(aimYaw + backDelta * 0.42), Math.cos(aimYaw + backDelta * 0.42));
+      const wantTorso = Math.max(-0.68, Math.min(0.68, Math.atan2(Math.sin(aimYaw - wantLower), Math.cos(aimYaw - wantLower))));
+      return { wantLower, wantTorso, wantHead: 0, isBackpedal: true, aimYaw };
+    }
+    // Sharp perpendicular strafe: hips turn part-way toward target, torso adds ~30 deg
+    const sign = delta >= 0 ? 1 : -1;
+    const wantLower = Math.atan2(Math.sin(aimYaw - sign * 0.52), Math.cos(aimYaw - sign * 0.52));
+    return { wantLower, wantTorso: sign * 0.52, wantHead: 0, isBackpedal: false, aimYaw };
+  }
+
+  /**
+   * Synchronously align a hero rig and sample its animated weapon socket right before projectile spawn.
+   * Eliminates any 1-frame delay between sudden aim changes, animation pose, and projectile release.
+   */
+  syncHeroAimImmediate(
+    heroId: string,
+    moveAngle: number,
+    aimAngle: number,
+    aimActive: boolean,
+    isMoving: boolean,
+    castAnim?: 'attack_1' | 'attack_2' | 'cast' | null
+  ): { dx: number; dy: number; hasSocket: boolean } | null {
+    const o = this.activeHeroes.get(heroId);
+    if (!o) return null;
+    const solved = ThreeWorldManager.solveHeroAimPose(moveAngle, aimAngle, aimActive, isMoving);
+    let hy = this.heroYawCache.get(heroId);
+    if (!hy) {
+      hy = {
+        x: 0, y: 0, yaw: solved.wantLower, torsoTwist: solved.wantTorso,
+        aimYaw: solved.aimYaw, isBackpedal: solved.isBackpedal,
+        weaponDx: Math.cos(aimAngle) * 10, weaponDy: -10 + Math.sin(aimAngle) * 8, hasSocket: false
+      };
+      this.heroYawCache.set(heroId, hy);
+    } else {
+      hy.yaw = solved.wantLower;
+      hy.torsoTwist = solved.wantTorso;
+      hy.aimYaw = solved.aimYaw;
+      hy.isBackpedal = solved.isBackpedal;
+    }
+    if (o.animA) {
+      o.animA.rotation.order = 'YXZ';
+      o.animA.rotation.y = hy.yaw;
+    }
+    if (o.v2Rig && this.v2Loader) {
+      if (castAnim) {
+        this.v2Loader.updateAnim(o.v2Rig, castAnim, 0.016, 1.25);
+      }
+      this.v2Loader.applyUpperBodyAim(o.v2Rig, hy.torsoTwist, solved.wantHead, 0, 0);
+      if (this.v2Loader.getWeaponSocketLocalOffset(o.v2Rig, o.root, this.tmpSocketVec)) {
+        hy.weaponDx = this.tmpSocketVec.x;
+        hy.weaponDy = -this.tmpSocketVec.y;
+        hy.hasSocket = true;
+        return { dx: hy.weaponDx, dy: hy.weaponDy, hasSocket: true };
+      }
+    }
+    return { dx: Math.cos(aimAngle) * 10, dy: -10 + Math.sin(aimAngle) * 8, hasSocket: false };
+  }
+
+  getHeroWeaponSocketWorldOffset(heroId: string): { dx: number; dy: number; hasSocket: boolean } | null {
+    const hy = this.heroYawCache.get(heroId);
+    if (!hy) return null;
+    return { dx: hy.weaponDx, dy: hy.weaponDy, hasSocket: hy.hasSocket };
+  }
+
+  getHeroAimDebugState(heroId: string): HeroAimDebugState | null {
+    const hy = this.heroYawCache.get(heroId);
+    if (!hy) return null;
+    const eff = Math.atan2(Math.sin(hy.yaw + hy.torsoTwist), Math.cos(hy.yaw + hy.torsoTwist));
+    return {
+      lowerYaw: hy.yaw,
+      aimYaw: hy.aimYaw,
+      torsoTwist: hy.torsoTwist,
+      effectiveWeaponYaw: eff,
+      isBackpedal: hy.isBackpedal,
+      weaponDx: hy.weaponDx,
+      weaponDy: hy.weaponDy,
+      hasSocket: hy.hasSocket
+    };
   }
 
   destroy() {

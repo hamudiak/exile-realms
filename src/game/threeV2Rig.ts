@@ -133,6 +133,11 @@ export interface V2RigInstance {
   actions: Partial<Record<V2AnimState, THREE.AnimationAction>>;
   activeState: V2AnimState | null;
   activeSkin: V2SkinTier;
+  upperBody: THREE.Object3D | null;
+  headPart: THREE.Object3D | null;
+  capePart: THREE.Object3D | null;
+  weaponHand: THREE.Object3D | null;
+  weaponTipLocal: THREE.Vector3;
 }
 
 interface CachedTemplate {
@@ -325,6 +330,28 @@ export class ThreeV2AssetLoader {
       if (actions.idle) actions.idle.play();
     }
 
+    let upperBody: THREE.Object3D | null = null;
+    let headPart: THREE.Object3D | null = null;
+    let capePart: THREE.Object3D | null = null;
+    let weaponTipNode: THREE.Object3D | null = null;
+    let weaponHand: THREE.Object3D | null = null;
+    primaryClone.traverse((obj) => {
+      const n = obj.name || '';
+      if (!upperBody && /^Cuirass/i.test(n)) upperBody = obj;
+      if (!headPart && /^Visor/i.test(n)) headPart = obj;
+      if (!capePart && /^Cape/i.test(n)) capePart = obj;
+      if (!weaponTipNode && /^WeaponTip/i.test(n)) weaponTipNode = obj;
+      if (/^Bracer/i.test(n)) {
+        const parent = obj.parent;
+        // Right arm (s == +1 in art/build.py) carries the weapon at Pauldron x > 0
+        if (!weaponHand || (parent && parent.position.x > 0)) {
+          weaponHand = obj;
+        }
+      }
+    });
+    const weaponTipLocal = weaponTipNode ? new THREE.Vector3(0, 0, 0) : new THREE.Vector3(0, -3.0, 11.2);
+    if (weaponTipNode) weaponHand = weaponTipNode;
+
     const inst: V2RigInstance = {
       specId: spec.id,
       root,
@@ -341,7 +368,12 @@ export class ThreeV2AssetLoader {
       mixer,
       actions,
       activeState: actions.idle ? 'idle' : null,
-      activeSkin: initialSkin
+      activeSkin: initialSkin,
+      upperBody,
+      headPart,
+      capePart,
+      weaponHand,
+      weaponTipLocal
     };
 
     if (spec.id === 'player_damage_dealer' || spec.id === 'player_support') {
@@ -456,7 +488,10 @@ export class ThreeV2AssetLoader {
 
   updateAnim(inst: V2RigInstance, state: V2AnimState, dt: number, timeScale = 1.0) {
     if (!inst.mixer) return;
-    const clampedScale = Math.max(0.35, Math.min(2.8, timeScale));
+    const clampedScale =
+      timeScale < 0
+        ? Math.max(-2.6, Math.min(-0.35, timeScale))
+        : Math.max(0.35, Math.min(2.8, timeScale));
     if (inst.activeState !== state) {
       const next =
         inst.actions[state] ??
@@ -469,9 +504,9 @@ export class ThreeV2AssetLoader {
         next.reset();
         next.setEffectiveWeight(1);
         next.setEffectiveTimeScale(clampedScale);
-        next.fadeIn(state === 'hit' || state === 'death' ? 0.06 : 0.16);
+        next.fadeIn(state === 'hit' || state === 'death' ? 0.06 : 0.14);
         next.play();
-        if (prev) prev.fadeOut(0.16);
+        if (prev) prev.fadeOut(0.14);
       }
       inst.activeState = state;
     } else if (inst.activeState) {
@@ -482,6 +517,46 @@ export class ThreeV2AssetLoader {
       if (cur) cur.setEffectiveTimeScale(clampedScale);
     }
     inst.mixer.update(Math.min(0.08, Math.max(0, dt)));
+  }
+
+  /**
+   * Apply anatomical upper-body aiming twist AFTER AnimationMixer updates so the hero's
+   * torso, arms, weapon & head track the 360° aim target independently of lower-body locomotion.
+   */
+  applyUpperBodyAim(
+    inst: V2RigInstance,
+    torsoTwistYaw: number,
+    headTwistYaw: number,
+    capePitchExtra = 0,
+    capeYawExtra = 0
+  ) {
+    if (inst.upperBody) {
+      inst.upperBody.rotation.y += Math.max(-1.15, Math.min(1.15, torsoTwistYaw));
+    }
+    if (inst.headPart) {
+      inst.headPart.rotation.y = Math.max(-0.55, Math.min(0.55, headTwistYaw));
+    }
+    if (inst.capePart) {
+      inst.capePart.rotation.x += capePitchExtra;
+      inst.capePart.rotation.y += capeYawExtra;
+    }
+  }
+
+  /**
+   * Synchronously sample the animated weapon tip position in `rootContainer` local space
+   * (where +X = world +x and -Y = world +y). Calling updateMatrixWorld(true) eliminates 1-frame lag.
+   */
+  getWeaponSocketLocalOffset(
+    inst: V2RigInstance,
+    rootContainer: THREE.Object3D,
+    out: THREE.Vector3
+  ): boolean {
+    if (!inst.weaponHand) return false;
+    rootContainer.updateMatrixWorld(true);
+    out.copy(inst.weaponTipLocal);
+    inst.weaponHand.localToWorld(out);
+    rootContainer.worldToLocal(out);
+    return Number.isFinite(out.x) && Number.isFinite(out.y);
   }
 
   disposeInstance(inst: V2RigInstance) {

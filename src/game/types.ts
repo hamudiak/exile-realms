@@ -964,6 +964,10 @@ export interface RemotePlayer {
   mountedDragonId?: DragonId | null;
   mountLevel?: number;
   moveAngle?: number;
+  aimAngle?: number;
+  targetAimAngle?: number;
+  aimActive?: boolean;
+  castAnim?: 'attack_1' | 'attack_2' | 'cast' | null;
   faceLeft?: boolean;
   dragonBreathAngle?: number;
   dragonBreathing?: boolean;

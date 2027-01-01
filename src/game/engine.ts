@@ -340,6 +340,11 @@ export class GameEngine {
   unlockedMythicSkills: Set<SkillId> = new Set();
   isMounted = false;
   playerMoveAngle = 0;
+  playerAimAngle = 0;
+  playerAimWorldX = 0;
+  playerAimWorldY = 0;
+  aimEngageTimer = 0;
+  castAnimState: 'attack_1' | 'attack_2' | 'cast' | null = null;
   playerFaceLeft = false;
   playerGroundSpeed = 0;
   dragonSkillCooldowns: [number, number] = [0, 0];
@@ -427,7 +432,10 @@ export class GameEngine {
   mobileMode = false;
   private lastMoveDir = { x: 1, y: 0 };
   private mobileAimAngle = 0;
-  private mobileAimTarget: { x: number; y: number; dist: number; isThreat: boolean } | null = null;
+  private mobileAimTarget: { x: number; y: number; dist: number; isThreat: boolean; enemyId?: number } | null = null;
+  private mobileLockedEnemyId: number | null = null;
+  private mobileTouchAimTimer = 0;
+  private mobileTouchAimId: number | null = null;
   private mobileHoldFire = false;
   private pinchStartDist = 0;
   private pinchStartZoom = 1;
@@ -2178,24 +2186,59 @@ export class GameEngine {
   }
 
   private updateMobileAim() {
-    const lockRange = this.mobileAimTarget?.isThreat ? 255 : 230;
+    // Respect manual touch-aim drag on canvas first (independent of movement joystick!)
+    if (this.mobileTouchAimTimer > 0) {
+      const dx = this.mouse.wx - this.player.x;
+      const dy = this.mouse.wy - (this.player.y - 6);
+      if (Math.hypot(dx, dy) > 4) {
+        this.mobileAimAngle = Math.atan2(dy, dx);
+        this.mobileAimTarget = { x: this.mouse.wx, y: this.mouse.wy, dist: Math.hypot(dx, dy), isThreat: true };
+        if (Math.abs(dx) > Math.abs(dy)) this.player.facing = dx < 0 ? 1 : 2;
+        else this.player.facing = dy < 0 ? 3 : 0;
+        return;
+      }
+    }
+
+    const lockRange = this.mobileAimTarget?.isThreat ? 260 : 235;
+    // Target retention hysteresis: keep current locked enemy unless another is > 32px closer
+    // (prevents enemies behind the player from causing repeated erratic orientation flips!)
+    let currentTarget: { x: number; y: number; dist: number; id: number } | null = null;
+    if (this.mobileLockedEnemyId !== null) {
+      const locked = this.world.enemies.find((e) => e.id === this.mobileLockedEnemyId);
+      if (locked && !locked.dead && !(locked.stealthCloak && !locked.ghostAlerted)) {
+        const d = Math.hypot(locked.x - this.player.x, locked.y - this.player.y);
+        if (d <= lockRange + 28) {
+          currentTarget = { x: locked.x, y: locked.y - 6, dist: d, id: locked.id };
+        }
+      }
+      if (!currentTarget) this.mobileLockedEnemyId = null;
+    }
+
     let bestD = lockRange;
     let bestX = 0;
     let bestY = 0;
+    let bestEnemyId: number | undefined = undefined;
     let found = false;
 
     // 1. Closest living enemy (skip unalerted cloaked Night-Stalkers)
     for (const e of this.world.enemies) {
       if (e.dead || (e.stealthCloak && !e.ghostAlerted)) continue;
       const d = Math.hypot(e.x - this.player.x, e.y - this.player.y);
-      if (d < bestD) { bestD = d; bestX = e.x; bestY = e.y - 6; found = true; }
+      if (d < bestD) { bestD = d; bestX = e.x; bestY = e.y - 6; bestEnemyId = e.id; found = true; }
+    }
+    if (currentTarget && (!found || currentTarget.dist <= bestD + 32)) {
+      bestD = currentTarget.dist;
+      bestX = currentTarget.x;
+      bestY = currentTarget.y;
+      bestEnemyId = currentTarget.id;
+      found = true;
     }
     // 2. Closest flagged PvP enemy player
     if (this.net.online) {
       for (const rp of this.net.remotePlayers.values()) {
         if (!rp.alive || rp.pvpProtected || !this.net.isEnemyTarget(rp.id)) continue;
         const d = Math.hypot(rp.x - this.player.x, rp.y - this.player.y);
-        if (d < bestD) { bestD = d; bestX = rp.x; bestY = rp.y - 6; found = true; }
+        if (d < bestD) { bestD = d; bestX = rp.x; bestY = rp.y - 6; bestEnemyId = undefined; found = true; }
       }
     }
     // 3. Active AFK ambush monster if attacking
@@ -2203,11 +2246,12 @@ export class GameEngine {
       const ax = this.afkEvent.x;
       const ay = this.afkEvent.y - 8;
       const d = Math.hypot(ax - this.player.x, ay - this.player.y);
-      if (d < bestD) { bestD = d; bestX = ax; bestY = ay; found = true; }
+      if (d < bestD) { bestD = d; bestX = ax; bestY = ay; bestEnemyId = undefined; found = true; }
     }
 
     if (found) {
-      this.mobileAimTarget = { x: bestX, y: bestY, dist: bestD, isThreat: true };
+      this.mobileLockedEnemyId = bestEnemyId ?? null;
+      this.mobileAimTarget = { x: bestX, y: bestY, dist: bestD, isThreat: true, enemyId: bestEnemyId };
       this.mobileAimAngle = Math.atan2(bestY - (this.player.y - 6), bestX - this.player.x);
       this.mouse.wx = bestX;
       this.mouse.wy = bestY;
@@ -2217,11 +2261,76 @@ export class GameEngine {
       if (Math.abs(dx) > Math.abs(dy)) this.player.facing = dx < 0 ? 1 : 2;
       else this.player.facing = dy < 0 ? 3 : 0;
     } else {
+      this.mobileLockedEnemyId = null;
       this.mobileAimTarget = null;
       this.mobileAimAngle = Math.atan2(this.lastMoveDir.y, this.lastMoveDir.x);
       this.mouse.wx = this.player.x + Math.cos(this.mobileAimAngle) * 110;
       this.mouse.wy = this.player.y - 6 + Math.sin(this.mobileAimAngle) * 110;
     }
+  }
+
+  /**
+   * Shared authoritative 360° aiming calculation used by hero animation, weapon sockets,
+   * projectile spawning, spell casting, mobile targeting, and multiplayer replication.
+   */
+  getAuthoritativeAim(withBlindJitter = false): { angle: number; worldX: number; worldY: number; active: boolean } {
+    if (!this.mobileMode) {
+      // Keep world cursor synchronized with camera motion even when the mouse stays stationary while running WASD!
+      this.mouse.wx = this.mouse.sx + this.camX;
+      this.mouse.wy = this.mouse.sy + this.camY;
+    }
+    const worldX = this.mouse.wx;
+    const worldY = this.mouse.wy;
+    const dx = worldX - this.player.x;
+    const dy = worldY - (this.player.y - 6);
+    const hasDelta = dx * dx + dy * dy > 1;
+    let angle = this.mobileMode
+      ? this.mobileAimAngle
+      : (hasDelta ? Math.atan2(dy, dx) : this.playerAimAngle);
+    if (withBlindJitter && this.playerDebuffs.blindness > 0) {
+      angle += (Math.random() - 0.5) * 0.28;
+    }
+    const active =
+      this.aimEngageTimer > 0 ||
+      this.mouse.downL ||
+      this.mouse.downR ||
+      this.castPoseTimer > 0 ||
+      (this.mobileMode && (this.mobileHoldFire || !!this.mobileAimTarget?.isThreat || this.mobileTouchAimTimer > 0));
+    this.playerAimAngle = angle;
+    this.playerAimWorldX = worldX;
+    this.playerAimWorldY = worldY;
+    return { angle, worldX, worldY, active };
+  }
+
+  /**
+   * Synchronously align hero rig to aimAngle, sample animated weapon socket (zero 1-frame lag),
+   * and return exact projectile spawn origin + convergent flight angle to the intended target.
+   */
+  private getProjectileLaunch(
+    aimAngle: number,
+    targetX: number,
+    targetY: number,
+    spreadOffset = 0,
+    castAnim: 'attack_1' | 'attack_2' | 'cast' = 'attack_1'
+  ): { x: number; y: number; angle: number } {
+    const sock = this.threeEnemies.syncHeroAimImmediate(
+      'local_player',
+      this.playerMoveAngle,
+      aimAngle,
+      true,
+      this.playerGroundSpeed > 4,
+      castAnim
+    );
+    const originX = sock ? this.player.x + sock.dx : this.player.x + Math.cos(aimAngle) * 10;
+    const originY = sock ? this.player.y + 2 + sock.dy : this.player.y - 6 + Math.sin(aimAngle) * 8;
+    const dtx = targetX - originX;
+    const dty = targetY - originY;
+    // Converge directly onto the target point when > 24px away so socket height never causes misses!
+    const baseAngle =
+      this.playerDebuffs.blindness <= 0 && dtx * dtx + dty * dty > 576
+        ? Math.atan2(dty, dtx)
+        : aimAngle;
+    return { x: originX, y: originY, angle: baseAngle + spreadOffset };
   }
 
   adjustZoomBy(delta: number) {
@@ -2478,6 +2587,12 @@ export class GameEngine {
     const faceLeft = breathOn
       ? (Math.abs(Math.cos(breathAng)) > 0.08 ? Math.cos(breathAng) < 0 : this.playerFaceLeft)
       : this.playerFaceLeft;
+    const aimActive =
+      this.aimEngageTimer > 0 ||
+      this.mouse.downL ||
+      this.mouse.downR ||
+      this.castPoseTimer > 0 ||
+      (this.mobileMode && (this.mobileHoldFire || !!this.mobileAimTarget?.isThreat || this.mobileTouchAimTimer > 0));
     this.net.broadcastPos({
       x: this.player.x, y: this.player.y, facing: this.player.facing,
       moving: Math.hypot(this.player.vx, this.player.vy) > 5,
@@ -2489,6 +2604,9 @@ export class GameEngine {
       mountedDragonId: activeMount?.dragonId ?? null,
       mountLevel: activeMount?.level ?? 1,
       moveAngle: +this.playerMoveAngle.toFixed(2),
+      aimAngle: +this.playerAimAngle.toFixed(2),
+      aimActive,
+      castAnim: this.castPoseTimer > 0 ? this.castAnimState : null,
       faceLeft,
       dragonBreathing: breathOn,
       dragonBreathAngle: breathAng,
@@ -3413,7 +3531,7 @@ export class GameEngine {
     });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
-    // Two-finger pinch-to-zoom & single-finger tap-on-player menu on mobile (desktop untouched!)
+    // Two-finger pinch-to-zoom, single-finger tap-on-player menu & independent touch-aiming on mobile
     this.canvas.addEventListener(
       'touchstart',
       (e) => {
@@ -3430,10 +3548,21 @@ export class GameEngine {
             this.onRemotePlayerContext(hitPeer, t.clientX, t.clientY);
             return;
           }
+          // Independent touch aim on canvas: point weapon & aim toward tapped/dragged world location
+          this.mobileTouchAimId = t.identifier;
+          this.mobileTouchAimTimer = 1.8;
+          this.mouse.sx = sx;
+          this.mouse.sy = sy;
+          this.mouse.wx = wx;
+          this.mouse.wy = wy;
+          this.mobileAimAngle = Math.atan2(wy - (this.player.y - 6), wx - this.player.x);
+          this.aimEngageTimer = Math.max(this.aimEngageTimer, 1.2);
+          this.registerPlayerActivity();
         }
         if (e.touches.length === 2 && !this.isGuiUntargetable) {
           e.preventDefault();
           this.mobileMode = true;
+          this.mobileTouchAimId = null;
           this.pinchStartDist = Math.hypot(
             e.touches[0].clientX - e.touches[1].clientX,
             e.touches[0].clientY - e.touches[1].clientY
@@ -3446,6 +3575,21 @@ export class GameEngine {
     this.canvas.addEventListener(
       'touchmove',
       (e) => {
+        if (e.touches.length === 1 && this.mobileMode && this.mobileTouchAimId !== null && !this.isGuiUntargetable) {
+          const t = e.touches[0];
+          if (t.identifier === this.mobileTouchAimId) {
+            const rect = this.canvas.getBoundingClientRect();
+            const sx = ((t.clientX - rect.left) / Math.max(1, rect.width)) * this.logicalW;
+            const sy = ((t.clientY - rect.top) / Math.max(1, rect.height)) * this.logicalH;
+            this.mouse.sx = sx;
+            this.mouse.sy = sy;
+            this.mouse.wx = sx + this.camX;
+            this.mouse.wy = sy + this.camY;
+            this.mobileAimAngle = Math.atan2(this.mouse.wy - (this.player.y - 6), this.mouse.wx - this.player.x);
+            this.mobileTouchAimTimer = 1.8;
+            this.aimEngageTimer = Math.max(this.aimEngageTimer, 1.2);
+          }
+        }
         if (e.touches.length === 2 && this.pinchStartDist > 10 && !this.isGuiUntargetable) {
           e.preventDefault();
           const curDist = Math.hypot(
@@ -3461,6 +3605,7 @@ export class GameEngine {
     );
     const endPinch = (e: TouchEvent) => {
       if (e.touches.length < 2) this.pinchStartDist = 0;
+      if (e.touches.length === 0) this.mobileTouchAimId = null;
     };
     this.canvas.addEventListener('touchend', endPinch);
     this.canvas.addEventListener('touchcancel', endPinch);
@@ -5259,12 +5404,20 @@ export class GameEngine {
       this.breakInvisibility(`cast ${def.name}`);
     }
 
-    const dx = this.mouse.wx - this.player.x;
-    const dy = this.mouse.wy - (this.player.y - 6);
-    const blindJitter = this.playerDebuffs.blindness > 0 ? (Math.random() - 0.5) * 0.28 : 0;
-    const angle = Math.atan2(dy, dx) + blindJitter;
+    const authAim = this.getAuthoritativeAim(true);
+    const dx = authAim.worldX - this.player.x;
+    const dy = authAim.worldY - (this.player.y - 6);
+    const angle = authAim.angle;
+    this.aimEngageTimer = Math.max(this.aimEngageTimer, 0.85);
+    this.castAnimState =
+      def.category === 'spell' || def.category === 'support' || def.category === 'area' || def.category === 'vaal'
+        ? 'cast'
+        : def.category === 'aoe'
+        ? 'attack_2'
+        : 'attack_1';
     if (Math.abs(dx) > Math.abs(dy)) this.player.facing = dx < 0 ? 1 : 2;
     else this.player.facing = dy < 0 ? 3 : 0;
+    const launch = this.getProjectileLaunch(angle, authAim.worldX, authAim.worldY, 0, this.castAnimState);
 
     const addFire = gb.addFire;
     const addCold = gb.addCold;
@@ -5309,15 +5462,15 @@ export class GameEngine {
 
     switch (def.mechanism) {
       case 'arrow_volley': {
-        this.player.attackRecoil = 0.12;
+        this.player.attackRecoil = 0.14;
         const count = 1 + extraProj;
         const spreadStep = count > 1 ? 0.14 : 0;
         for (let i = 0; i < count; i++) {
-          const a = angle + (i - (count - 1) / 2) * spreadStep;
+          const a = launch.angle + (i - (count - 1) / 2) * spreadStep;
           const r = this.rollPlayerDamage(1 + (addFire ? 0.35 : 0));
           this.projectiles.push({
             id: this.nextEntityId++, fromPlayer: true, kind: addFire ? 'fire_arrow' : 'arrow',
-            x: this.player.x + Math.cos(a) * 8, y: this.player.y - 6 + Math.sin(a) * 8,
+            x: launch.x, y: launch.y,
             vx: Math.cos(a) * 245, vy: Math.sin(a) * 245,
             damage: r.damage, crit: r.crit, life: 0.72, maxLife: 0.72, radius: 4,
             color: addFire ? '#ff9944' : addCold || r.cold ? '#88ddff' : '#fff0b3',
@@ -5332,7 +5485,7 @@ export class GameEngine {
       case 'spell_beam': {
         const jumps = (def.mechanism === 'spell_beam' ? 6 : 3) + gb.extraChain;
         const hitSet = new Set<number>();
-        let ox = this.player.x, oy = this.player.y - 8, hitAny = false;
+        let ox = launch.x, oy = launch.y, hitAny = false;
         for (let j = 0; j < jumps; j++) {
           let best: Enemy | null = null, bestD = 175;
           for (const e of this.world.enemies) {
@@ -5341,7 +5494,7 @@ export class GameEngine {
             if (d < bestD) { bestD = d; best = e; }
           }
           if (!best) {
-            if (j === 0) this.spawnLightningArc(ox, oy, ox + Math.cos(angle) * 100, oy + Math.sin(angle) * 100, def.color);
+            if (j === 0) this.spawnLightningArc(ox, oy, ox + Math.cos(launch.angle) * 100, oy + Math.sin(launch.angle) * 100, def.color);
             break;
           }
           hitAny = true; hitSet.add(best.id);
@@ -5475,9 +5628,9 @@ export class GameEngine {
         const r = this.rollPlayerDamage(dmgM);
         this.projectiles.push({
           id: this.nextEntityId++, fromPlayer: true, kind: 'spirit_arrow',
-          x: this.player.x + Math.cos(angle) * 8, y: this.player.y - 6 + Math.sin(angle) * 8,
+          x: launch.x, y: launch.y,
           startX: this.player.x, startY: this.player.y, bonusRangeScale: true,
-          vx: Math.cos(angle) * 320, vy: Math.sin(angle) * 320,
+          vx: Math.cos(launch.angle) * 320, vy: Math.sin(launch.angle) * 320,
           damage: r.damage, crit: r.crit, life: 0.95, maxLife: 0.95, radius: 5,
           color: def.color, hitIds: new Set(), forkLeft: gb.extraFork, chainLeft: gb.extraChain,
           addFire, addCold: elemCold, addShock: elemShock, addPoison: elemPoison, lifeLeech, pierce: 3
@@ -5488,11 +5641,11 @@ export class GameEngine {
       case 'pos_pointblank': {
         const count = 5 + extraProj;
         for (let i = 0; i < count; i++) {
-          const a = angle + (i - (count - 1) / 2) * 0.16;
+          const a = launch.angle + (i - (count - 1) / 2) * 0.16;
           const r = this.rollPlayerDamage(dmgM);
           this.projectiles.push({
             id: this.nextEntityId++, fromPlayer: true, kind: 'fire_arrow',
-            x: this.player.x + Math.cos(a) * 8, y: this.player.y - 6 + Math.sin(a) * 8,
+            x: launch.x, y: launch.y,
             vx: Math.cos(a) * 235, vy: Math.sin(a) * 235,
             damage: r.damage, crit: r.crit, life: 0.34, maxLife: 0.34, radius: 4,
             color: def.color, hitIds: new Set(), forkLeft: 0, chainLeft: 0, addFire: 1, addCold: elemCold, lifeLeech, pierce: 0,
@@ -5583,11 +5736,11 @@ export class GameEngine {
       case 'pos_ricochet': {
         const count = 3 + extraProj;
         for (let i = 0; i < count; i++) {
-          const a = angle + (i - (count - 1) / 2) * 0.22;
+          const a = launch.angle + (i - (count - 1) / 2) * 0.22;
           const r = this.rollPlayerDamage(dmgM);
           this.projectiles.push({
             id: this.nextEntityId++, fromPlayer: true, kind: 'arrow',
-            x: this.player.x + Math.cos(a) * 8, y: this.player.y - 6 + Math.sin(a) * 8,
+            x: launch.x, y: launch.y,
             vx: Math.cos(a) * 240, vy: Math.sin(a) * 240,
             damage: r.damage, crit: r.crit, life: 0.85, maxLife: 0.85, radius: 4,
             color: def.color, hitIds: new Set(), forkLeft: 0, chainLeft: 4 + gb.extraChain,
@@ -5607,7 +5760,7 @@ export class GameEngine {
           if (perp <= 20) hits.push({ e, d: proj });
         }
         hits.sort((a, b) => a.d - b.d);
-        this.spawnLightningArc(this.player.x, this.player.y - 8, this.player.x + Math.cos(angle) * 205, this.player.y - 8 + Math.sin(angle) * 205, def.color);
+        this.spawnLightningArc(launch.x, launch.y, launch.x + Math.cos(launch.angle) * 205, launch.y + Math.sin(launch.angle) * 205, def.color);
         hits.forEach((h, i) => {
           const isFar = i === hits.length - 1 && hits.length >= 2;
           const r = this.rollPlayerDamage(dmgM * (isFar ? 1.7 : 1.0));
@@ -5625,11 +5778,11 @@ export class GameEngine {
         const spread = def.mechanism === 'spell_venom' ? 0.14 : def.mechanism === 'spell_frost' ? 0.16 : 0.22;
         const kind = def.mechanism === 'spell_fireball' ? 'fireball' : def.mechanism === 'spell_frost' ? 'frost_shard' : def.mechanism === 'spell_chaos' ? 'void_orb' : 'thorn_dart';
         for (let i = 0; i < cnt; i++) {
-          const a = angle + (i - (cnt - 1) / 2) * spread;
+          const a = launch.angle + (i - (cnt - 1) / 2) * spread;
           const r = this.rollPlayerDamage(dmgM);
           this.projectiles.push({
             id: this.nextEntityId++, fromPlayer: true, kind,
-            x: this.player.x + Math.cos(a) * 10, y: this.player.y - 6 + Math.sin(a) * 10,
+            x: launch.x, y: launch.y,
             vx: Math.cos(a) * (def.mechanism === 'spell_chaos' ? 195 : 225),
             vy: Math.sin(a) * (def.mechanism === 'spell_chaos' ? 195 : 225),
             damage: r.damage, crit: r.crit, life: 0.9, maxLife: 0.9,
@@ -5647,11 +5800,11 @@ export class GameEngine {
       case 'spell_homing': {
         const cnt = 5 + extraProj;
         for (let i = 0; i < cnt; i++) {
-          const a = angle + (i - (cnt - 1) / 2) * 0.35;
+          const a = launch.angle + (i - (cnt - 1) / 2) * 0.35;
           const r = this.rollPlayerDamage(dmgM);
           this.projectiles.push({
             id: this.nextEntityId++, fromPlayer: true, kind: 'light_bolt', homing: true,
-            x: this.player.x + Math.cos(a) * 10, y: this.player.y - 6 + Math.sin(a) * 10,
+            x: launch.x, y: launch.y,
             vx: Math.cos(a) * 200, vy: Math.sin(a) * 200,
             damage: r.damage, crit: r.crit, life: 1.4, maxLife: 1.4, radius: 4,
             color: def.color, hitIds: new Set(), forkLeft: 0, chainLeft: gb.extraChain,
@@ -5662,7 +5815,7 @@ export class GameEngine {
         break;
       }
       case 'spell_drain': {
-        this.spawnLightningArc(this.player.x, this.player.y - 8, this.player.x + Math.cos(angle) * 185, this.player.y - 8 + Math.sin(angle) * 185, def.color);
+        this.spawnLightningArc(launch.x, launch.y, launch.x + Math.cos(launch.angle) * 185, launch.y + Math.sin(launch.angle) * 185, def.color);
         for (const e of this.world.enemies) {
           if (e.dead) continue;
           const proj = (e.x - this.player.x) * Math.cos(angle) + (e.y - this.player.y) * Math.sin(angle);
@@ -5778,14 +5931,14 @@ export class GameEngine {
       }
       // ==================== 17 Dedicated Support Class Skill Mechanisms ====================
       case 'sup_radiant_bolt': {
-        this.player.attackRecoil = 0.1;
+        this.player.attackRecoil = 0.12;
         const count = 1 + extraProj;
         for (let i = 0; i < count; i++) {
-          const a = angle + (i - (count - 1) / 2) * (count > 1 ? 0.16 : 0);
+          const a = launch.angle + (i - (count - 1) / 2) * (count > 1 ? 0.16 : 0);
           const r = this.rollPlayerDamage(dmgM);
           this.projectiles.push({
             id: this.nextEntityId++, fromPlayer: true, kind: 'light_bolt',
-            x: this.player.x + Math.cos(a) * 8, y: this.player.y - 6 + Math.sin(a) * 8,
+            x: launch.x, y: launch.y,
             vx: Math.cos(a) * 240, vy: Math.sin(a) * 240,
             damage: r.damage, crit: r.crit, life: 0.78, maxLife: 0.78, radius: 5,
             color: '#fde68a', hitIds: new Set(),
@@ -6166,12 +6319,12 @@ export class GameEngine {
         this.addBuff('harmonic_form', 'Harmonic Form (+25% Dmg/Spd)', (def.duration ?? 5) * gemDurMult, '#facc15');
         this.skillVfx.spawnThemedSpecial('harmonic_aura', { x: this.player.x, y: this.player.y - 4, radius: 56, duration: 1.1, color: '#facc15', accent: '#a855f7', lightHex: 0xe8b948 });
         for (let i = -2; i <= 2; i++) {
-          const a = angle + i * 0.16;
+          const a = launch.angle + i * 0.16;
           const isLight = Math.abs(i) % 2 === 0;
           const r = this.rollPlayerDamage(dmgM * 0.65);
           this.projectiles.push({
             id: this.nextEntityId++, fromPlayer: true, kind: isLight ? 'light_bolt' : 'void_orb',
-            x: this.player.x + Math.cos(a) * 10, y: this.player.y - 8 + Math.sin(a) * 10,
+            x: launch.x, y: launch.y,
             vx: Math.cos(a) * 235, vy: Math.sin(a) * 235,
             damage: r.damage, crit: r.crit, life: 0.9, maxLife: 0.9, radius: 5,
             color: isLight ? '#facc15' : '#a855f7', hitIds: new Set(), forkLeft: gb.extraFork, chainLeft: gb.extraChain,
@@ -6189,11 +6342,12 @@ export class GameEngine {
         this.player.x = mv.x; this.player.y = mv.y;
         this.player.iFrames = Math.max(this.player.iFrames, 0.35);
         for (let i = -2; i <= 2; i++) {
-          const a = angle + i * 0.14;
+          const a = launch.angle + i * 0.14;
           const r = this.rollPlayerDamage(dmgM * 0.6);
           this.projectiles.push({
             id: this.nextEntityId++, fromPlayer: true, kind: 'spirit_arrow',
-            x: this.player.x, y: this.player.y - 6, vx: Math.cos(a) * 290, vy: Math.sin(a) * 290,
+            x: this.player.x + Math.cos(a) * 8, y: this.player.y - 6 + Math.sin(a) * 8,
+            vx: Math.cos(a) * 290, vy: Math.sin(a) * 290,
             damage: r.damage, crit: r.crit, life: 0.72, maxLife: 0.72, radius: 4,
             color: '#7dd3fc', hitIds: new Set(), forkLeft: gb.extraFork, chainLeft: gb.extraChain,
             addFire: addFire, addCold: elemCold, lifeLeech, pierce: 2
@@ -8233,10 +8387,13 @@ export class GameEngine {
       this.announceTerritory(curTid);
     }
 
-    // Mobile-only smart movement + closest-threat auto-aiming (PC mouse untouched!)
+    // Mobile-only smart movement + closest-threat auto-aiming + shared authoritative 360° aim refresh
+    if (this.aimEngageTimer > 0) this.aimEngageTimer = Math.max(0, this.aimEngageTimer - dt);
+    if (this.mobileTouchAimTimer > 0) this.mobileTouchAimTimer = Math.max(0, this.mobileTouchAimTimer - dt);
     if (this.mobileMode && !this.isGuiUntargetable) {
       this.updateMobileAim();
     }
+    this.getAuthoritativeAim(false);
 
     if (!this.isGuiUntargetable) {
       if (this.mouse.downL || (this.mobileMode && this.mobileHoldFire)) this.castSkillSlot(0);
@@ -10577,6 +10734,9 @@ export class GameEngine {
             x: rp.x,
             y: rp.y,
             angle: rp.moveAngle ?? fallbackAng,
+            aimAngle: rp.aimAngle ?? rp.moveAngle ?? fallbackAng,
+            aimActive: !!rp.aimActive,
+            castAnim: rp.castAnim ?? null,
             moving: (rp.actualSpeed ?? (rp.moving ? 84 : 0)) > 4,
             speed: rp.actualSpeed ?? (rp.moving ? 84 : 0),
             anim: rp.anim,
@@ -10641,11 +10801,15 @@ export class GameEngine {
             scaleY = 1.4 - p * 0.4;
           }
         }
+        const localAim = this.getAuthoritativeAim(false);
         threeHeroes.push({
           id: 'local_player',
           x: this.player.x,
           y: this.player.y + 2,
           angle: this.playerMoveAngle,
+          aimAngle: localAim.angle,
+          aimActive: localAim.active,
+          castAnim: this.castPoseTimer > 0 ? this.castAnimState : null,
           moving,
           speed: this.playerGroundSpeed,
           anim: this.player.anim,
