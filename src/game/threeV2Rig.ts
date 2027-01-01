@@ -39,7 +39,7 @@ export interface V2PbrMapPaths {
 }
 
 export interface V2UnitSpec {
-  id: 'player_damage_dealer' | 'player_support' | 'barrow_skeleton';
+  id: 'player_damage_dealer' | 'player_support' | 'barrow_skeleton' | 'void_boss' | 'elite_boss';
   enabled: boolean;
   lodPaths: {
     lod0: string;
@@ -74,6 +74,22 @@ export const V2_VERTICAL_SLICE_SPECS: Record<V2UnitSpec['id'], V2UnitSpec> = {
     enabled: true,
     lodPaths: { lod0: 'forge/barrow_skeleton.glb' },
     targetHeight: 21.0,
+    yawOffset: 0,
+    skinMaps: {}
+  },
+  void_boss: {
+    id: 'void_boss',
+    enabled: true,
+    lodPaths: { lod0: 'forge/void_boss.glb' },
+    targetHeight: 35.0,
+    yawOffset: 0,
+    skinMaps: {}
+  },
+  elite_boss: {
+    id: 'elite_boss',
+    enabled: true,
+    lodPaths: { lod0: 'forge/elite_boss.glb' },
+    targetHeight: 32.0,
     yawOffset: 0,
     skinMaps: {}
   }

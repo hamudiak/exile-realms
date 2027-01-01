@@ -105,8 +105,10 @@ for idx,name in enumerate(['abyssal_drake','inferno_dragon','nemesis_dragon']):
    for x in [-.66,0,.66]:bar((s*5+x,-6,z-.4),(s*5+x,-6.7,z+1.3),.45,.01,pale,5)
   for j in range(3):
    gem((s*3,3.3,6-j*2),(s*(7+j),6,2-j*2),1,edge if j else gold)
- # Saddle, rider and pennant
+ # Saddle, rider, high pommel, backrest and pennant
  oval((0,5,.5),(3,1.5,3.8),'78381c')
+ oval((0,6.2,-2.2),(2.3,1.6,1.1),'5a2a14',6)
+ gem((0,5.2,3.6),(0,7.2,4.4),.75,gold)
  oval((0,7,1),(2.25,2.6,1.5),steel)
  oval((0,10,2),(1.55,1.65,1.5),dark)
  bar((0,9.7,2),(0,10,3.55),1.31,.58,gold)
@@ -146,6 +148,9 @@ for idx,name in enumerate(['abyssal_drake','inferno_dragon','nemesis_dragon']):
  head=obj('Crown',(0,1,7),body)
  tube([(0,0,0),(0,-.2,3),(0,0,6)],[(2,.8),(2.25,.7),(1.6,.45)],edge)
  oval((0,.54,4),(1.5,.44,1.7),hot)
+ gem((0,-.4,5.4),(0,-1.5,4.2),.55,edge)
+ for s in [-1,1]:
+  bar((s*1.3,.3,5.2),(s*1.2,1.2,5.3),.26,.01,pale,4)
  jaw=obj('Mandible',(0,2.65,10),head)
  for s,label in [(-1,'Port'),(1,'Starboard')]:
   span=14 if not ice else 10
@@ -263,6 +268,8 @@ for idx,name in enumerate(['player_damage_dealer','player_support','barrow_skele
    gem((-2,-6.6,0),(-2,.6,0),.61,edge)
    gem((-2,-3,-2.3),(-2,-3,2.3),.62,edge)
   hand=obj('Bracer',(s*.7,-3,-.55),arm)
+  if s==1 and not dead:
+   obj('WeaponTip',(0,-3.0,11.6),hand)
   bar((0,0,0),(0,-4.5,.36),1.18,.87,bone if dead else dark)
   thigh=obj('Thigh',(s*1.35,10.3,0),root)
   tube([(0,0,0),(0,-1.1,0),(0,-4.6,-.42)],[1.17,1.27,.78],[edge,plate])
@@ -284,6 +291,101 @@ for idx,name in enumerate(['player_damage_dealer','player_support','barrow_skele
    anim(thigh,state,lambda t:(-.12-s*stride(t)-.13*amp-1.2*fall*t,0,s*.085,0),frames)
    anim(leg,state,lambda t:(.17+amp*max(0,s*cos(t*tau))*1.25,0,0,0),frames)
  export(name,((idx-1)*26,0,-70),True);preview()
+# Original grimdark Void Boss & Elite/Ultra Boss with 8 shared NLA animations.
+for bidx,bname in enumerate(['void_boss','elite_boss']):
+ begin(bname)
+ is_void=bidx==0
+ plate='1a122b' if is_void else '241d24'
+ edge='7c3aed' if is_void else 'b86b2b'
+ cloth='3b0764' if is_void else '7f1d1d'
+ power='e879f9' if is_void else 'ff5a1a'
+ core='f0abfc' if is_void else 'fde047'
+ root=obj(bname)
+ # Sculpted torso: fractured obsidian shards around singularity core (void) or horned dread-plate (elite)
+ tube([(0,-1.2,0),(0,1.4,0),(0,6.2,0),(0,9.2,0)],[(2.6,1.9),(2.1,1.6),(4.6,2.8),(3.0,1.9)],plate,10)
+ if is_void:
+  oval((0,4.5,1.2),(2.1,2.6,1.8),power,8)
+  oval((0,4.5,1.8),(1.1,1.5,1.1),core,7)
+  for s in [-1,1]:
+   for k in range(3):
+    gem((s*(2.2+k*.9),1.8+k*2.2,-.6),(s*(4.8+k*1.1),4.8+k*2.6,-2.8),.95,edge if k!=1 else power)
+    bar((s*1.8,6.5+k*.9,1.2),(s*(3.4+k*.7),8.8+k*1.1,-.8),.42,.08,core,4)
+ else:
+  oval((0,4.6,2.2),(2.2,2.4,1.2),edge,8)
+  gem((0,2.8,2.7),(0,6.8,2.7),.9,power)
+  for s in [-1,1]:
+   for k in range(4):
+    bar((0,k*1.6+1.0,2.0),(s*(2.8+k*.4),k*1.6+2.2,0),.58,.36,edge,5)
+    gem((s*2.2,6.2,-.8),(s*(5.6+k*.6),9.5+k*.9,-2.8),.85,gold if k==0 else edge)
+ torso=obj('Cuirass',(0,12.5,0),root)
+ # Boss head / floating rune crown (void) or colossal horned warhelm (elite)
+ oval((0,1.4,0),(2.5,3.0,2.4),plate,10)
+ oval((0,.9,1.85),(2.0,1.25,.8),black,8)
+ if is_void:
+  for ex in (-1.05,0,1.05):
+   oval((ex,1.05+(0.45 if ex==0 else 0),2.45),(.36,.36,.36),core,6)
+  for k in range(5):
+   a=(k-2)*.48
+   gem((sin(a)*2.2,3.4,cos(a)*1.4-.6),(sin(a)*3.8,7.4,cos(a)*2.2-1.8),.78,power if k==2 else edge)
+ else:
+  for s in [-1,1]:
+   gem((s*.2,.95,2.55),(s*1.85,1.25,2.15),.35,power)
+   tube([(s*1.9,2.4,.5),(s*4.4,4.8,-.2),(s*5.8,8.2,-1.6)],[1.05,.65,.06],[gold,bone],6)
+  gem((0,2.8,1.8),(0,6.4,.6),.7,gold)
+ helm=obj('Visor',(0,9.8,0),torso)
+ # Tattered astral veil / crimson war-mantle
+ for j in range(-3,4):
+  x=j*1.05
+  face([(x*.75,0,0),((x+1.05)*.75,0,0),((x+1.05)*1.55,-13.5-1.5*cos(j*3),-2.6),(x*1.55,-13.5-1.5*cos((j-1)*3),-2.8)],cloth,.75 if j%2 else 1.35)
+ cape=obj('Cape',(0,8.2,-1.9),torso)
+ limbs=[]
+ for s in [-1,1]:
+  oval((s*.4,0,0),(2.8,2.3,2.9),edge,8)
+  oval((s*.55,.55,0),(2.4,2.0,2.5),plate,8)
+  gem((s*1.3,.6,0),(s*3.6,3.8,-.6),.95,power if is_void else gold)
+  bar((0,0,0),(s*.9,-4.2,-.6),1.15,.85,dark,6)
+  arm=obj('Pauldron',(s*4.5,6.8,0),torso)
+  tube([(0,.4,0),(0,-.8,0),(0,-3.8,.35)],[1.05,1.35,.82],[edge,plate],6)
+  if s==1:
+   # Primary weapon: Spatial Void Scythe (void) or Executioner Greathammer/Halberd (elite)
+   bar((0,-4.2,-4.5),(0,-4.2,13.5),.36,.34,edge if is_void else gold,6)
+   if is_void:
+    tube([(0,-4.2,12.5),(3.2,-4.2,14.5),(6.8,-4.2,11.0),(8.2,-4.2,6.5)],[1.1,.85,.45,.04],[power,core,edge],6)
+    gem((0,-4.2,11.5),(0,-4.2,16.2),1.1,core)
+   else:
+    oval((0,-4.2,11.8),(2.8,2.1,2.2),plate,8)
+    gem((0,-4.2,11.8),(0,-4.2,16.5),1.35,power)
+    for u in [-1,1]:gem((u*2.2,-4.2,11.8),(u*4.6,-4.2,12.2),.95,gold)
+  else:
+   if is_void:
+    oval((-1.2,-4.0,1.2),(1.85,1.85,1.85),power,8)
+    oval((-1.2,-4.0,1.2),(1.0,1.0,1.0),core,6)
+   else:
+    oval((-1.4,-4.0,0),(.9,5.2,4.0),gold,8)
+    oval((-1.7,-4.0,0),(.75,4.6,3.6),plate,8)
+    gem((-2.6,-4.0,-2.8),(-2.6,-4.0,2.8),.82,power)
+  hand=obj('Bracer',(s*.9,-4.2,-.6),arm)
+  bar((0,0,0),(0,-5.8,.45),1.48,1.05,plate,6)
+  thigh=obj('Thigh',(s*1.85,12.6,0),root)
+  tube([(0,0,0),(0,-1.5,0),(0,-6.0,-.5)],[1.45,1.58,.96],[edge,plate],6)
+  oval((0,-6.2,.35),(1.38,1.2,2.35),dark,6)
+  leg=obj('Greave',(0,-5.8,.45),thigh)
+  limbs.append((s,arm,hand,thigh,leg))
+ for state,frames in [('idle',72),('walk',24),('run',16),('attack_1',12),('attack_2',16),('cast',20),('hit',8),('death',24)]:
+  amp={'run':.78,'walk':.46}.get(state,0)
+  attack=state.startswith('attack');cast=state=='cast';hit=state=='hit';fall=state=='death'
+  def pulse(t):return sin(t*pi)**2
+  def stride(t):return amp*sin(t*tau)
+  def slash(t):return pulse(t)*sin((t-.53)*tau)
+  hover=1.2*sin(0) if not is_void else 0
+  anim(torso,state,lambda t:(.06+.22*amp-.32*hit*pulse(t)+.42*attack*slash(t)-1.44*fall*t,.2*stride(t)+1.4*attack*slash(t),.1*stride(t),(.9*sin(t*tau) if is_void else .18*sin(t*tau))+.48*abs(stride(t))-9.6*fall*t*t),frames)
+  anim(cape,state,lambda t:(.2+.5*amp+.18*sin(t*tau-.65)+.55*pulse(t)*cast,.15*sin(t*tau),0,0),frames)
+  for s,arm,hand,thigh,leg in limbs:
+   anim(arm,state,lambda t:(.06+s*stride(t)-.08*cos(t*tau)-2.5*cast*pulse(t)-(1.8*pulse(t)-slash(t))*attack*(1 if s>0 else .35),s*attack*pulse(t)*.55,s*(.2+.75*cast*pulse(t)),0),frames)
+   anim(hand,state,lambda t:(-.65-.42*amp-.38*pulse(t)*cast+.35*slash(t)*attack,0,0,0),frames)
+   anim(thigh,state,lambda t:(-.12-s*stride(t)-.12*amp-1.2*fall*t,0,s*.09,0),frames)
+   anim(leg,state,lambda t:(.16+amp*max(0,s*cos(t*tau))*1.2,0,0,0),frames)
+ export(bname,((bidx*38)-19,0,-118),True);preview()
 # One rigid mesh per scenery species, grouped for instanced drawing.
 begin('Wildlands')
 for j,name in enumerate(['oak','conifer','frost_pine','dead_tree','charred_pine']):

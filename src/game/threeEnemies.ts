@@ -372,6 +372,8 @@ export class ThreeEnemyRenderer {
     this.v2Loader.preload(V2_VERTICAL_SLICE_SPECS.player_damage_dealer);
     this.v2Loader.preload(V2_VERTICAL_SLICE_SPECS.player_support);
     this.v2Loader.preload(V2_VERTICAL_SLICE_SPECS.barrow_skeleton);
+    this.v2Loader.preload(V2_VERTICAL_SLICE_SPECS.void_boss);
+    this.v2Loader.preload(V2_VERTICAL_SLICE_SPECS.elite_boss);
     this.dragonManager = new ThreeDragonManager(this.scene);
     this.worldManager = new ThreeWorldManager(this.scene, this.pbrLib, this.gltfBank, this.v2Loader);
 
@@ -823,13 +825,20 @@ export class ThreeEnemyRenderer {
     tiltGroup.add(body);
 
     const isBarrowSkel = /^(std|mini|boss)_skeleton$/.test(key);
+    const isVoidBoss = /^boss_azathul/.test(key) || (spec.family === 'boss' && spec.textureKind === 'void');
+    const isEliteOrUltraBoss = !isVoidBoss && (spec.family === 'ultra' || /^ultra_/.test(key) || /^elite_/.test(key));
+    const v2Spec = isBarrowSkel && V2_VERTICAL_SLICE_SPECS.barrow_skeleton.enabled
+      ? V2_VERTICAL_SLICE_SPECS.barrow_skeleton
+      : isVoidBoss && V2_VERTICAL_SLICE_SPECS.void_boss.enabled
+      ? V2_VERTICAL_SLICE_SPECS.void_boss
+      : isEliteOrUltraBoss && V2_VERTICAL_SLICE_SPECS.elite_boss.enabled
+      ? V2_VERTICAL_SLICE_SPECS.elite_boss
+      : undefined;
     const rig: RigJoints = {
       key, spec, root, tiltGroup, body, fallbackBody, head,
       shadow: enemyShadow(tiltGroup, spec.family),
-      gltfSpec: resolveEnemyGltf(key, spec),
-      v2Spec: isBarrowSkel && V2_VERTICAL_SLICE_SPECS.barrow_skeleton.enabled
-        ? V2_VERTICAL_SLICE_SPECS.barrow_skeleton
-        : undefined,
+      gltfSpec: v2Spec ? undefined : resolveEnemyGltf(key, spec),
+      v2Spec,
       materials: [], baseEmissive: [], baseOpacity: [], inUse: true
     };
 

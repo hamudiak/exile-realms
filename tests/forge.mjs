@@ -25,6 +25,13 @@ for(const id of ['player_damage_dealer','player_support','barrow_skeleton']){
     assert.ok(doc.animations.find(a=>a.name===state)?.channels.length>0,state);
   }
 }
+for(const id of ['void_boss','elite_boss']){
+  const {doc,triangles}=model(id);
+  assert.ok(triangles<5500);
+  for(const state of ['idle','run','walk','attack_1','attack_2','cast','hit','death']){
+    assert.ok(doc.animations.find(a=>a.name===state)?.channels.length>0,state);
+  }
+}
 const {names}=model('wildlands');
 for(const name of ['oak','conifer','dead_tree','frost_pine','charred_pine','rock','bush','crystal_spire','fallen_log','stump','flowers','cattail','gravestone','escarpment','cow','cat','dog','rat','rabbit','chicken','raven'])assert.ok(names.has(name),name);
 const ids=Array.from(file('src/game/skills.ts').toString().matchAll(/^    id: '([a-z_]+)'/gm),m=>m[1]);
