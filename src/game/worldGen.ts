@@ -464,39 +464,30 @@ function bakeTerrainChunk(world: WorldMap, cx: number, cy: number): HTMLCanvasEl
           tctx.beginPath(); tctx.moveTo(cxr, py + 11); tctx.lineTo(cxr + (cr - 1) * 2.5, py + ts - 2); tctx.stroke();
         }
       } else if (tile === 'water') {
-        // Smooth deep water/lava with undulating surface reflections & pebbly shoreline banks
+        // Base organic bank under-layer + rounded river bed so feathered GPU water shader blends smoothly with zero square boxes!
+        tctx.fillStyle = tDef.groundColors[0];
+        tctx.fillRect(px, py, ts, ts);
+        const wL = tx > 0 && tiles[idx(tx - 1, ty)] !== 'water' && tiles[idx(tx - 1, ty)] !== 'bridge';
+        const wR = tx < width - 1 && tiles[idx(tx + 1, ty)] !== 'water' && tiles[idx(tx + 1, ty)] !== 'bridge';
+        const wT = ty > 0 && tiles[idx(tx, ty - 1)] !== 'water' && tiles[idx(tx, ty - 1)] !== 'bridge';
+        const wB = ty < height - 1 && tiles[idx(tx, ty + 1)] !== 'water' && tiles[idx(tx, ty + 1)] !== 'bridge';
+        const cr = ts * 0.42;
+        tctx.save();
+        tctx.beginPath();
+        tctx.roundRect(px, py, ts, ts, [wL && wT ? cr : 0, wR && wT ? cr : 0, wR && wB ? cr : 0, wL && wB ? cr : 0]);
+        tctx.clip();
         const wg = tctx.createLinearGradient(px, py, px + ts, py + ts);
         wg.addColorStop(0, mapDef.waterBase);
         wg.addColorStop(0.55, mapDef.waterMid);
         wg.addColorStop(1, mapDef.waterBase);
         tctx.fillStyle = wg; tctx.fillRect(px, py, ts, ts);
-        tctx.fillStyle = 'rgba(255,255,255,0.08)';
-        tctx.beginPath(); tctx.ellipse(px + 10, py + 12, 8, 2.2, 0.1, 0, Math.PI * 2); tctx.fill();
-        tctx.beginPath(); tctx.ellipse(px + 23, py + 24, 6, 1.8, -0.1, 0, Math.PI * 2); tctx.fill();
-        if (tx > 0 && tiles[idx(tx - 1, ty)] !== 'water' && tiles[idx(tx - 1, ty)] !== 'bridge') {
-          tctx.fillStyle = mapDef.waterBank; tctx.fillRect(px, py, 7, ts);
-          tctx.fillStyle = mapDef.waterFoam; tctx.globalAlpha = 0.72;
-          tctx.fillRect(px + 7, py + (ty % 2) * 8, 2.2, 14);
-          tctx.globalAlpha = 1;
-        }
-        if (tx < width - 1 && tiles[idx(tx + 1, ty)] !== 'water' && tiles[idx(tx + 1, ty)] !== 'bridge') {
-          tctx.fillStyle = mapDef.waterBank; tctx.fillRect(px + ts - 7, py, 7, ts);
-          tctx.fillStyle = mapDef.waterFoam; tctx.globalAlpha = 0.72;
-          tctx.fillRect(px + ts - 9.2, py + ((ty + 1) % 2) * 9, 2.2, 14);
-          tctx.globalAlpha = 1;
-        }
-        if (ty > 0 && tiles[idx(tx, ty - 1)] !== 'water' && tiles[idx(tx, ty - 1)] !== 'bridge') {
-          tctx.fillStyle = mapDef.waterBank; tctx.fillRect(px, py, ts, 6);
-          tctx.fillStyle = mapDef.waterFoam; tctx.globalAlpha = 0.65;
-          tctx.fillRect(px + (tx % 2) * 7, py + 6, 14, 2.2);
-          tctx.globalAlpha = 1;
-        }
-        if (ty < height - 1 && tiles[idx(tx, ty + 1)] !== 'water' && tiles[idx(tx, ty + 1)] !== 'bridge') {
-          tctx.fillStyle = mapDef.waterBank; tctx.fillRect(px, py + ts - 6, ts, 6);
-          tctx.fillStyle = mapDef.waterFoam; tctx.globalAlpha = 0.65;
-          tctx.fillRect(px + ((tx + 1) % 2) * 7, py + ts - 8.2, 14, 2.2);
-          tctx.globalAlpha = 1;
-        }
+        tctx.fillStyle = mapDef.waterBank;
+        tctx.globalAlpha = 0.42;
+        if (wL) tctx.fillRect(px, py, 5, ts);
+        if (wR) tctx.fillRect(px + ts - 5, py, 5, ts);
+        if (wT) tctx.fillRect(px, py, ts, 5);
+        if (wB) tctx.fillRect(px, py + ts - 5, ts, 5);
+        tctx.restore();
       } else if (tile === 'bridge') {
         // Realistic wood-grain plank bridge with beveled edges, grain fibers, iron nail heads & heavy rails!
         const plank = mapDef.bridgeStyle === 'iron' ? '#494e59' : mapDef.bridgeStyle === 'frost_wood' ? '#7b6c61' : '#8c5a34';

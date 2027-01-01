@@ -58,23 +58,31 @@ float noise(vec2 p) {
 }
 
 void main() {
-  // Smooth distance to nearest adjacent land shoreline (0 = at bank, 1 = deep center)
+  // Smooth distance to nearest adjacent land shoreline with organic corner rounding (zero boxy corners!)
   float dL = vShore.x > 0.5 ? vUv.x : 1.0;
   float dR = vShore.y > 0.5 ? (1.0 - vUv.x) : 1.0;
   float dT = vShore.z > 0.5 ? (1.0 - vUv.y) : 1.0;
   float dB = vShore.w > 0.5 ? vUv.y : 1.0;
-  float shoreDist = min(min(dL, dR), min(dT, dB));
+  float shoreX = min(dL, dR);
+  float shoreY = min(dT, dB);
+  // Rounded Euclidean corner blend when two perpendicular sides touch land!
+  float shoreDist = (shoreX < 0.99 && shoreY < 0.99)
+    ? length(vec2(max(0.0, 0.45 - shoreX), max(0.0, 0.45 - shoreY))) < 0.45
+      ? 0.45 - length(vec2(max(0.0, 0.45 - shoreX), max(0.0, 0.45 - shoreY)))
+      : 0.0
+    : min(shoreX, shoreY);
 
   // Directional river flow downstream (+y world) with organic dual-octave ripples
   float flowSpd = uStyle > 0.5 && uStyle < 1.5 ? 0.22 : 0.58;
-  vec2 flow1 = vWorldPos * vec2(1.35, 1.15) + vec2(sin(uTime * 0.4 + vWorldPos.y * 0.6) * 0.12, -uTime * flowSpd);
+  vec2 flow1 = vWorldPos * vec2(1.15, 0.95) + vec2(sin(uTime * 0.4 + vWorldPos.y * 0.55) * 0.14, -uTime * flowSpd);
   float n1 = noise(flow1);
-  float n2 = uQuality >= 2.0 ? noise(vWorldPos * vec2(2.6, 2.2) + vec2(uTime * 0.24, -uTime * flowSpd * 1.45)) : n1;
-  float ripple = n1 * 0.58 + n2 * 0.42;
+  float n2 = uQuality >= 2.0 ? noise(vWorldPos * vec2(2.3, 1.9) + vec2(uTime * 0.22, -uTime * flowSpd * 1.4)) : n1;
+  float ripple = n1 * 0.56 + n2 * 0.44;
 
-  // Distorted shoreline mask so river edges look organically curved instead of blocky tiles
-  float shoreWarp = (n1 - 0.5) * 0.16;
-  float depth = smoothstep(0.04, 0.58, shoreDist + shoreWarp);
+  // Strong organic shore warp so river banks curve naturally instead of following tile grid lines
+  float shoreWarp = (n1 - 0.5) * 0.24 + (n2 - 0.5) * 0.10;
+  float warpedShore = shoreDist + shoreWarp;
+  float depth = smoothstep(0.06, 0.62, warpedShore);
 
   // Base shallow-to-deep absorption color
   vec3 col = mix(uShallowCol, uDeepCol, depth);
@@ -88,30 +96,30 @@ void main() {
       col = mix(col * 0.65, uFoamCol * 1.25, vein);
       col += vec3(1.0, 0.65, 0.18) * caust * 0.45;
     } else {
-      float causticVis = (1.0 - depth * 0.55) * (1.0 - uNight * 0.45);
-      col += uFoamCol * caust * 0.26 * causticVis;
+      float causticVis = (1.0 - depth * 0.45) * (1.0 - uNight * 0.45) * smoothstep(0.08, 0.28, warpedShore);
+      col += uFoamCol * caust * 0.22 * causticVis;
     }
   }
 
   // Fresnel grazing sky / moon / Red Moon specular highlight
   if (uQuality >= 2.0) {
     float waveSlope = abs(n1 - n2);
-    float fresnel = smoothstep(0.18, 0.62, ripple) * (0.20 + waveSlope * 0.55);
+    float fresnel = smoothstep(0.22, 0.68, ripple) * (0.16 + waveSlope * 0.48);
     vec3 reflCol = mix(uSkyCol, vec3(0.95, 0.22, 0.28), uRedMoon * 0.72);
-    float reflAmt = uStyle > 0.5 && uStyle < 1.5 ? 0.12 : (uQuality >= 3.0 ? 0.34 : 0.22);
-    col = mix(col, reflCol, clamp(fresnel * reflAmt, 0.0, 0.55));
-    // Crisp sun/moon sparkle glints on wave crests
+    float reflAmt = uStyle > 0.5 && uStyle < 1.5 ? 0.10 : (uQuality >= 3.0 ? 0.28 : 0.18);
+    col = mix(col, reflCol, clamp(fresnel * reflAmt, 0.0, 0.46));
     if (uQuality >= 3.0 && !(uStyle > 0.5 && uStyle < 1.5)) {
-      float glint = smoothstep(0.76, 0.92, ripple);
-      col += reflCol * glint * (0.45 - uNight * 0.12);
+      float glint = smoothstep(0.78, 0.93, ripple);
+      col += reflCol * glint * (0.36 - uNight * 0.12);
     }
   }
 
-  // Animated organic shoreline foam surf (or molten shore glow for lava)
-  float foamBand = smoothstep(0.32, 0.03, shoreDist + sin(uTime * 2.4 + vWorldPos.x * 2.1 + vWorldPos.y * 1.7) * 0.06 + shoreWarp * 0.7);
-  float foamNoise = smoothstep(0.28, 0.74, ripple + 0.22);
-  float foam = foamBand * foamNoise;
-  col = mix(col, uFoamCol, clamp(foam * (uStyle > 0.5 && uStyle < 1.5 ? 0.75 : 0.68), 0.0, 0.85));
+  // Subtle organic shoreline foam tucked cleanly inside the feathered water edge (never a hard box outline!)
+  float waveShift = sin(uTime * 2.2 + vWorldPos.x * 1.8 + vWorldPos.y * 1.5) * 0.05;
+  float foamInner = smoothstep(0.30, 0.16, warpedShore + waveShift) * smoothstep(0.07, 0.17, warpedShore + waveShift);
+  float foamNoise = smoothstep(0.35, 0.76, ripple + 0.15);
+  float foam = foamInner * foamNoise;
+  col = mix(col, uFoamCol, clamp(foam * (uStyle > 0.5 && uStyle < 1.5 ? 0.62 : 0.45), 0.0, 0.62));
 
   // Interactive contact ripples from player / skimming dragons!
   if (uRippleAmt > 0.02) {
@@ -119,13 +127,14 @@ void main() {
     if (distR < 3.4) {
       float ring = sin(distR * 8.5 - uTime * 7.2) * 0.5 + 0.5;
       float fade = (1.0 - distR / 3.4) * uRippleAmt;
-      col += uFoamCol * pow(ring, 3.0) * fade * 0.55;
+      col += uFoamCol * pow(ring, 3.0) * fade * 0.48;
     }
   }
 
-  // Soft alpha feather at shoreline edge so water blends seamlessly into bank terrain
-  float edgeAlpha = smoothstep(0.0, 0.14, shoreDist + shoreWarp * 0.5);
-  float alpha = mix(0.62, 0.92, edgeAlpha);
+  // Smooth alpha feather to 0 at shoreline edge so water melts organically into mossy/sandy banks!
+  float edgeAlpha = smoothstep(0.02, 0.26, warpedShore);
+  float alpha = edgeAlpha * 0.92;
+  if (alpha < 0.02) discard;
   gl_FragColor = vec4(col, alpha);
 }
 `;
